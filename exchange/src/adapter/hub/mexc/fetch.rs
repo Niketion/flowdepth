@@ -20,6 +20,16 @@ use std::collections::HashMap;
 const MAX_SPOT_KLINE_BARS: u64 = 500;
 const MAX_PERP_KLINE_BARS: u64 = 2_000;
 
+#[derive(Deserialize)]
+struct SymbolsEnvelope {
+    symbols: Vec<Value>,
+}
+
+#[derive(Deserialize)]
+struct DataEnvelope<T> {
+    data: Vec<T>,
+}
+
 #[allow(dead_code)]
 #[derive(Deserialize, Debug)]
 struct FuturesApiResponse {
@@ -100,9 +110,7 @@ pub(super) async fn fetch_depth_snapshot(
     }
 
     let url = format!("{FETCH_DOMAIN}/v1/contract/depth/{symbol_str}?limit=1000");
-    let response_text = hub.http_text_with_limiter(&url, 1, None, None).await?;
-    let snapshot: DepthSnapshotResponse =
-        sonic_rs::from_str(&response_text).map_err(|e| AdapterError::ParseError(e.to_string()))?;
+    let snapshot: DepthSnapshotResponse = hub.get_json(&url, 1).await?;
 
     Ok(DepthPayload {
         last_update_id: snapshot.data.version,
@@ -130,17 +138,15 @@ pub(super) async fn fetch_trades(
     }
 
     let url = format!("{FETCH_DOMAIN}/v1/contract/deals/{symbol}?limit=100");
-    let response_text = hub.http_text_with_limiter(&url, 1, None, None).await?;
-    parse_futures_trades(&response_text, ticker_info, from_time)
+    let response = hub.get_json(&url, 1).await?;
+    normalize_futures_trades(response, ticker_info, from_time)
 }
 
-fn parse_futures_trades(
-    response_text: &str,
+fn normalize_futures_trades(
+    response: FuturesTradeResponse,
     ticker_info: TickerInfo,
     from_time: UnixMs,
 ) -> Result<Vec<Trade>, AdapterError> {
-    let response: FuturesTradeResponse = sonic_rs::from_str(response_text)
-        .map_err(|error| AdapterError::ParseError(error.to_string()))?;
     if !response.success || response.code != 0 {
         return Err(AdapterError::InvalidRequest(format!(
             "MEXC contract deals request failed with code {}",
@@ -184,14 +190,8 @@ pub(super) async fn fetch_ticker_metadata(
     if include_spot {
         let url = format!("{FETCH_DOMAIN}/v3/exchangeInfo");
 
-        let response_text = hub.http_text_with_limiter(&url, 1, None, None).await?;
-        let exchange_info: Value = sonic_rs::from_str(&response_text).map_err(|e| {
-            AdapterError::ParseError(format!("Failed to parse MEXC exchange info: {e}"))
-        })?;
-
-        let symbols = exchange_info["symbols"]
-            .as_array()
-            .ok_or_else(|| AdapterError::ParseError("Missing symbols array".to_string()))?;
+        let exchange_info: SymbolsEnvelope = hub.get_json(&url, 1).await?;
+        let symbols = &exchange_info.symbols;
 
         let exchange = exchange_from_market_type(MarketKind::Spot);
 
@@ -237,14 +237,8 @@ pub(super) async fn fetch_ticker_metadata(
     if include_perps {
         let url = format!("{FETCH_DOMAIN}/v1/contract/detail");
 
-        let response_text = hub.http_text_with_limiter(&url, 1, None, None).await?;
-        let exchange_info: Value = sonic_rs::from_str(&response_text).map_err(|e| {
-            AdapterError::ParseError(format!("Failed to parse MEXC exchange info: {e}"))
-        })?;
-
-        let result_list: &Vec<Value> = exchange_info["data"]
-            .as_array()
-            .ok_or_else(|| AdapterError::ParseError("Result list is not an array".to_string()))?;
+        let exchange_info: DataEnvelope<Value> = hub.get_json(&url, 1).await?;
+        let result_list = &exchange_info.data;
 
         for item in result_list {
             if let Some(state) = item["state"].as_i64()
@@ -329,16 +323,9 @@ pub(super) async fn fetch_ticker_stats(
     if include_spot {
         let exchange = exchange_from_market_type(MarketKind::Spot);
         let url = format!("{FETCH_DOMAIN}/v3/ticker/24hr");
-        let response_text = hub.http_text_with_limiter(&url, 1, None, None).await?;
+        let result_list: Vec<Value> = hub.get_json(&url, 1).await?;
 
-        let parsed_response: Value = sonic_rs::from_str(&response_text)
-            .map_err(|e| AdapterError::ParseError(e.to_string()))?;
-
-        let result_list: &Vec<Value> = parsed_response
-            .as_array()
-            .ok_or_else(|| AdapterError::ParseError("Data is not an array".to_string()))?;
-
-        for item in result_list {
+        for item in &result_list {
             let symbol = item["symbol"]
                 .as_str()
                 .ok_or_else(|| AdapterError::ParseError("Symbol not found".to_string()))?;
@@ -382,14 +369,8 @@ pub(super) async fn fetch_ticker_stats(
 
     if include_perps {
         let url = format!("{FETCH_DOMAIN}/v1/contract/ticker");
-        let response_text = hub.http_text_with_limiter(&url, 1, None, None).await?;
-
-        let parsed_response: Value = sonic_rs::from_str(&response_text)
-            .map_err(|e| AdapterError::ParseError(e.to_string()))?;
-
-        let result_list: &Vec<Value> = parsed_response["data"]
-            .as_array()
-            .ok_or_else(|| AdapterError::ParseError("Data is not an array".to_string()))?;
+        let parsed_response: DataEnvelope<Value> = hub.get_json(&url, 1).await?;
+        let result_list = &parsed_response.data;
 
         for item in result_list {
             let symbol = item["symbol"]
@@ -501,12 +482,9 @@ pub(super) async fn fetch_klines(
         }
     }
 
-    let response_text = hub.http_text_with_limiter(&url, 1, None, None).await?;
-
     let klines_result: Result<Vec<Kline>, AdapterError> = match market_type {
         MarketKind::Spot => {
-            let parsed_response: Vec<KlineSpot> = sonic_rs::from_str(&response_text)
-                .map_err(|e| AdapterError::ParseError(e.to_string()))?;
+            let parsed_response: Vec<KlineSpot> = hub.get_json(&url, 1).await?;
             parsed_response
                 .iter()
                 .map(|kline| {
@@ -524,8 +502,7 @@ pub(super) async fn fetch_klines(
                 .collect()
         }
         MarketKind::LinearPerps | MarketKind::InversePerps => {
-            let parsed_response: FuturesApiResponse = sonic_rs::from_str(&response_text)
-                .map_err(|e| AdapterError::ParseError(e.to_string()))?;
+            let parsed_response: FuturesApiResponse = hub.get_json(&url, 1).await?;
 
             if !parsed_response.success || parsed_response.code != 0 {
                 return Err(AdapterError::ParseError(format!(
@@ -636,7 +613,12 @@ mod tests {
             ]
         }"#;
 
-        let trades = parse_futures_trades(payload, ticker_info(), UnixMs(1500)).unwrap();
+        let trades = normalize_futures_trades(
+            serde_json::from_str(payload).unwrap(),
+            ticker_info(),
+            UnixMs(1500),
+        )
+        .unwrap();
 
         assert_eq!(trades.len(), 2);
         assert_eq!(trades[0].id, Some(102));
@@ -650,7 +632,12 @@ mod tests {
     #[test]
     fn failed_futures_trade_response_is_rejected() {
         let payload = r#"{"success":false,"code":6005,"data":[]}"#;
-        let error = parse_futures_trades(payload, ticker_info(), UnixMs(0)).unwrap_err();
+        let error = normalize_futures_trades(
+            serde_json::from_str(payload).unwrap(),
+            ticker_info(),
+            UnixMs(0),
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("6005"));
     }
 }
