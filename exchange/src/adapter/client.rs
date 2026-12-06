@@ -1,10 +1,11 @@
 use super::{
-    AdapterError, Event, Exchange, KlinePage, MarketKind, StreamConfig, StreamKind, StreamTicksize,
-    Venue,
+    AdapterError, Event, Exchange, KlinePage, MarketKind, OpenInterestHistory, StreamConfig,
+    StreamKind, StreamTicksize, Venue,
+    http::{TickerMetadata, merge_metadata_scopes, ok_scopes},
     hub::{binance, bybit, hyperliquid, mexc, okex},
 };
 use crate::{
-    Kline, OpenInterest, TickMultiplier, Ticker, TickerInfo, TickerStats, Timeframe, Trade, UnixMs,
+    OpenInterest, TickMultiplier, Ticker, TickerInfo, TickerStats, Timeframe, Trade, UnixMs,
 };
 
 use futures::{StreamExt, stream, stream::BoxStream};
@@ -25,34 +26,6 @@ pub struct AdapterHandles {
 }
 
 impl AdapterHandles {
-    pub fn spawn_venue(
-        &mut self,
-        client: &reqwest::Client,
-        venue: Venue,
-        proxy: Option<&super::proxy::Proxy>,
-    ) -> Result<(), AdapterError> {
-        match venue {
-            Venue::Binance => {
-                self.binance = Some(binance::BinanceHandle::new(client.clone(), proxy)?);
-            }
-            Venue::Bybit => {
-                self.bybit = Some(bybit::BybitHandle::new(client.clone(), proxy)?);
-            }
-            Venue::Hyperliquid => {
-                self.hyperliquid =
-                    Some(hyperliquid::HyperliquidHandle::new(client.clone(), proxy)?);
-            }
-            Venue::Okex => {
-                self.okex = Some(okex::OkexHandle::new(client.clone(), proxy)?);
-            }
-            Venue::Mexc => {
-                self.mexc = Some(mexc::MexcHandle::new(client.clone(), proxy)?);
-            }
-        }
-
-        Ok(())
-    }
-
     pub fn spawn_venues(
         client: &reqwest::Client,
         venues: impl IntoIterator<Item = Venue>,
@@ -67,7 +40,20 @@ impl AdapterHandles {
         };
 
         for venue in venues {
-            if let Err(err) = out.spawn_venue(client, venue, proxy) {
+            let result = match venue {
+                Venue::Binance => binance::BinanceHandle::new(client.clone(), proxy)
+                    .map(|handle| out.binance = Some(handle)),
+                Venue::Bybit => bybit::BybitHandle::new(client.clone(), proxy)
+                    .map(|handle| out.bybit = Some(handle)),
+                Venue::Hyperliquid => hyperliquid::HyperliquidHandle::new(client.clone(), proxy)
+                    .map(|handle| out.hyperliquid = Some(handle)),
+                Venue::Okex => okex::OkexHandle::new(client.clone(), proxy)
+                    .map(|handle| out.okex = Some(handle)),
+                Venue::Mexc => mexc::MexcHandle::new(client.clone(), proxy)
+                    .map(|handle| out.mexc = Some(handle)),
+            };
+
+            if let Err(err) = result {
                 log::error!("Failed to spawn {venue} adapter: {err}");
             }
         }
@@ -88,39 +74,11 @@ impl AdapterHandles {
         AdapterError::unavailable(venue, err)
     }
 
-    fn depth_scope(config: &StreamConfig<TickerInfo>) -> Arc<[StreamKind]> {
-        let ticker_info = config.id;
-        let depth_aggr = if config.exchange.is_depth_client_aggr() {
-            StreamTicksize::Client
-        } else {
-            StreamTicksize::ServerSide(config.tick_mltp.unwrap_or(TickMultiplier(1)))
-        };
-
-        Arc::from(
-            vec![StreamKind::Depth {
-                ticker_info,
-                depth_aggr,
-                push_freq: config.push_freq,
-            }]
-            .into_boxed_slice(),
-        )
-    }
-
-    fn trade_scope(config: &StreamConfig<Vec<TickerInfo>>) -> Arc<[StreamKind]> {
-        Arc::from(
-            config
-                .id
-                .iter()
-                .map(|ticker_info| StreamKind::Trades {
-                    ticker_info: *ticker_info,
-                })
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
-        )
-    }
-
-    fn kline_scope(config: &StreamConfig<Vec<(TickerInfo, Timeframe)>>) -> Arc<[StreamKind]> {
-        Arc::from(
+    pub fn kline_stream(
+        &self,
+        config: &StreamConfig<Vec<(TickerInfo, Timeframe)>>,
+    ) -> BoxStream<'static, Event> {
+        let stream_scope: Arc<[StreamKind]> = Arc::from(
             config
                 .id
                 .iter()
@@ -130,14 +88,7 @@ impl AdapterHandles {
                 })
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
-        )
-    }
-
-    pub fn kline_stream(
-        &self,
-        config: &StreamConfig<Vec<(TickerInfo, Timeframe)>>,
-    ) -> BoxStream<'static, Event> {
-        let stream_scope = Self::kline_scope(config);
+        );
         let streams = config.id.clone();
         let market_kind = config.exchange.market_type();
 
@@ -182,7 +133,16 @@ impl AdapterHandles {
         &self,
         config: &StreamConfig<Vec<TickerInfo>>,
     ) -> BoxStream<'static, Event> {
-        let stream_scope = Self::trade_scope(config);
+        let stream_scope: Arc<[StreamKind]> = Arc::from(
+            config
+                .id
+                .iter()
+                .map(|ticker_info| StreamKind::Trades {
+                    ticker_info: *ticker_info,
+                })
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+        );
         let streams = config.id.clone();
         let market_kind = config.exchange.market_type();
 
@@ -224,7 +184,6 @@ impl AdapterHandles {
     }
 
     pub fn depth_stream(&self, config: &StreamConfig<TickerInfo>) -> BoxStream<'static, Event> {
-        let stream_scope = Self::depth_scope(config);
         let ticker_info = config.id;
         let push_freq = config.push_freq;
         let depth_aggr = if config.exchange.is_depth_client_aggr() {
@@ -232,6 +191,14 @@ impl AdapterHandles {
         } else {
             StreamTicksize::ServerSide(config.tick_mltp.unwrap_or(TickMultiplier(1)))
         };
+        let stream_scope: Arc<[StreamKind]> = Arc::from(
+            vec![StreamKind::Depth {
+                ticker_info,
+                depth_aggr,
+                push_freq,
+            }]
+            .into_boxed_slice(),
+        );
 
         let missing_venue_stream =
             || Self::missing_venue_stream(config.exchange, stream_scope.clone());
@@ -282,7 +249,7 @@ impl AdapterHandles {
     }
 
     /// Returns a map of tickers to their [`TickerInfo`].
-    /// If metadata for a ticker can't be fetched/parsed expectedly, it will still be included in the map as `None`.
+    /// Tickers whose metadata can't be parsed are skipped with a warning; the fetch fails only if nothing could be gathered.
     ///
     /// `Binance`, `Bybit`, and `Hyperliquid` are fetched per market, while
     /// `Okex` and `Mexc` handle market branching internally due to combined perps endpoints.
@@ -291,43 +258,47 @@ impl AdapterHandles {
         venue: Venue,
         markets: &[MarketKind],
     ) -> Result<HashMap<Ticker, Option<TickerInfo>>, AdapterError> {
+        self.fetch_ticker_metadata_with_coverage(venue, markets)
+            .await
+            .map(|metadata| metadata.entries)
+    }
+
+    /// Reports whether all requested metadata scopes and their rows were processed.
+    pub async fn fetch_ticker_metadata_with_coverage(
+        &self,
+        venue: Venue,
+        markets: &[MarketKind],
+    ) -> Result<TickerMetadata, AdapterError> {
         match venue {
             Venue::Binance => {
                 let Some(handle) = self.binance.as_ref() else {
                     return Err(Self::missing_venue_error(venue));
                 };
 
-                let mut out = HashMap::default();
-                for market in markets {
-                    out.extend(
-                        handle
-                            .fetch_ticker_metadata(binance::BinanceMarketScope::metadata(*market))
-                            .await?,
-                    );
-                }
-                Ok(out)
+                fetch_metadata_per_market(venue, markets, |market| {
+                    handle.fetch_ticker_metadata(binance::BinanceMarketScope::metadata(market))
+                })
+                .await
             }
             Venue::Bybit => {
                 let Some(handle) = self.bybit.as_ref() else {
                     return Err(Self::missing_venue_error(venue));
                 };
 
-                let mut out = HashMap::default();
-                for market in markets {
-                    out.extend(handle.fetch_ticker_metadata(*market).await?);
-                }
-                Ok(out)
+                fetch_metadata_per_market(venue, markets, |market| {
+                    handle.fetch_ticker_metadata(market)
+                })
+                .await
             }
             Venue::Hyperliquid => {
                 let Some(handle) = self.hyperliquid.as_ref() else {
                     return Err(Self::missing_venue_error(venue));
                 };
 
-                let mut out = HashMap::default();
-                for market in markets {
-                    out.extend(handle.fetch_ticker_metadata(*market).await?);
-                }
-                Ok(out)
+                fetch_metadata_per_market(venue, markets, |market| {
+                    handle.fetch_ticker_metadata(market)
+                })
+                .await
             }
             Venue::Okex => {
                 let Some(handle) = self.okex.as_ref() else {
@@ -362,40 +333,33 @@ impl AdapterHandles {
                     return Err(Self::missing_venue_error(venue));
                 };
 
-                let mut out = HashMap::default();
-                for market in markets {
-                    out.extend(
-                        handle
-                            .fetch_ticker_stats(binance::BinanceMarketScope::stats(
-                                *market,
-                                contract_sizes.clone(),
-                            ))
-                            .await?,
-                    );
-                }
-                Ok(out)
+                fetch_per_market(venue, "ticker_stats", markets, |market| {
+                    handle.fetch_ticker_stats(binance::BinanceMarketScope::stats(
+                        market,
+                        contract_sizes.clone(),
+                    ))
+                })
+                .await
             }
             Venue::Bybit => {
                 let Some(handle) = self.bybit.as_ref() else {
                     return Err(Self::missing_venue_error(venue));
                 };
 
-                let mut out = HashMap::default();
-                for market in markets {
-                    out.extend(handle.fetch_ticker_stats(*market).await?);
-                }
-                Ok(out)
+                fetch_per_market(venue, "ticker_stats", markets, |market| {
+                    handle.fetch_ticker_stats(market)
+                })
+                .await
             }
             Venue::Hyperliquid => {
                 let Some(handle) = self.hyperliquid.as_ref() else {
                     return Err(Self::missing_venue_error(venue));
                 };
 
-                let mut out = HashMap::default();
-                for market in markets {
-                    out.extend(handle.fetch_ticker_stats(*market).await?);
-                }
-                Ok(out)
+                fetch_per_market(venue, "ticker_stats", markets, |market| {
+                    handle.fetch_ticker_stats(market)
+                })
+                .await
             }
             Venue::Okex => {
                 let Some(handle) = self.okex.as_ref() else {
@@ -410,48 +374,6 @@ impl AdapterHandles {
                 handle
                     .fetch_ticker_stats(mexc::MexcMarketScope::stats(markets, contract_sizes))
                     .await
-            }
-        }
-    }
-
-    pub async fn fetch_klines(
-        &self,
-        ticker_info: TickerInfo,
-        timeframe: Timeframe,
-        range: Option<(UnixMs, UnixMs)>,
-    ) -> Result<Vec<Kline>, AdapterError> {
-        let venue = ticker_info.ticker.exchange.venue();
-
-        match venue {
-            Venue::Binance => {
-                let Some(handle) = self.binance.as_ref() else {
-                    return Err(Self::missing_venue_error(venue));
-                };
-                handle.fetch_klines(ticker_info, timeframe, range).await
-            }
-            Venue::Bybit => {
-                let Some(handle) = self.bybit.as_ref() else {
-                    return Err(Self::missing_venue_error(venue));
-                };
-                handle.fetch_klines(ticker_info, timeframe, range).await
-            }
-            Venue::Hyperliquid => {
-                let Some(handle) = self.hyperliquid.as_ref() else {
-                    return Err(Self::missing_venue_error(venue));
-                };
-                handle.fetch_klines(ticker_info, timeframe, range).await
-            }
-            Venue::Okex => {
-                let Some(handle) = self.okex.as_ref() else {
-                    return Err(Self::missing_venue_error(venue));
-                };
-                handle.fetch_klines(ticker_info, timeframe, range).await
-            }
-            Venue::Mexc => {
-                let Some(handle) = self.mexc.as_ref() else {
-                    return Err(Self::missing_venue_error(venue));
-                };
-                handle.fetch_klines(ticker_info, timeframe, range).await
             }
         }
     }
@@ -515,6 +437,17 @@ impl AdapterHandles {
         timeframe: Timeframe,
         range: Option<(UnixMs, UnixMs)>,
     ) -> Result<Vec<OpenInterest>, AdapterError> {
+        self.fetch_open_interest_with_coverage(ticker_info, timeframe, range)
+            .await
+            .map(|history| history.samples)
+    }
+
+    pub async fn fetch_open_interest_with_coverage(
+        &self,
+        ticker_info: TickerInfo,
+        timeframe: Timeframe,
+        range: Option<(UnixMs, UnixMs)>,
+    ) -> Result<OpenInterestHistory, AdapterError> {
         let exchange = ticker_info.ticker.exchange;
 
         match exchange {
@@ -580,4 +513,46 @@ impl std::hash::Hash for AdapterHandles {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         std::any::TypeId::of::<Self>().hash(state);
     }
+}
+
+async fn fetch_metadata_per_market<Fut>(
+    venue: Venue,
+    markets: &[MarketKind],
+    fetch: impl Fn(MarketKind) -> Fut,
+) -> Result<TickerMetadata, AdapterError>
+where
+    Fut: std::future::Future<Output = Result<TickerMetadata, AdapterError>>,
+{
+    merge_metadata_scopes(venue, fetch_market_results(markets, fetch).await)
+}
+
+async fn fetch_per_market<K, V, Fut>(
+    venue: Venue,
+    operation: &str,
+    markets: &[MarketKind],
+    fetch: impl Fn(MarketKind) -> Fut,
+) -> Result<HashMap<K, V>, AdapterError>
+where
+    K: Eq + std::hash::Hash,
+    Fut: std::future::Future<Output = Result<HashMap<K, V>, AdapterError>>,
+{
+    let results = fetch_market_results(markets, fetch).await;
+    Ok(ok_scopes(venue, operation, results)?
+        .into_iter()
+        .flatten()
+        .collect())
+}
+
+async fn fetch_market_results<T, Fut>(
+    markets: &[MarketKind],
+    fetch: impl Fn(MarketKind) -> Fut,
+) -> Vec<(MarketKind, Result<T, AdapterError>)>
+where
+    Fut: std::future::Future<Output = Result<T, AdapterError>>,
+{
+    let mut results = Vec::with_capacity(markets.len());
+    for &market in markets {
+        results.push((market, fetch(market).await));
+    }
+    results
 }

@@ -1,7 +1,7 @@
 use crate::adapter::limiter::RateLimiter;
-use crate::adapter::{AdapterError, KlinePage};
+use crate::adapter::{AdapterError, KlinePage, OpenInterestHistory, Venue};
 use crate::depth::DepthPayload;
-use crate::{Kline, OpenInterest, Ticker, TickerInfo, TickerStats, Timeframe, Trade, UnixMs};
+use crate::{Ticker, TickerInfo, TickerStats, Timeframe, Trade, UnixMs};
 
 use futures::future::BoxFuture;
 use reqwest::{Client, Method, Response, header};
@@ -14,25 +14,24 @@ use std::time::Duration;
 
 type ResponseTx<T> = oneshot::Sender<Result<T, AdapterError>>;
 
-pub(super) type TickerMetadataMap = HashMap<Ticker, Option<TickerInfo>>;
+#[derive(Debug)]
+pub struct TickerMetadata {
+    pub entries: HashMap<Ticker, Option<TickerInfo>>,
+    /// True when every requested scope and all of its entries were processed.
+    pub complete: bool,
+}
 pub(super) type TickerStatsMap = HashMap<Ticker, TickerStats>;
 
 pub(super) enum FetchCommand<M> {
     TickerMetadata {
         market_scope: M,
-        reply: ResponseTx<TickerMetadataMap>,
+        reply: ResponseTx<TickerMetadata>,
     },
     TickerStats {
         market_scope: M,
         reply: ResponseTx<TickerStatsMap>,
     },
     Klines {
-        ticker: TickerInfo,
-        timeframe: Timeframe,
-        range: Option<(UnixMs, UnixMs)>,
-        reply: ResponseTx<Vec<Kline>>,
-    },
-    KlinePage {
         ticker: TickerInfo,
         timeframe: Timeframe,
         from: UnixMs,
@@ -43,7 +42,7 @@ pub(super) enum FetchCommand<M> {
         ticker: TickerInfo,
         timeframe: Timeframe,
         range: Option<(UnixMs, UnixMs)>,
-        reply: ResponseTx<Vec<OpenInterest>>,
+        reply: ResponseTx<OpenInterestHistory>,
     },
     DepthSnapshot {
         ticker: Ticker,
@@ -78,20 +77,8 @@ impl<L: RateLimiter> HttpHub<L> {
     /// Lowest-level HTTP layer.
     ///
     /// Applies limiter pre-wait, performs the request, updates limiter state from
-    /// the response, and returns the raw response for callers that need custom
-    /// decoding/parsing logic.
-    pub(super) async fn http_response_with_limiter(
-        &mut self,
-        url: &str,
-        weight: usize,
-        method: Method,
-        json_body: Option<&serde_json::Value>,
-    ) -> Result<Response, AdapterError> {
-        self.http_response_with_limiter_timeout(url, weight, method, json_body, None)
-            .await
-    }
-
-    async fn http_response_with_limiter_timeout(
+    /// the response, and returns the raw response.
+    async fn http_response_with_limiter(
         &mut self,
         url: &str,
         weight: usize,
@@ -122,7 +109,6 @@ impl<L: RateLimiter> HttpHub<L> {
                     "HTTP error {} for: {}. Handle limiter exit status reached.",
                     status, url
                 );
-                log::error!("{}", msg);
                 return Err(AdapterError::http_status_failed(status, msg));
             }
 
@@ -132,67 +118,56 @@ impl<L: RateLimiter> HttpHub<L> {
         Ok(response)
     }
 
-    /// Text-response layer.
-    ///
-    /// Builds on `http_response_with_limiter`, decodes the response body into UTF-8
-    /// text, and emits enriched HTTP/status diagnostics on failure.
-    pub(super) async fn http_text_with_limiter(
-        &mut self,
-        url: &str,
-        weight: usize,
-        method: Option<Method>,
-        json_body: Option<&serde_json::Value>,
-    ) -> Result<String, AdapterError> {
-        let method = method.unwrap_or(Method::GET);
-
-        let response = self
-            .http_response_with_limiter(url, weight, method.clone(), json_body)
-            .await?;
-
-        Self::read_response_body(&method, url, response).await
+    pub(super) async fn get_json<V>(&mut self, url: &str, weight: usize) -> Result<V, AdapterError>
+    where
+        V: DeserializeOwned,
+    {
+        self.request_json(url, weight, Method::GET, None, None)
+            .await
     }
 
-    /// Text-response layer with a request-specific timeout override.
-    pub(super) async fn http_text_with_limiter_timeout(
+    pub(super) async fn get_json_with_timeout<V>(
         &mut self,
         url: &str,
         weight: usize,
-        method: Option<Method>,
-        json_body: Option<&serde_json::Value>,
-        request_timeout: Duration,
-    ) -> Result<String, AdapterError> {
-        let method = method.unwrap_or(Method::GET);
-
-        let response = self
-            .http_response_with_limiter_timeout(
-                url,
-                weight,
-                method.clone(),
-                json_body,
-                Some(request_timeout),
-            )
-            .await?;
-
-        Self::read_response_body(&method, url, response).await
-    }
-
-    /// JSON layer.
-    ///
-    /// Builds on `http_text_with_limiter`, validates response shape, and
-    /// deserializes JSON into the target type with parse diagnostics.
-    pub(super) async fn http_json_with_limiter<V>(
-        &mut self,
-        url: &str,
-        weight: usize,
-        method: Option<Method>,
-        json_body: Option<&serde_json::Value>,
+        timeout: Duration,
     ) -> Result<V, AdapterError>
     where
         V: DeserializeOwned,
     {
-        let body = self
-            .http_text_with_limiter(url, weight, method, json_body)
+        self.request_json(url, weight, Method::GET, None, Some(timeout))
+            .await
+    }
+
+    pub(super) async fn post_json<V>(
+        &mut self,
+        url: &str,
+        weight: usize,
+        json_body: &serde_json::Value,
+    ) -> Result<V, AdapterError>
+    where
+        V: DeserializeOwned,
+    {
+        self.request_json(url, weight, Method::POST, Some(json_body), None)
+            .await
+    }
+
+    async fn request_json<V>(
+        &mut self,
+        url: &str,
+        weight: usize,
+        method: Method,
+        json_body: Option<&serde_json::Value>,
+        request_timeout: Option<Duration>,
+    ) -> Result<V, AdapterError>
+    where
+        V: DeserializeOwned,
+    {
+        let response = self
+            .http_response_with_limiter(url, weight, method.clone(), json_body, request_timeout)
             .await?;
+
+        let body = Self::read_response_body(&method, url, response).await?;
         Self::parse_json_body(url, &body)
     }
 
@@ -234,7 +209,6 @@ impl<L: RateLimiter> HttpHub<L> {
 
         if trimmed.is_empty() {
             let msg = format!("Empty response body | url={url}");
-            log::error!("{}", msg);
             return Err(AdapterError::ParseError(msg));
         }
 
@@ -245,7 +219,6 @@ impl<L: RateLimiter> HttpHub<L> {
                 body.len(),
                 Self::body_preview(body, 200)
             );
-            log::error!("{}", msg);
             return Err(AdapterError::ParseError(msg));
         }
 
@@ -257,7 +230,6 @@ impl<L: RateLimiter> HttpHub<L> {
                 body.len(),
                 Self::body_preview(body, 200)
             );
-            log::error!("{}", msg);
             AdapterError::ParseError(msg)
         })
     }
@@ -291,7 +263,6 @@ impl<L: RateLimiter> HttpHub<L> {
                 body.len(),
                 Self::body_preview(&body_text, 200)
             );
-            log::error!("{}", msg);
             return Err(AdapterError::http_status_failed(status, msg));
         }
 
@@ -300,10 +271,12 @@ impl<L: RateLimiter> HttpHub<L> {
 }
 
 pub(super) trait FetchCommandHandler<M> {
+    fn venue(&self) -> Venue;
+
     fn fetch_ticker_metadata(
         &mut self,
         market_scope: M,
-    ) -> BoxFuture<'_, Result<TickerMetadataMap, AdapterError>>;
+    ) -> BoxFuture<'_, Result<TickerMetadata, AdapterError>>;
 
     fn fetch_ticker_stats(
         &mut self,
@@ -311,16 +284,6 @@ pub(super) trait FetchCommandHandler<M> {
     ) -> BoxFuture<'_, Result<TickerStatsMap, AdapterError>>;
 
     fn fetch_klines(
-        &mut self,
-        ticker_info: TickerInfo,
-        timeframe: Timeframe,
-        range: Option<(UnixMs, UnixMs)>,
-    ) -> BoxFuture<'_, Result<Vec<Kline>, AdapterError>> {
-        let _ = (ticker_info, timeframe, range);
-        Box::pin(async { Err(unsupported_fetch("Kline fetch")) })
-    }
-
-    fn fetch_klines_page(
         &mut self,
         ticker_info: TickerInfo,
         timeframe: Timeframe,
@@ -336,7 +299,7 @@ pub(super) trait FetchCommandHandler<M> {
         ticker_info: TickerInfo,
         timeframe: Timeframe,
         range: Option<(UnixMs, UnixMs)>,
-    ) -> BoxFuture<'_, Result<Vec<OpenInterest>, AdapterError>> {
+    ) -> BoxFuture<'_, Result<OpenInterestHistory, AdapterError>> {
         let _ = (ticker_info, timeframe, range);
         Box::pin(async { Err(unsupported_fetch("Open interest fetch")) })
     }
@@ -368,8 +331,57 @@ where
     const COMMAND_BUFFER_CAPACITY: usize = 128;
     let (sender, mut receiver) = tokio::sync::mpsc::channel(COMMAND_BUFFER_CAPACITY);
     tokio::spawn(async move {
+        let venue = worker.venue();
+
         while let Some(command) = receiver.recv().await {
-            handle_fetch_command(&mut worker, command).await;
+            match command {
+                FetchCommand::TickerMetadata {
+                    market_scope,
+                    reply,
+                } => {
+                    let result = worker.fetch_ticker_metadata(market_scope).await;
+                    let _ = reply.send(result);
+                }
+                FetchCommand::TickerStats {
+                    market_scope,
+                    reply,
+                } => {
+                    let result = worker.fetch_ticker_stats(market_scope).await;
+                    let _ = reply.send(result);
+                }
+                FetchCommand::Klines {
+                    ticker,
+                    timeframe,
+                    from,
+                    to,
+                    reply,
+                } => {
+                    let result = worker.fetch_klines(ticker, timeframe, from, to).await;
+                    reply_logged(venue, "klines", result, reply);
+                }
+                FetchCommand::OpenInterest {
+                    ticker,
+                    timeframe,
+                    range,
+                    reply,
+                } => {
+                    let result = worker.fetch_open_interest(ticker, timeframe, range).await;
+                    reply_logged(venue, "open_interest", result, reply);
+                }
+                FetchCommand::DepthSnapshot { ticker, reply } => {
+                    let result = worker.fetch_depth_snapshot(ticker).await;
+                    reply_logged(venue, "depth_snapshot", result, reply);
+                }
+                FetchCommand::Trades {
+                    ticker,
+                    from_time,
+                    data_path,
+                    reply,
+                } => {
+                    let result = worker.fetch_trades(ticker, from_time, data_path).await;
+                    reply_logged(venue, "trades", result, reply);
+                }
+            }
         }
     });
     RequestPort::new(sender)
@@ -379,66 +391,141 @@ fn unsupported_fetch(feature: &'static str) -> AdapterError {
     AdapterError::InvalidRequest(format!("{feature} is not supported by this worker"))
 }
 
-async fn handle_fetch_command<H, M>(handler: &mut H, command: FetchCommand<M>)
+fn reply_logged<T>(
+    venue: Venue,
+    operation: &str,
+    result: Result<T, AdapterError>,
+    reply: ResponseTx<T>,
+) {
+    if let Err(error) = &result {
+        log::error!("[{venue}] {operation} failed: {error}");
+    }
+    let _ = reply.send(result);
+}
+
+/// Parses items into a `HashMap`, skipping malformed items with a summary `log::warn!`.
+///
+/// Intentional filters should return `Ok(None)`. Returns `Err` if every parsed
+/// item failed (`out.is_empty() && skipped > 0`).
+pub(super) fn gather_items<T, K, V, E>(
+    venue: Venue,
+    operation: &str,
+    items: impl IntoIterator<Item = T>,
+    parse: impl FnMut(T) -> Result<Option<(K, V)>, E>,
+) -> Result<HashMap<K, V>, AdapterError>
 where
-    H: FetchCommandHandler<M>,
+    K: Eq + std::hash::Hash,
+    E: std::fmt::Display,
 {
-    match command {
-        FetchCommand::TickerMetadata {
-            market_scope,
-            reply,
-        } => {
-            let result = handler.fetch_ticker_metadata(market_scope).await;
-            let _ = reply.send(result);
+    gather_items_with_coverage(venue, operation, items, parse).map(|(entries, _)| entries)
+}
+
+pub(super) fn gather_metadata<T, E>(
+    venue: Venue,
+    operation: &str,
+    items: impl IntoIterator<Item = T>,
+    parse: impl FnMut(T) -> Result<Option<(Ticker, Option<TickerInfo>)>, E>,
+) -> Result<TickerMetadata, AdapterError>
+where
+    E: std::fmt::Display,
+{
+    let (entries, complete) = gather_items_with_coverage(venue, operation, items, parse)?;
+    Ok(TickerMetadata { entries, complete })
+}
+
+pub(super) fn gather_items_with_coverage<T, K, V, E>(
+    venue: Venue,
+    operation: &str,
+    items: impl IntoIterator<Item = T>,
+    mut parse: impl FnMut(T) -> Result<Option<(K, V)>, E>,
+) -> Result<(HashMap<K, V>, bool), AdapterError>
+where
+    K: Eq + std::hash::Hash,
+    E: std::fmt::Display,
+{
+    let mut out = HashMap::new();
+    let mut total = 0usize;
+    let mut skipped = 0usize;
+    let mut first_error = None;
+
+    for item in items {
+        total += 1;
+        match parse(item) {
+            Ok(Some((key, value))) => {
+                out.insert(key, value);
+            }
+            Ok(None) => {}
+            Err(err) => {
+                skipped += 1;
+                if first_error.is_none() {
+                    first_error = Some(err.to_string());
+                }
+            }
         }
-        FetchCommand::TickerStats {
-            market_scope,
-            reply,
-        } => {
-            let result = handler.fetch_ticker_stats(market_scope).await;
-            let _ = reply.send(result);
+    }
+
+    if out.is_empty() && skipped > 0 {
+        return Err(AdapterError::ParseError(format!(
+            "[{venue}] {operation}: all {skipped} parsed items failed (first error: {})",
+            first_error.as_deref().unwrap_or("unknown")
+        )));
+    }
+
+    if skipped > 0 {
+        log::warn!(
+            "[{venue}] {operation}: skipped {skipped}/{total} items (first error: {})",
+            first_error.as_deref().unwrap_or("unknown")
+        );
+    }
+
+    Ok((out, skipped == 0))
+}
+
+/// Collects per-scope results, warning on each failed scope.
+///
+/// Returns `Err` (the last error) only if every scope failed.
+pub(super) fn ok_scopes<L: std::fmt::Display, T>(
+    venue: Venue,
+    operation: &str,
+    results: Vec<(L, Result<T, AdapterError>)>,
+) -> Result<Vec<T>, AdapterError> {
+    scopes_with_coverage(venue, operation, results).map(|(values, _)| values)
+}
+
+pub(super) fn merge_metadata_scopes<L: std::fmt::Display>(
+    venue: Venue,
+    results: Vec<(L, Result<TickerMetadata, AdapterError>)>,
+) -> Result<TickerMetadata, AdapterError> {
+    let (scopes, mut complete) = scopes_with_coverage(venue, "ticker_metadata", results)?;
+    let mut entries = HashMap::new();
+    for scope in scopes {
+        complete &= scope.complete;
+        entries.extend(scope.entries);
+    }
+    Ok(TickerMetadata { entries, complete })
+}
+
+pub(super) fn scopes_with_coverage<L: std::fmt::Display, T>(
+    venue: Venue,
+    operation: &str,
+    results: Vec<(L, Result<T, AdapterError>)>,
+) -> Result<(Vec<T>, bool), AdapterError> {
+    let mut oks = Vec::new();
+    let mut last_error = None;
+
+    for (scope, result) in results {
+        match result {
+            Ok(value) => oks.push(value),
+            Err(err) => {
+                log::warn!("[{venue}] {operation} ({scope}) failed: {err}");
+                last_error = Some(err);
+            }
         }
-        FetchCommand::Klines {
-            ticker,
-            timeframe,
-            range,
-            reply,
-        } => {
-            let result = handler.fetch_klines(ticker, timeframe, range).await;
-            let _ = reply.send(result);
-        }
-        FetchCommand::KlinePage {
-            ticker,
-            timeframe,
-            from,
-            to,
-            reply,
-        } => {
-            let result = handler.fetch_klines_page(ticker, timeframe, from, to).await;
-            let _ = reply.send(result);
-        }
-        FetchCommand::OpenInterest {
-            ticker,
-            timeframe,
-            range,
-            reply,
-        } => {
-            let result = handler.fetch_open_interest(ticker, timeframe, range).await;
-            let _ = reply.send(result);
-        }
-        FetchCommand::DepthSnapshot { ticker, reply } => {
-            let result = handler.fetch_depth_snapshot(ticker).await;
-            let _ = reply.send(result);
-        }
-        FetchCommand::Trades {
-            ticker,
-            from_time,
-            data_path,
-            reply,
-        } => {
-            let result = handler.fetch_trades(ticker, from_time, data_path).await;
-            let _ = reply.send(result);
-        }
+    }
+
+    match last_error {
+        Some(err) if oks.is_empty() => Err(err),
+        error => Ok((oks, error.is_none())),
     }
 }
 
@@ -473,5 +560,52 @@ impl<C> RequestPort<C> {
         reply_rx
             .await
             .map_err(|_| AdapterError::WebsocketError("Response channel dropped".to_string()))?
+    }
+}
+
+#[cfg(test)]
+mod metadata_coverage_tests {
+    use super::*;
+    use crate::adapter::Exchange;
+
+    #[test]
+    fn coverage_distinguishes_filtered_rows_malformed_rows_and_failed_scopes() {
+        let venue = Venue::Binance;
+        let ticker = Ticker::new("BTCUSDT", Exchange::BinanceSpot);
+        let full = gather_metadata(
+            venue,
+            "ticker_metadata",
+            [Ok(Some((ticker, None))), Ok(None)],
+            |row: Result<_, &str>| row,
+        )
+        .unwrap();
+        assert!(full.complete);
+
+        let malformed = gather_metadata(
+            venue,
+            "ticker_metadata",
+            [Ok(Some((ticker, None))), Err("missing tick size")],
+            |row| row,
+        )
+        .unwrap();
+        assert!(
+            !merge_metadata_scopes(venue, vec![("spot", Ok(malformed))])
+                .unwrap()
+                .complete
+        );
+
+        let failed_scope = merge_metadata_scopes(
+            venue,
+            vec![
+                ("spot", Ok(full)),
+                (
+                    "perps",
+                    Err(AdapterError::ParseError("missing symbols".into())),
+                ),
+            ],
+        )
+        .unwrap();
+        assert!(!failed_scope.complete);
+        assert!(failed_scope.entries.contains_key(&ticker));
     }
 }

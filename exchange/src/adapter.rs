@@ -8,8 +8,8 @@ mod ws;
 use super::Timeframe;
 pub use super::error::{AdapterError, FetchError};
 use crate::{
-    Kline, Price, PushFrequency, TickMultiplier, Ticker, TickerInfo, Trade, UnixMs, depth::Depth,
-    unit::Qty,
+    Kline, OpenInterest, Price, PushFrequency, TickMultiplier, Ticker, TickerInfo, Trade, UnixMs,
+    depth::Depth, unit::Qty,
 };
 
 use enum_map::{Enum, EnumMap};
@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use std::{str::FromStr, sync::Arc};
 
 pub use client::{AdapterHandles, MAX_KLINE_STREAMS_PER_STREAM, MAX_TRADE_TICKERS_PER_STREAM};
+pub use http::TickerMetadata;
 pub use proxy::Proxy;
 
 pub fn allowed_multipliers_for_min_tick(min_ticksize: crate::unit::MinTicksize) -> &'static [u16] {
@@ -693,6 +694,22 @@ impl<I> StreamConfig<I> {
             exchange,
             tick_mltp,
             push_freq,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct OpenInterestHistory {
+    pub samples: Vec<OpenInterest>,
+    /// False when malformed samples were skipped.
+    pub complete: bool,
+}
+
+impl OpenInterestHistory {
+    pub(crate) fn complete(samples: Vec<OpenInterest>) -> Self {
+        Self {
+            samples,
+            complete: true,
         }
     }
 }

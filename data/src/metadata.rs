@@ -1,5 +1,5 @@
 use crate::write_json_to_file;
-use exchange::adapter::Venue;
+use exchange::adapter::{Exchange, Venue};
 use exchange::unit::{ContractSize, MinQtySize, MinTicksize};
 use exchange::{Ticker, TickerInfo};
 
@@ -53,13 +53,15 @@ struct VenueCacheFile {
     tickers: HashMap<Ticker, Option<MetadataCacheInfo>>,
 }
 
-/// Origin of a metadata result. Network results are authoritative and always
-/// applied; cache seeds carry the on-disk freshness stamp they were persisted
+/// Origin of a metadata result. Network results are always applied.
+/// Cache seeds carry the on-disk freshness stamp they were persisted
 /// with, so a seed can never overwrite a newer result that already landed.
 #[derive(Clone, Copy, Debug)]
 pub enum MetadataSource {
-    /// A fresh network fetch result.
+    /// A complete network fetch result.
     Fresh,
+    /// Available rows from a network fetch with a failed scope or malformed items.
+    Partial,
     /// A cache seed served from disk, with the venue's persisted freshness.
     /// `refresh_pending` marks a background network refresh queued behind the
     /// seed; the venue's fetch stays in-flight until that refresh lands.
@@ -79,6 +81,7 @@ pub struct MarketMetadata {
     tickers: FxHashMap<Ticker, Option<TickerInfo>>,
     last_updated: FxHashMap<Venue, DateTime<Utc>>,
     in_flight: FxHashSet<Venue>,
+    partial_venues: FxHashSet<Venue>,
 }
 
 impl MarketMetadata {
@@ -139,7 +142,7 @@ impl MarketMetadata {
     /// single rule that decides when a (re)fetch is needed; a missing stamp
     /// counts as stale so the venue gets fetched.
     pub fn needs_fetch(&self, venue: Venue) -> bool {
-        !self.is_venue_fresh(venue)
+        self.partial_venues.contains(&venue) || !self.is_venue_fresh(venue)
     }
 
     /// Mark a metadata fetch as started for a venue. Returns `false` if one is
@@ -165,54 +168,97 @@ impl MarketMetadata {
         !self.in_flight.is_empty()
     }
 
-    /// Apply a metadata result for a venue, stamping the venue's freshness.
-    ///
-    /// Single ingest rule: fresh network results always apply; cache seeds
-    /// apply only when at least as new as the current stamp. A seed landing
-    /// after a newer result (e.g. a network fetch that already completed) is
-    /// skipped instead of clobbering it. Empty results never apply, so a
-    /// degraded fetch can't renew the freshness window with nothing.
+    /// Complete network results refresh the venue. Partial results update
+    /// available tickers for this session without removing any cached entries.
+    /// A delayed cache seed cannot overwrite network data that already arrived.
     pub fn ingest(
         &mut self,
         venue: Venue,
         entries: &HashMap<Ticker, Option<TickerInfo>>,
         source: MetadataSource,
     ) {
-        if entries.is_empty() {
-            return;
-        }
-
         let fetched_at = match source {
-            MetadataSource::Fresh => Utc::now(),
-            MetadataSource::Cached { fetched_at, .. } => fetched_at,
+            MetadataSource::Partial => {
+                self.partial_venues.insert(venue);
+                self.merge_partial_entries(venue, entries);
+                return;
+            }
+            _ if entries.is_empty() => return,
+            MetadataSource::Fresh => {
+                self.partial_venues.remove(&venue);
+                Utc::now()
+            }
+            MetadataSource::Cached { fetched_at, .. } => {
+                if self.partial_venues.contains(&venue)
+                    || self
+                        .last_updated
+                        .get(&venue)
+                        .is_some_and(|stamp| fetched_at < *stamp)
+                {
+                    return;
+                }
+                fetched_at
+            }
         };
 
-        let applies = match source {
-            MetadataSource::Fresh => true,
-            MetadataSource::Cached { fetched_at, .. } => self
-                .last_updated
-                .get(&venue)
-                .is_none_or(|stamp| fetched_at >= *stamp),
-        };
-
-        if !applies {
-            return;
-        }
-
-        self.tickers
-            .retain(|ticker, _| ticker.exchange.venue() != venue);
+        let returned_markets: FxHashSet<_> = entries
+            .keys()
+            .map(|ticker| ticker.exchange.market_type())
+            .collect();
+        self.tickers.retain(|ticker, _| {
+            ticker.exchange.venue() != venue
+                || !returned_markets.contains(&ticker.exchange.market_type())
+        });
         self.tickers
             .extend(entries.iter().map(|(ticker, info)| (*ticker, *info)));
         self.last_updated.insert(venue, fetched_at);
     }
 
+    /// Look up the current Hyperliquid perpetual ticker by its raw exchange symbol.
+    pub fn hyperliquid_perps_by_symbol(&self) -> FxHashMap<String, Ticker> {
+        self.tickers
+            .keys()
+            .filter(|ticker| ticker.exchange == Exchange::HyperliquidLinear)
+            .map(|ticker| (ticker.to_full_symbol_and_type().0, *ticker))
+            .collect()
+    }
+
+    fn merge_partial_entries(
+        &mut self,
+        venue: Venue,
+        entries: &HashMap<Ticker, Option<TickerInfo>>,
+    ) {
+        let mut perps = if venue == Venue::Hyperliquid {
+            self.hyperliquid_perps_by_symbol()
+        } else {
+            FxHashMap::default()
+        };
+        for (&incoming, &info) in entries {
+            let mut ticker = incoming;
+            if incoming.exchange == Exchange::HyperliquidLinear {
+                let symbol = incoming.to_full_symbol_and_type().0;
+                if let Some(&known) = perps.get(&symbol) {
+                    if incoming.display_symbol().is_none() || info.is_none() {
+                        ticker = known;
+                    } else if known != incoming {
+                        self.tickers.remove(&known);
+                    }
+                }
+                perps.insert(symbol, ticker);
+            }
+            if let Some(mut info) = info {
+                info.ticker = ticker;
+                self.tickers.insert(ticker, Some(info));
+            } else {
+                self.tickers.entry(ticker).or_insert(None);
+            }
+        }
+    }
+
     /// Merge this snapshot into the on-disk cache and persist it, newest
     /// entries winning per venue. Returns whether the data was persisted.
     pub fn save_to_file(&self) -> bool {
-        let snapshot = match Self::disk_cache() {
-            Some(disk) => self.merged_with(disk),
-            None => self.clone(),
-        };
+        let snapshot = self.snapshot_for_save(Self::disk_cache());
 
         match serde_json::to_string(&snapshot) {
             Ok(json) => match write_json_to_file(&json, MARKET_METADATA_CACHE_PATH) {
@@ -227,6 +273,22 @@ impl MarketMetadata {
                 false
             }
         }
+    }
+
+    fn snapshot_for_save(&self, disk: Option<Self>) -> Self {
+        // Persist the last complete snapshot for a partially fetched venue.
+        let mut snapshot = self.clone();
+        snapshot
+            .tickers
+            .retain(|ticker, _| !self.partial_venues.contains(&ticker.exchange.venue()));
+        snapshot
+            .last_updated
+            .retain(|venue, _| !self.partial_venues.contains(venue));
+        if let Some(disk) = disk {
+            snapshot = snapshot.merged_with(disk);
+        }
+
+        snapshot
     }
 
     fn disk_cache() -> Option<Self> {
@@ -343,5 +405,106 @@ impl<'de> Deserialize<'de> for MarketMetadata {
             last_updated,
             ..Default::default()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_partial_metadata_keeps_the_venue_eligible_for_fetch() {
+        let venue = Venue::Binance;
+        let ticker = Ticker::new("BTCUSDT", Exchange::BinanceSpot);
+        let mut cache = MarketMetadata::default();
+        cache.ingest(
+            venue,
+            &HashMap::from([(ticker, None)]),
+            MetadataSource::Fresh,
+        );
+        let stamp = cache.last_updated_for(venue);
+
+        cache.ingest(venue, &HashMap::new(), MetadataSource::Partial);
+
+        assert!(cache.needs_fetch(venue));
+        assert_eq!(cache.last_updated_for(venue), stamp);
+        assert!(cache.tickers().contains_key(&ticker));
+    }
+
+    #[test]
+    fn partial_hyperliquid_refresh_keeps_one_perp_and_preserves_its_label() {
+        let venue = Venue::Hyperliquid;
+        let raw = Ticker::new("xyz:XYZ", Exchange::HyperliquidLinear);
+        let labeled =
+            Ticker::new_with_display("xyz:XYZ", Exchange::HyperliquidLinear, Some("xyz:XYZUSDC"));
+        let initial = TickerInfo::new(raw, 0.1, 0.01, None);
+        let update = TickerInfo::new(labeled, 0.2, 0.01, None);
+        let mut cache = MarketMetadata::default();
+        cache.ingest(
+            venue,
+            &HashMap::from([(raw, Some(initial))]),
+            MetadataSource::Fresh,
+        );
+        cache.ingest(
+            venue,
+            &HashMap::from([(labeled, Some(update))]),
+            MetadataSource::Partial,
+        );
+        assert_eq!(cache.tickers().len(), 1);
+        assert!(cache.tickers().contains_key(&labeled));
+
+        cache.ingest(
+            venue,
+            &HashMap::from([(raw, Some(initial))]),
+            MetadataSource::Partial,
+        );
+        assert_eq!(cache.tickers().len(), 1);
+        let info = cache.tickers()[&labeled].unwrap();
+        assert_eq!(info.ticker, labeled);
+        assert_eq!(info.min_ticksize, initial.min_ticksize);
+    }
+
+    #[test]
+    fn partial_network_metadata_preserves_missing_tickers_and_does_not_refresh_venue() {
+        let venue = Venue::Binance;
+        let spot = Ticker::new("BTCUSDT", Exchange::BinanceSpot);
+        let other_spot = Ticker::new("ETHUSDT", Exchange::BinanceSpot);
+        let perp = Ticker::new("BTCUSDT", Exchange::BinanceLinear);
+        let initial = HashMap::from([(spot, None), (other_spot, None), (perp, None)]);
+        let mut cache = MarketMetadata::default();
+        cache.ingest(venue, &initial, MetadataSource::Fresh);
+        let previous = cache.clone();
+        let stamp = cache.last_updated_for(venue);
+        assert!(!cache.needs_fetch(venue));
+
+        let updated = TickerInfo::new(spot, 0.1, 0.01, None);
+        let partial = HashMap::from([(spot, Some(updated))]);
+        cache.ingest(venue, &partial, MetadataSource::Partial);
+        assert_eq!(cache.last_updated_for(venue), stamp);
+        assert!(cache.needs_fetch(venue));
+        assert!(cache.tickers().contains_key(&perp));
+        assert!(cache.tickers().contains_key(&other_spot));
+        assert!(cache.snapshot_for_save(None).tickers().is_empty());
+        let persisted = cache.snapshot_for_save(Some(previous));
+        assert_eq!(persisted.last_updated_for(venue), stamp);
+        assert!(persisted.tickers()[&spot].is_none());
+        assert!(persisted.tickers().contains_key(&perp));
+
+        cache.ingest(
+            venue,
+            &initial,
+            MetadataSource::Cached {
+                fetched_at: stamp.unwrap(),
+                refresh_pending: true,
+            },
+        );
+        assert_eq!(
+            cache.tickers()[&spot].unwrap().min_ticksize,
+            updated.min_ticksize
+        );
+
+        cache.ingest(venue, &partial, MetadataSource::Fresh);
+        assert!(!cache.needs_fetch(venue));
+        assert!(!cache.tickers().contains_key(&other_spot));
     }
 }

@@ -1755,7 +1755,9 @@ async fn fetch_klines_cached(
     range: Option<(UnixMs, UnixMs)>,
 ) -> Result<Vec<Kline>, AdapterError> {
     let Some((from, to)) = range else {
-        return handles.fetch_klines(ticker_info, timeframe, None).await;
+        let (from, to_exclusive) =
+            recent_kline_range(ticker_info.exchange(), timeframe, UnixMs::now());
+        return fetch_paged_klines(handles, ticker_info, timeframe, from, to_exclusive).await;
     };
     if from > to {
         return Err(AdapterError::InvalidRequest("Invalid kline range".into()));
@@ -1794,6 +1796,22 @@ async fn fetch_klines_cached(
         );
     }
     Ok(combined)
+}
+
+fn recent_kline_range(exchange: Exchange, timeframe: Timeframe, now: UnixMs) -> (UnixMs, UnixMs) {
+    // Match the former latest-candle request sizes with one bounded page.
+    let bars = match exchange.venue() {
+        Venue::Binance => 400,
+        Venue::Bybit => 200,
+        Venue::Hyperliquid => 500,
+        Venue::Okex => 300,
+        Venue::Mexc if exchange == Exchange::MexcSpot => 500,
+        Venue::Mexc => 2_000,
+    };
+    let from = now
+        .floor_to(timeframe)
+        .saturating_sub((bars - 1) * timeframe.to_milliseconds());
+    (from, now.saturating_add(1))
 }
 
 async fn fetch_paged_klines(
@@ -1855,6 +1873,16 @@ mod kline_pagination_tests {
             exchange::unit::MinTicksize::from(0.01),
         )
     }
+    #[test]
+    fn latest_kline_range_includes_the_open_candle_at_the_interval_boundary() {
+        let timeframe = Timeframe::M1;
+        let interval_ms = timeframe.to_milliseconds();
+        let now = UnixMs::new(1_000 * interval_ms);
+        let (from, to) = recent_kline_range(Exchange::BinanceSpot, timeframe, now);
+        assert_eq!(from, now.saturating_sub(399 * interval_ms));
+        assert_eq!(to, now.saturating_add(1));
+    }
+
     #[test]
     fn pagination_continues_through_empty_pages_and_filters_response_boundaries() {
         let mut calls = Vec::new();
@@ -1975,10 +2003,18 @@ async fn fetch_open_interest_cached(
     for (gap_from, gap_to_exclusive) in cached.gaps {
         let gap_to = gap_to_exclusive.saturating_sub(1);
         let fetched = handles
-            .fetch_open_interest(ticker_info, timeframe, Some((gap_from, gap_to)))
+            .fetch_open_interest_with_coverage(ticker_info, timeframe, Some((gap_from, gap_to)))
             .await?;
-        cache.store_open_interest(ticker_info, timeframe, gap_from, gap_to_exclusive, &fetched);
-        combined.extend(fetched);
+        if fetched.complete {
+            cache.store_open_interest(
+                ticker_info,
+                timeframe,
+                gap_from,
+                gap_to_exclusive,
+                &fetched.samples,
+            );
+        }
+        combined.extend(fetched.samples);
     }
     combined.sort_by_key(|oi| oi.time);
     combined.dedup_by_key(|oi| oi.time);

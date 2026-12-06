@@ -11,6 +11,8 @@ use super::{
     BinanceLimiter, HttpHub, INVERSE_PERP_DOMAIN, LINEAR_PERP_DOMAIN, MarketKind, SPOT_DOMAIN,
     THIRTY_DAYS_MS, exchange_from_market_type, raw_qty_unit_from_market_type,
 };
+use crate::adapter::Venue;
+use crate::adapter::http::{gather_items, gather_metadata};
 use crate::adapter::hub::AdapterError;
 use crate::adapter::{KlinePage, kline_page_end};
 use csv::ReaderBuilder;
@@ -157,12 +159,9 @@ pub(super) async fn fetch_depth_snapshot(
         },
     };
 
-    let text = hub.http_text_with_limiter(&url, weight, None, None).await?;
-
     match market_type {
         MarketKind::Spot => {
-            let fetched_depth: FetchedSpotDepth =
-                serde_json::from_str(&text).map_err(|e| AdapterError::ParseError(e.to_string()))?;
+            let fetched_depth: FetchedSpotDepth = hub.get_json(&url, weight).await?;
 
             Ok(DepthPayload {
                 last_update_id: fetched_depth.update_id,
@@ -186,8 +185,7 @@ pub(super) async fn fetch_depth_snapshot(
             })
         }
         MarketKind::LinearPerps | MarketKind::InversePerps => {
-            let fetched_depth: FetchedPerpDepth =
-                serde_json::from_str(&text).map_err(|e| AdapterError::ParseError(e.to_string()))?;
+            let fetched_depth: FetchedPerpDepth = hub.get_json(&url, weight).await?;
 
             Ok(DepthPayload {
                 last_update_id: fetched_depth.update_id,
@@ -216,7 +214,7 @@ pub(super) async fn fetch_depth_snapshot(
 pub(super) async fn fetch_ticker_metadata(
     hub: &mut HttpHub<BinanceLimiter>,
     market: MarketKind,
-) -> Result<super::super::TickerMetadataMap, AdapterError> {
+) -> Result<super::super::TickerMetadata, AdapterError> {
     let (url, weight) = match market {
         MarketKind::Spot => (
             format!("{SPOT_DOMAIN}/api/v3/exchangeInfo?showPermissionSets=false"),
@@ -226,83 +224,77 @@ pub(super) async fn fetch_ticker_metadata(
         MarketKind::InversePerps => (format!("{INVERSE_PERP_DOMAIN}/dapi/v1/exchangeInfo"), 1),
     };
 
-    let response_text = hub
-        .http_text_with_limiter_timeout(&url, weight, None, None, METADATA_REQUEST_TIMEOUT)
+    let response: Value = hub
+        .get_json_with_timeout(&url, weight, METADATA_REQUEST_TIMEOUT)
         .await?;
-
-    let exchange_info: Value = serde_json::from_str(&response_text)
-        .map_err(|e| AdapterError::ParseError(format!("Failed to parse exchange info: {e}")))?;
-
-    let symbols = exchange_info["symbols"]
+    let symbols = response["symbols"]
         .as_array()
         .ok_or_else(|| AdapterError::ParseError("Missing symbols array".to_string()))?;
 
     let exchange = exchange_from_market_type(market);
-    let mut ticker_info_map = HashMap::new();
 
-    for item in symbols {
-        let symbol_str = item["symbol"]
-            .as_str()
-            .ok_or_else(|| AdapterError::ParseError("Missing symbol".to_string()))?;
+    gather_metadata(
+        Venue::Binance,
+        "ticker_metadata",
+        symbols,
+        |item| -> Result<_, String> {
+            let symbol_str = item["symbol"].as_str().ok_or("Missing symbol")?;
 
-        if !exchange.is_symbol_supported(symbol_str, true) {
-            continue;
-        }
+            if !exchange.is_symbol_supported(symbol_str, true) {
+                return Ok(None);
+            }
+            if let Some(contract_type) = item["contractType"].as_str()
+                && contract_type != "PERPETUAL"
+            {
+                return Ok(None);
+            }
+            if let Some(quote_asset) = item["quoteAsset"].as_str()
+                && quote_asset != "USDT"
+                && quote_asset != "USDC"
+                && quote_asset != "USD"
+            {
+                return Ok(None);
+            }
+            if let Some(status) = item["status"].as_str()
+                && status != "TRADING"
+                && status != "HALT"
+            {
+                return Ok(None);
+            }
 
-        if let Some(contract_type) = item["contractType"].as_str()
-            && contract_type != "PERPETUAL"
-        {
-            continue;
-        }
-        if let Some(quote_asset) = item["quoteAsset"].as_str()
-            && quote_asset != "USDT"
-            && quote_asset != "USDC"
-            && quote_asset != "USD"
-        {
-            continue;
-        }
-        if let Some(status) = item["status"].as_str()
-            && status != "TRADING"
-            && status != "HALT"
-        {
-            continue;
-        }
+            let filters = item["filters"]
+                .as_array()
+                .ok_or_else(|| format!("Missing filters array for {symbol_str}"))?;
 
-        let filters = item["filters"]
-            .as_array()
-            .ok_or_else(|| AdapterError::ParseError("Missing filters array".to_string()))?;
+            let min_qty = filters
+                .iter()
+                .find(|x| x["filterType"].as_str().unwrap_or_default() == "LOT_SIZE")
+                .and_then(|x| serde_util::value_as_f32(&x["minQty"]))
+                .ok_or_else(|| {
+                    format!("Missing or invalid minQty in LOT_SIZE filter for {symbol_str}")
+                })?;
 
-        let price_filter = filters
-            .iter()
-            .find(|x| x["filterType"].as_str().unwrap_or_default() == "PRICE_FILTER");
+            let contract_size = serde_util::value_as_f32(&item["contractSize"]);
+            let ticker = Ticker::new(symbol_str, exchange);
 
-        let min_qty = filters
-            .iter()
-            .find(|x| x["filterType"].as_str().unwrap_or_default() == "LOT_SIZE")
-            .ok_or_else(|| {
-                AdapterError::ParseError("Missing minQty in LOT_SIZE filter".to_string())
-            })
-            .and_then(|x| {
-                serde_util::value_as_f32(&x["minQty"])
-                    .ok_or_else(|| AdapterError::ParseError("Failed to parse minQty".to_string()))
-            })?;
+            let info = filters
+                .iter()
+                .find(|x| x["filterType"].as_str().unwrap_or_default() == "PRICE_FILTER")
+                .map(|price_filter| {
+                    let min_ticksize = serde_util::value_as_f32(&price_filter["tickSize"])
+                        .ok_or_else(|| format!("tickSize not found for {symbol_str}"))?;
+                    Ok::<_, String>(TickerInfo::new(
+                        ticker,
+                        min_ticksize,
+                        min_qty,
+                        contract_size,
+                    ))
+                })
+                .transpose()?;
 
-        let contract_size = serde_util::value_as_f32(&item["contractSize"]);
-
-        let ticker = Ticker::new(symbol_str, exchange);
-
-        if let Some(price_filter) = price_filter {
-            let min_ticksize = serde_util::value_as_f32(&price_filter["tickSize"])
-                .ok_or_else(|| AdapterError::ParseError("tickSize not found".to_string()))?;
-
-            let info = TickerInfo::new(ticker, min_ticksize, min_qty, contract_size);
-            ticker_info_map.insert(ticker, Some(info));
-        } else {
-            ticker_info_map.insert(ticker, None);
-        }
-    }
-
-    Ok(ticker_info_map)
+            Ok(Some((ticker, info)))
+        },
+    )
 }
 
 pub(super) async fn fetch_ticker_stats(
@@ -316,75 +308,66 @@ pub(super) async fn fetch_ticker_stats(
         MarketKind::InversePerps => (format!("{INVERSE_PERP_DOMAIN}/dapi/v1/ticker/24hr"), 40),
     };
 
-    let parsed_response: Vec<Value> = hub.http_json_with_limiter(&url, weight, None, None).await?;
-
+    let parsed_response: Vec<Value> = hub.get_json(&url, weight).await?;
     let exchange = exchange_from_market_type(market);
-    let mut ticker_price_map = HashMap::new();
 
-    for item in parsed_response {
-        let symbol = item["symbol"]
-            .as_str()
-            .ok_or_else(|| AdapterError::ParseError("Symbol not found".to_string()))?;
+    gather_items(
+        Venue::Binance,
+        "ticker_stats",
+        parsed_response,
+        |item| -> Result<_, String> {
+            let symbol = item["symbol"].as_str().ok_or("Symbol not found")?;
 
-        if !exchange.is_symbol_supported(symbol, false) {
-            continue;
-        }
-
-        let ticker = Ticker::new(symbol, exchange);
-
-        let last_price = serde_util::value_as_f64(&item["lastPrice"])
-            .ok_or_else(|| AdapterError::ParseError("Last price not found".to_string()))?;
-
-        let price_change_pt =
-            serde_util::value_as_f32(&item["priceChangePercent"]).ok_or_else(|| {
-                AdapterError::ParseError("Price change percent not found".to_string())
-            })?;
-
-        let volume = match market {
-            MarketKind::Spot | MarketKind::LinearPerps => {
-                serde_util::value_as_f64(&item["quoteVolume"])
-                    .or_else(|| serde_util::value_as_f64(&item["volume"]))
+            if !exchange.is_symbol_supported(symbol, false) {
+                return Ok(None);
             }
-            _ => serde_util::value_as_f64(&item["volume"]),
-        }
-        .ok_or_else(|| AdapterError::ParseError("Volume not found".to_string()))?;
 
-        let daily_volume = match market {
-            MarketKind::Spot | MarketKind::LinearPerps => Qty::from_f64(volume),
-            MarketKind::InversePerps => {
-                let contract_size = match contract_sizes
-                    .and_then(|sizes| sizes.get(&ticker))
-                    .copied()
-                {
-                    Some(size) => size.as_f64(),
-                    None => {
+            let ticker = Ticker::new(symbol, exchange);
+            let last_price = serde_util::value_as_f64(&item["lastPrice"])
+                .ok_or_else(|| format!("Last price not found for {symbol}"))?;
+            let price_change_pt = serde_util::value_as_f32(&item["priceChangePercent"])
+                .ok_or_else(|| format!("Price change percent not found for {symbol}"))?;
+            let volume = match market {
+                MarketKind::Spot | MarketKind::LinearPerps => {
+                    serde_util::value_as_f64(&item["quoteVolume"])
+                        .or_else(|| serde_util::value_as_f64(&item["volume"]))
+                }
+                _ => serde_util::value_as_f64(&item["volume"]),
+            }
+            .ok_or_else(|| format!("Volume not found for {symbol}"))?;
+
+            let daily_volume = match market {
+                MarketKind::Spot | MarketKind::LinearPerps => Qty::from_f64(volume),
+                MarketKind::InversePerps => {
+                    let Some(size) = contract_sizes.and_then(|sizes| sizes.get(&ticker)).copied()
+                    else {
                         log::debug!("Missing contract size for {ticker}, skipping ticker in stats");
-                        continue;
-                    }
-                };
+                        return Ok(None);
+                    };
+                    Qty::from_f64(volume * size.as_f64())
+                }
+            };
 
-                Qty::from_f64(volume * contract_size)
-            }
-        };
-
-        let ticker_stats = TickerStats {
-            mark_price: Price::from_f64(last_price),
-            daily_price_chg: price_change_pt,
-            daily_volume,
-        };
-
-        ticker_price_map.insert(ticker, ticker_stats);
-    }
-
-    Ok(ticker_price_map)
+            Ok(Some((
+                ticker,
+                TickerStats {
+                    mark_price: Price::from_f64(last_price),
+                    daily_price_chg: price_change_pt,
+                    daily_volume,
+                },
+            )))
+        },
+    )
 }
 
 pub(super) async fn fetch_klines(
     hub: &mut HttpHub<BinanceLimiter>,
     ticker_info: TickerInfo,
     timeframe: Timeframe,
-    range: Option<(UnixMs, UnixMs)>,
-) -> Result<Vec<Kline>, AdapterError> {
+    from: UnixMs,
+    to: UnixMs,
+) -> Result<KlinePage, AdapterError> {
+    let page_to = kline_page_end(from, to, timeframe, MAX_KLINE_BARS)?;
     let ticker = ticker_info.ticker;
 
     let (symbol_str, market_type) = ticker.to_full_symbol_and_type();
@@ -398,30 +381,24 @@ pub(super) async fn fetch_klines(
 
     let mut url = format!("{base_url}?symbol={symbol_str}&interval={timeframe_str}");
 
-    let limit_param = if let Some((start, end)) = range {
-        let start = start.as_u64();
-        let end = end.as_u64();
-        let interval_ms = timeframe.to_milliseconds();
-        let num_intervals = ((end - start) / interval_ms + 1).min(MAX_KLINE_BARS);
+    let start = from.as_u64();
+    let end = page_to.saturating_sub(1).as_u64();
+    let interval_ms = timeframe.to_milliseconds();
+    let num_intervals = ((end - start) / interval_ms + 1).min(MAX_KLINE_BARS);
 
-        if num_intervals < 3 {
-            let new_start = start.saturating_sub(interval_ms * 5);
-            let new_end = end.saturating_add(interval_ms * 5);
-            let num_intervals = ((new_end - new_start) / interval_ms + 1).min(MAX_KLINE_BARS);
+    let limit_param = if num_intervals < 3 {
+        let new_start = start.saturating_sub(interval_ms * 5);
+        let new_end = end.saturating_add(interval_ms * 5);
+        let num_intervals = ((new_end - new_start) / interval_ms + 1).min(MAX_KLINE_BARS);
 
-            url.push_str(&format!(
-                "&startTime={new_start}&endTime={new_end}&limit={num_intervals}"
-            ));
-            num_intervals
-        } else {
-            url.push_str(&format!(
-                "&startTime={start}&endTime={end}&limit={num_intervals}"
-            ));
-            num_intervals
-        }
+        url.push_str(&format!(
+            "&startTime={new_start}&endTime={new_end}&limit={num_intervals}"
+        ));
+        num_intervals
     } else {
-        let num_intervals = 400;
-        url.push_str(&format!("&limit={num_intervals}"));
+        url.push_str(&format!(
+            "&startTime={start}&endTime={end}&limit={num_intervals}"
+        ));
         num_intervals
     };
 
@@ -440,8 +417,7 @@ pub(super) async fn fetch_klines(
         },
     };
 
-    let fetched_klines: Vec<FetchedKline> =
-        hub.http_json_with_limiter(&url, weight, None, None).await?;
+    let fetched_klines: Vec<FetchedKline> = hub.get_json(&url, weight).await?;
 
     let size_in_quote_ccy = volume_size_unit() == SizeUnit::Quote;
     let qty_norm = QtyNormalization::with_raw_qty_unit(
@@ -487,25 +463,7 @@ pub(super) async fn fetch_klines(
         })
         .collect();
 
-    Ok(klines)
-}
-
-pub(super) async fn fetch_klines_page(
-    hub: &mut HttpHub<BinanceLimiter>,
-    ticker_info: TickerInfo,
-    timeframe: Timeframe,
-    from: UnixMs,
-    to: UnixMs,
-) -> Result<KlinePage, AdapterError> {
-    let page_to = kline_page_end(from, to, timeframe, MAX_KLINE_BARS)?;
-    let data = fetch_klines(
-        hub,
-        ticker_info,
-        timeframe,
-        Some((from, page_to.saturating_sub(1))),
-    )
-    .await?;
-    Ok(KlinePage::new(data, from, page_to))
+    Ok(KlinePage::new(klines, from, page_to))
 }
 
 pub(super) async fn fetch_historical_oi(
@@ -527,7 +485,6 @@ pub(super) async fn fetch_historical_oi(
             let Some((pair, _)) = ticker_str.split_once('_') else {
                 let err_msg =
                     format!("Unsupported inverse ticker format for open interest: {ticker_str}");
-                log::error!("{err_msg}");
                 return Err(AdapterError::InvalidRequest(err_msg));
             };
 
@@ -539,7 +496,6 @@ pub(super) async fn fetch_historical_oi(
         }
         _ => {
             let err_msg = format!("Unsupported market type for open interest: {market:?}");
-            log::error!("{}", err_msg);
             return Err(AdapterError::InvalidRequest(err_msg));
         }
     };
@@ -561,7 +517,6 @@ pub(super) async fn fetch_historical_oi(
             let err_msg = format!(
                 "Requested end time {end} is before available data (30 days is the API limit)"
             );
-            log::error!("{}", err_msg);
             return Err(AdapterError::InvalidRequest(err_msg));
         }
 
@@ -586,8 +541,7 @@ pub(super) async fn fetch_historical_oi(
         url.push_str("&limit=400");
     }
 
-    let binance_oi: Vec<DeOpenInterest> =
-        hub.http_json_with_limiter(&url, weight, None, None).await?;
+    let binance_oi: Vec<DeOpenInterest> = hub.get_json(&url, weight).await?;
 
     let contract_size = ticker_info.contract_size;
     let open_interest = binance_oi
@@ -624,7 +578,7 @@ async fn fetch_intraday_trades(
     let mut url = format!("{base_url}?symbol={symbol_str}&limit=1000");
     url.push_str(&format!("&startTime={}", from.as_u64()));
 
-    let de_trades: Vec<DeTrade> = hub.http_json_with_limiter(&url, weight, None, None).await?;
+    let de_trades: Vec<DeTrade> = hub.get_json(&url, weight).await?;
 
     let qty_norm = QtyNormalization::with_raw_qty_unit(
         volume_size_unit() == SizeUnit::Quote,
