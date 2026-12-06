@@ -9,7 +9,7 @@ use super::{
     raw_qty_unit_from_market_type, timeframe_to_okx_bar,
 };
 use crate::adapter::Venue;
-use crate::adapter::http::{gather_items, ok_scopes};
+use crate::adapter::http::{gather_items, gather_metadata, merge_metadata_scopes, ok_scopes};
 use crate::adapter::hub::AdapterError;
 use crate::adapter::{KlinePage, kline_page_end};
 use serde::Deserialize;
@@ -34,7 +34,7 @@ const MAX_KLINE_BARS: u64 = 300;
 pub(super) async fn fetch_ticker_metadata(
     hub: &mut HttpHub<OkexLimiter>,
     markets: &[MarketKind],
-) -> Result<super::super::TickerMetadataMap, AdapterError> {
+) -> Result<super::super::TickerMetadata, AdapterError> {
     let include_spot = markets.contains(&MarketKind::Spot);
     let include_perps = markets
         .iter()
@@ -48,20 +48,17 @@ pub(super) async fn fetch_ticker_metadata(
         results.push(("swap", fetch_swap_metadata(hub, markets).await));
     }
 
-    Ok(ok_scopes(Venue::Okex, "ticker_metadata", results)?
-        .into_iter()
-        .flatten()
-        .collect())
+    merge_metadata_scopes(Venue::Okex, results)
 }
 
 async fn fetch_spot_metadata(
     hub: &mut HttpHub<OkexLimiter>,
-) -> Result<super::super::TickerMetadataMap, AdapterError> {
+) -> Result<super::super::TickerMetadata, AdapterError> {
     let url = format!("{REST_API_BASE}/public/instruments?instType=SPOT");
     let list = hub.get_json::<DataEnvelope<Value>>(&url, 1).await?.data;
     let exchange = crate::Exchange::OkexSpot;
 
-    gather_items(
+    gather_metadata(
         Venue::Okex,
         "ticker_metadata (spot)",
         list,
@@ -97,11 +94,11 @@ async fn fetch_spot_metadata(
 async fn fetch_swap_metadata(
     hub: &mut HttpHub<OkexLimiter>,
     markets: &[MarketKind],
-) -> Result<super::super::TickerMetadataMap, AdapterError> {
+) -> Result<super::super::TickerMetadata, AdapterError> {
     let url = format!("{REST_API_BASE}/public/instruments?instType=SWAP");
     let list = hub.get_json::<DataEnvelope<Value>>(&url, 1).await?.data;
 
-    gather_items(
+    gather_metadata(
         Venue::Okex,
         "ticker_metadata (swap)",
         list,
@@ -275,7 +272,7 @@ pub(super) async fn fetch_klines(
     let page_to = kline_page_end(from, to, timeframe, MAX_KLINE_BARS)?;
     let ticker = ticker_info.ticker;
 
-    let (symbol_str, market_type) = ticker.to_full_symbol_and_type();
+    let (symbol_str, _) = ticker.to_full_symbol_and_type();
 
     let bar = timeframe_to_okx_bar(timeframe).ok_or_else(|| {
         AdapterError::InvalidRequest(format!("Unsupported timeframe: {timeframe}"))
@@ -309,11 +306,19 @@ pub(super) async fn fetch_klines(
         .as_deref()
         .ok_or_else(|| AdapterError::ParseError("Kline result is not an array".to_string()))?;
 
+    Ok(KlinePage::new(
+        parse_klines(list, ticker_info),
+        from,
+        page_to,
+    ))
+}
+
+fn parse_klines(list: &[Value], ticker_info: TickerInfo) -> Vec<Kline> {
     let size_in_quote_ccy = volume_size_unit() == SizeUnit::Quote;
     let qty_norm = QtyNormalization::with_raw_qty_unit(
         size_in_quote_ccy,
         ticker_info,
-        raw_qty_unit_from_market_type(market_type),
+        raw_qty_unit_from_market_type(ticker_info.market_type()),
     );
 
     let mut klines: Vec<Kline> = Vec::with_capacity(list.len());
@@ -349,7 +354,7 @@ pub(super) async fn fetch_klines(
         klines.push(kline);
     }
 
-    Ok(KlinePage::new(klines, from, page_to))
+    klines
 }
 
 pub(super) async fn fetch_historical_oi(
@@ -401,4 +406,27 @@ pub(super) async fn fetch_historical_oi(
         .collect::<Result<Vec<_>, AdapterError>>()?;
 
     Ok(open_interest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::adapter::Exchange;
+
+    #[test]
+    fn malformed_okx_candle_does_not_discard_valid_rows() {
+        let ticker = TickerInfo::new(Ticker::new("BTC-USDT", Exchange::OkexSpot), 0.1, 0.01, None);
+        let rows = [
+            serde_json::json!(["1000", "100", "102", "99", "101", "1"]),
+            serde_json::json!(["2000", "bad price"]),
+            Value::Null,
+            serde_json::json!(["3000", "101", "103", "100", "102", "2"]),
+        ];
+
+        let candles = parse_klines(&rows, ticker);
+        assert_eq!(
+            candles.iter().map(|bar| bar.time).collect::<Vec<_>>(),
+            [UnixMs::new(1000), UnixMs::new(3000)]
+        );
+    }
 }

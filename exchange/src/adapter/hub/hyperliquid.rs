@@ -103,7 +103,7 @@ impl HyperliquidHandle {
     pub async fn fetch_ticker_metadata(
         &self,
         market: MarketKind,
-    ) -> Result<super::TickerMetadataMap, AdapterError> {
+    ) -> Result<super::TickerMetadata, AdapterError> {
         self.request_port
             .request(move |reply| HyperliquidCommand::TickerMetadata {
                 market_scope: market,
@@ -201,7 +201,7 @@ impl super::FetchCommandHandler<MarketKind> for Worker {
     fn fetch_ticker_metadata(
         &mut self,
         market_scope: MarketKind,
-    ) -> futures::future::BoxFuture<'_, Result<super::TickerMetadataMap, AdapterError>> {
+    ) -> futures::future::BoxFuture<'_, Result<super::TickerMetadata, AdapterError>> {
         Box::pin(async move { fetch::fetch_ticker_metadata(&mut self.hub, market_scope).await })
     }
 

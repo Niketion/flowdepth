@@ -1,7 +1,7 @@
 use super::{
     AdapterError, Event, Exchange, KlinePage, MarketKind, StreamConfig, StreamKind, StreamTicksize,
     Venue,
-    http::ok_scopes,
+    http::{TickerMetadata, merge_metadata_scopes, ok_scopes},
     hub::{binance, bybit, hyperliquid, mexc, okex},
 };
 use crate::{
@@ -258,13 +258,24 @@ impl AdapterHandles {
         venue: Venue,
         markets: &[MarketKind],
     ) -> Result<HashMap<Ticker, Option<TickerInfo>>, AdapterError> {
+        self.fetch_ticker_metadata_with_coverage(venue, markets)
+            .await
+            .map(|metadata| metadata.entries)
+    }
+
+    /// Reports whether all requested metadata scopes and their rows were processed.
+    pub async fn fetch_ticker_metadata_with_coverage(
+        &self,
+        venue: Venue,
+        markets: &[MarketKind],
+    ) -> Result<TickerMetadata, AdapterError> {
         match venue {
             Venue::Binance => {
                 let Some(handle) = self.binance.as_ref() else {
                     return Err(Self::missing_venue_error(venue));
                 };
 
-                fetch_per_market(venue, "ticker_metadata", markets, |market| {
+                fetch_metadata_per_market(venue, markets, |market| {
                     handle.fetch_ticker_metadata(binance::BinanceMarketScope::metadata(market))
                 })
                 .await
@@ -274,7 +285,7 @@ impl AdapterHandles {
                     return Err(Self::missing_venue_error(venue));
                 };
 
-                fetch_per_market(venue, "ticker_metadata", markets, |market| {
+                fetch_metadata_per_market(venue, markets, |market| {
                     handle.fetch_ticker_metadata(market)
                 })
                 .await
@@ -284,7 +295,7 @@ impl AdapterHandles {
                     return Err(Self::missing_venue_error(venue));
                 };
 
-                fetch_per_market(venue, "ticker_metadata", markets, |market| {
+                fetch_metadata_per_market(venue, markets, |market| {
                     handle.fetch_ticker_metadata(market)
                 })
                 .await
@@ -493,6 +504,17 @@ impl std::hash::Hash for AdapterHandles {
     }
 }
 
+async fn fetch_metadata_per_market<Fut>(
+    venue: Venue,
+    markets: &[MarketKind],
+    fetch: impl Fn(MarketKind) -> Fut,
+) -> Result<TickerMetadata, AdapterError>
+where
+    Fut: std::future::Future<Output = Result<TickerMetadata, AdapterError>>,
+{
+    merge_metadata_scopes(venue, fetch_market_results(markets, fetch).await)
+}
+
 async fn fetch_per_market<K, V, Fut>(
     venue: Venue,
     operation: &str,
@@ -503,12 +525,23 @@ where
     K: Eq + std::hash::Hash,
     Fut: std::future::Future<Output = Result<HashMap<K, V>, AdapterError>>,
 {
-    let mut results = Vec::with_capacity(markets.len());
-    for &market in markets {
-        results.push((market, fetch(market).await));
-    }
+    let results = fetch_market_results(markets, fetch).await;
     Ok(ok_scopes(venue, operation, results)?
         .into_iter()
         .flatten()
         .collect())
+}
+
+async fn fetch_market_results<T, Fut>(
+    markets: &[MarketKind],
+    fetch: impl Fn(MarketKind) -> Fut,
+) -> Vec<(MarketKind, Result<T, AdapterError>)>
+where
+    Fut: std::future::Future<Output = Result<T, AdapterError>>,
+{
+    let mut results = Vec::with_capacity(markets.len());
+    for &market in markets {
+        results.push((market, fetch(market).await));
+    }
+    results
 }

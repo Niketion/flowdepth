@@ -11,7 +11,7 @@ use super::{
     raw_qty_unit_from_market_type,
 };
 use crate::adapter::Venue;
-use crate::adapter::http::{gather_items, ok_scopes};
+use crate::adapter::http::{TickerMetadata, gather_items_with_coverage, scopes_with_coverage};
 use crate::adapter::hub::AdapterError;
 use crate::adapter::{KlinePage, kline_page_end};
 use serde::{Deserialize, de::DeserializeOwned};
@@ -119,10 +119,7 @@ struct HyperliquidLevel {
     sz: f64,
 }
 
-type TickerMetadata = (
-    HashMap<Ticker, Option<TickerInfo>>,
-    HashMap<Ticker, TickerStats>,
-);
+type MetadataAndStats = (TickerMetadata, HashMap<Ticker, TickerStats>);
 
 async fn post_info<T: DeserializeOwned>(
     hub: &mut HttpHub<HyperliquidLimiter>,
@@ -135,7 +132,7 @@ async fn post_info<T: DeserializeOwned>(
 async fn fetch_metadata(
     hub: &mut HttpHub<HyperliquidLimiter>,
     market: MarketKind,
-) -> Result<TickerMetadata, AdapterError> {
+) -> Result<MetadataAndStats, AdapterError> {
     match market {
         MarketKind::LinearPerps => fetch_perps_metadata(hub).await,
         MarketKind::Spot => fetch_spot_metadata(hub).await,
@@ -149,7 +146,7 @@ async fn fetch_meta_for_dex(
     hub: &mut HttpHub<HyperliquidLimiter>,
     dex_name: Option<&str>,
     spot_token_names_by_index: Option<&HashMap<u32, String>>,
-) -> Result<TickerMetadata, AdapterError> {
+) -> Result<MetadataAndStats, AdapterError> {
     let body = match dex_name {
         Some(name) => json!({ "type": "metaAndAssetCtxs", "dex": name }),
         None => json!({ "type": "metaAndAssetCtxs" }),
@@ -168,7 +165,7 @@ async fn fetch_meta_for_dex(
 
 async fn fetch_perps_metadata(
     hub: &mut HttpHub<HyperliquidLimiter>,
-) -> Result<TickerMetadata, AdapterError> {
+) -> Result<MetadataAndStats, AdapterError> {
     let dexes: Vec<Option<HyperliquidPerpDex>> =
         post_info(hub, &json!({ "type": "perpDexs" })).await?;
 
@@ -194,12 +191,21 @@ async fn fetch_perps_metadata(
 
     let mut combined_info = HashMap::new();
     let mut combined_stats = HashMap::new();
-    for (info_map, stats_map) in ok_scopes(Venue::Hyperliquid, "ticker_metadata", results)? {
-        combined_info.extend(info_map);
+    let (scopes, mut complete) =
+        scopes_with_coverage(Venue::Hyperliquid, "ticker_metadata", results)?;
+    for (metadata, stats_map) in scopes {
+        complete &= metadata.complete;
+        combined_info.extend(metadata.entries);
         combined_stats.extend(stats_map);
     }
 
-    Ok((combined_info, combined_stats))
+    Ok((
+        TickerMetadata {
+            entries: combined_info,
+            complete,
+        },
+        combined_stats,
+    ))
 }
 
 async fn fetch_spot_token_names_by_index(
@@ -218,7 +224,7 @@ async fn fetch_spot_token_names_by_index(
 
 async fn fetch_spot_metadata(
     hub: &mut HttpHub<HyperliquidLimiter>,
-) -> Result<TickerMetadata, AdapterError> {
+) -> Result<MetadataAndStats, AdapterError> {
     let body = json!({"type": "spotMetaAndAssetCtxs"});
     let (spot_meta, asset_contexts): (HyperliquidSpotMeta, Vec<Value>) =
         post_info(hub, &body).await?;
@@ -228,7 +234,8 @@ async fn fetch_spot_metadata(
 
 fn collect_ticker_metadata(
     parsed: HashMap<Ticker, (u32, HyperliquidAssetContext)>,
-) -> TickerMetadata {
+    complete: bool,
+) -> MetadataAndStats {
     let mut ticker_info_map = HashMap::new();
     let mut ticker_stats_map = HashMap::new();
 
@@ -251,7 +258,13 @@ fn collect_ticker_metadata(
         );
     }
 
-    (ticker_info_map, ticker_stats_map)
+    (
+        TickerMetadata {
+            entries: ticker_info_map,
+            complete,
+        },
+        ticker_stats_map,
+    )
 }
 
 fn process_perp_assets(
@@ -259,13 +272,13 @@ fn process_perp_assets(
     asset_contexts: &[Value],
     exchange: Exchange,
     spot_token_names_by_index: Option<&HashMap<u32, String>>,
-) -> Result<TickerMetadata, AdapterError> {
+) -> Result<MetadataAndStats, AdapterError> {
     let collateral_token_name = metadata
         .collateral_token
         .and_then(|token| spot_token_names_by_index.and_then(|token_names| token_names.get(&token)))
         .map(String::as_str);
 
-    let parsed = gather_items(
+    let (parsed, complete) = gather_items_with_coverage(
         Venue::Hyperliquid,
         "ticker_metadata (perp)",
         metadata.universe.iter().enumerate(),
@@ -288,7 +301,7 @@ fn process_perp_assets(
         },
     )?;
 
-    Ok(collect_ticker_metadata(parsed))
+    Ok(collect_ticker_metadata(parsed, complete))
 }
 
 fn create_perp_ticker(symbol: &str, exchange: Exchange, quote_symbol: Option<&str>) -> Ticker {
@@ -317,8 +330,8 @@ fn process_spot_assets(
     spot_meta: &HyperliquidSpotMeta,
     asset_contexts: &[Value],
     exchange: Exchange,
-) -> Result<TickerMetadata, AdapterError> {
-    let parsed = gather_items(
+) -> Result<MetadataAndStats, AdapterError> {
+    let (parsed, complete) = gather_items_with_coverage(
         Venue::Hyperliquid,
         "ticker_metadata (spot)",
         &spot_meta.universe,
@@ -342,7 +355,7 @@ fn process_spot_assets(
         },
     )?;
 
-    Ok(collect_ticker_metadata(parsed))
+    Ok(collect_ticker_metadata(parsed, complete))
 }
 
 fn create_ticker_info(ticker: Ticker, price: f64, sz_decimals: u32) -> TickerInfo {
@@ -466,7 +479,7 @@ pub(super) async fn fetch_depth_snapshot(
 pub(super) async fn fetch_ticker_metadata(
     hub: &mut HttpHub<HyperliquidLimiter>,
     market: MarketKind,
-) -> Result<super::super::TickerMetadataMap, AdapterError> {
+) -> Result<super::super::TickerMetadata, AdapterError> {
     let (ticker_info_map, _) = fetch_metadata(hub, market).await?;
     Ok(ticker_info_map)
 }
@@ -508,6 +521,14 @@ pub(super) async fn fetch_klines(
 
     let klines_data: Vec<Value> = hub.post_json(&url, 1, &body).await?;
 
+    Ok(KlinePage::new(
+        parse_klines(klines_data, ticker_info),
+        from,
+        page_to,
+    ))
+}
+
+fn parse_klines(klines_data: Vec<Value>, ticker_info: TickerInfo) -> Vec<Kline> {
     let size_in_quote_ccy = volume_size_unit() == SizeUnit::Quote;
     let qty_norm = QtyNormalization::with_raw_qty_unit(
         size_in_quote_ccy,
@@ -515,7 +536,7 @@ pub(super) async fn fetch_klines(
         raw_qty_unit_from_market_type(ticker_info.market_type()),
     );
 
-    let klines = klines_data
+    klines_data
         .into_iter()
         .filter_map(|row| serde_json::from_value::<HyperliquidKline>(row).ok())
         .map(|hl_kline| {
@@ -531,14 +552,32 @@ pub(super) async fn fetch_klines(
                 ticker_info.min_ticksize,
             )
         })
-        .collect();
-
-    Ok(KlinePage::new(klines, from, page_to))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_hyperliquid_candle_does_not_discard_valid_rows() {
+        let ticker = TickerInfo::new(
+            Ticker::new("BTC", Exchange::HyperliquidLinear),
+            0.1,
+            0.01,
+            None,
+        );
+        let row = |time| {
+            json!({"t": time, "T": time, "s": "BTC", "i": "1m",
+            "o": "100", "h": "102", "l": "99", "c": "101", "v": "1", "n": 2})
+        };
+        let candles = parse_klines(vec![row(1000), json!({"t": 2000}), row(3000)], ticker);
+
+        assert_eq!(
+            candles.iter().map(|bar| bar.time).collect::<Vec<_>>(),
+            [UnixMs::new(1000), UnixMs::new(3000)]
+        );
+    }
 
     #[test]
     fn spot_tick_size_uses_two_more_decimal_places_than_perpetuals() {

@@ -11,7 +11,7 @@ use super::{
     mexc_perps_market_from_symbol, raw_qty_unit_from_market_type,
 };
 use crate::adapter::Venue;
-use crate::adapter::http::{gather_items, ok_scopes};
+use crate::adapter::http::{gather_items, gather_metadata, merge_metadata_scopes, ok_scopes};
 use crate::adapter::hub::AdapterError;
 use crate::adapter::{KlinePage, kline_page_end};
 use serde::Deserialize;
@@ -181,7 +181,7 @@ fn normalize_futures_trades(
 pub(super) async fn fetch_ticker_metadata(
     hub: &mut HttpHub<MexcLimiter>,
     markets: &[MarketKind],
-) -> Result<super::super::TickerMetadataMap, AdapterError> {
+) -> Result<super::super::TickerMetadata, AdapterError> {
     let include_spot = markets.contains(&MarketKind::Spot);
     let include_perps = markets
         .iter()
@@ -195,20 +195,17 @@ pub(super) async fn fetch_ticker_metadata(
         results.push(("perps", fetch_perps_metadata(hub, markets).await));
     }
 
-    Ok(ok_scopes(Venue::Mexc, "ticker_metadata", results)?
-        .into_iter()
-        .flatten()
-        .collect())
+    merge_metadata_scopes(Venue::Mexc, results)
 }
 
 async fn fetch_spot_metadata(
     hub: &mut HttpHub<MexcLimiter>,
-) -> Result<super::super::TickerMetadataMap, AdapterError> {
+) -> Result<super::super::TickerMetadata, AdapterError> {
     let url = format!("{FETCH_DOMAIN}/v3/exchangeInfo");
     let symbols = hub.get_json::<SymbolsEnvelope>(&url, 1).await?.symbols;
     let exchange = exchange_from_market_type(MarketKind::Spot);
 
-    gather_items(
+    gather_metadata(
         Venue::Mexc,
         "ticker_metadata (spot)",
         symbols,
@@ -252,11 +249,11 @@ async fn fetch_spot_metadata(
 async fn fetch_perps_metadata(
     hub: &mut HttpHub<MexcLimiter>,
     markets: &[MarketKind],
-) -> Result<super::super::TickerMetadataMap, AdapterError> {
+) -> Result<super::super::TickerMetadata, AdapterError> {
     let url = format!("{FETCH_DOMAIN}/v1/contract/detail");
     let result_list = hub.get_json::<DataEnvelope<Value>>(&url, 1).await?.data;
 
-    gather_items(
+    gather_metadata(
         Venue::Mexc,
         "ticker_metadata (perps)",
         result_list,

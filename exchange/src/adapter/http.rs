@@ -14,13 +14,18 @@ use std::time::Duration;
 
 type ResponseTx<T> = oneshot::Sender<Result<T, AdapterError>>;
 
-pub(super) type TickerMetadataMap = HashMap<Ticker, Option<TickerInfo>>;
+#[derive(Debug)]
+pub struct TickerMetadata {
+    pub entries: HashMap<Ticker, Option<TickerInfo>>,
+    /// True when every requested scope and all of its entries were processed.
+    pub complete: bool,
+}
 pub(super) type TickerStatsMap = HashMap<Ticker, TickerStats>;
 
 pub(super) enum FetchCommand<M> {
     TickerMetadata {
         market_scope: M,
-        reply: ResponseTx<TickerMetadataMap>,
+        reply: ResponseTx<TickerMetadata>,
     },
     TickerStats {
         market_scope: M,
@@ -271,7 +276,7 @@ pub(super) trait FetchCommandHandler<M> {
     fn fetch_ticker_metadata(
         &mut self,
         market_scope: M,
-    ) -> BoxFuture<'_, Result<TickerMetadataMap, AdapterError>>;
+    ) -> BoxFuture<'_, Result<TickerMetadata, AdapterError>>;
 
     fn fetch_ticker_stats(
         &mut self,
@@ -402,12 +407,38 @@ fn reply_logged<T>(
 ///
 /// Intentional filters should return `Ok(None)`. Returns `Err` if every parsed
 /// item failed (`out.is_empty() && skipped > 0`).
-pub(crate) fn gather_items<T, K, V, E>(
+pub(super) fn gather_items<T, K, V, E>(
+    venue: Venue,
+    operation: &str,
+    items: impl IntoIterator<Item = T>,
+    parse: impl FnMut(T) -> Result<Option<(K, V)>, E>,
+) -> Result<HashMap<K, V>, AdapterError>
+where
+    K: Eq + std::hash::Hash,
+    E: std::fmt::Display,
+{
+    gather_items_with_coverage(venue, operation, items, parse).map(|(entries, _)| entries)
+}
+
+pub(super) fn gather_metadata<T, E>(
+    venue: Venue,
+    operation: &str,
+    items: impl IntoIterator<Item = T>,
+    parse: impl FnMut(T) -> Result<Option<(Ticker, Option<TickerInfo>)>, E>,
+) -> Result<TickerMetadata, AdapterError>
+where
+    E: std::fmt::Display,
+{
+    let (entries, complete) = gather_items_with_coverage(venue, operation, items, parse)?;
+    Ok(TickerMetadata { entries, complete })
+}
+
+pub(super) fn gather_items_with_coverage<T, K, V, E>(
     venue: Venue,
     operation: &str,
     items: impl IntoIterator<Item = T>,
     mut parse: impl FnMut(T) -> Result<Option<(K, V)>, E>,
-) -> Result<HashMap<K, V>, AdapterError>
+) -> Result<(HashMap<K, V>, bool), AdapterError>
 where
     K: Eq + std::hash::Hash,
     E: std::fmt::Display,
@@ -447,17 +478,38 @@ where
         );
     }
 
-    Ok(out)
+    Ok((out, skipped == 0))
 }
 
 /// Collects per-scope results, warning on each failed scope.
 ///
 /// Returns `Err` (the last error) only if every scope failed.
-pub(crate) fn ok_scopes<L: std::fmt::Display, T>(
+pub(super) fn ok_scopes<L: std::fmt::Display, T>(
     venue: Venue,
     operation: &str,
     results: Vec<(L, Result<T, AdapterError>)>,
 ) -> Result<Vec<T>, AdapterError> {
+    scopes_with_coverage(venue, operation, results).map(|(values, _)| values)
+}
+
+pub(super) fn merge_metadata_scopes<L: std::fmt::Display>(
+    venue: Venue,
+    results: Vec<(L, Result<TickerMetadata, AdapterError>)>,
+) -> Result<TickerMetadata, AdapterError> {
+    let (scopes, mut complete) = scopes_with_coverage(venue, "ticker_metadata", results)?;
+    let mut entries = HashMap::new();
+    for scope in scopes {
+        complete &= scope.complete;
+        entries.extend(scope.entries);
+    }
+    Ok(TickerMetadata { entries, complete })
+}
+
+pub(super) fn scopes_with_coverage<L: std::fmt::Display, T>(
+    venue: Venue,
+    operation: &str,
+    results: Vec<(L, Result<T, AdapterError>)>,
+) -> Result<(Vec<T>, bool), AdapterError> {
     let mut oks = Vec::new();
     let mut last_error = None;
 
@@ -473,7 +525,7 @@ pub(crate) fn ok_scopes<L: std::fmt::Display, T>(
 
     match last_error {
         Some(err) if oks.is_empty() => Err(err),
-        _ => Ok(oks),
+        error => Ok((oks, error.is_none())),
     }
 }
 
@@ -508,5 +560,52 @@ impl<C> RequestPort<C> {
         reply_rx
             .await
             .map_err(|_| AdapterError::WebsocketError("Response channel dropped".to_string()))?
+    }
+}
+
+#[cfg(test)]
+mod metadata_coverage_tests {
+    use super::*;
+    use crate::adapter::Exchange;
+
+    #[test]
+    fn coverage_distinguishes_filtered_rows_malformed_rows_and_failed_scopes() {
+        let venue = Venue::Binance;
+        let ticker = Ticker::new("BTCUSDT", Exchange::BinanceSpot);
+        let full = gather_metadata(
+            venue,
+            "ticker_metadata",
+            [Ok(Some((ticker, None))), Ok(None)],
+            |row: Result<_, &str>| row,
+        )
+        .unwrap();
+        assert!(full.complete);
+
+        let malformed = gather_metadata(
+            venue,
+            "ticker_metadata",
+            [Ok(Some((ticker, None))), Err("missing tick size")],
+            |row| row,
+        )
+        .unwrap();
+        assert!(
+            !merge_metadata_scopes(venue, vec![("spot", Ok(malformed))])
+                .unwrap()
+                .complete
+        );
+
+        let failed_scope = merge_metadata_scopes(
+            venue,
+            vec![
+                ("spot", Ok(full)),
+                (
+                    "perps",
+                    Err(AdapterError::ParseError("missing symbols".into())),
+                ),
+            ],
+        )
+        .unwrap();
+        assert!(!failed_scope.complete);
+        assert!(failed_scope.entries.contains_key(&ticker));
     }
 }

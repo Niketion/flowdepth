@@ -12,7 +12,7 @@ use super::{
     THIRTY_DAYS_MS, exchange_from_market_type, raw_qty_unit_from_market_type,
 };
 use crate::adapter::Venue;
-use crate::adapter::http::gather_items;
+use crate::adapter::http::{gather_items, gather_metadata};
 use crate::adapter::hub::AdapterError;
 use crate::adapter::{KlinePage, kline_page_end};
 use csv::ReaderBuilder;
@@ -214,7 +214,7 @@ pub(super) async fn fetch_depth_snapshot(
 pub(super) async fn fetch_ticker_metadata(
     hub: &mut HttpHub<BinanceLimiter>,
     market: MarketKind,
-) -> Result<super::super::TickerMetadataMap, AdapterError> {
+) -> Result<super::super::TickerMetadata, AdapterError> {
     let (url, weight) = match market {
         MarketKind::Spot => (
             format!("{SPOT_DOMAIN}/api/v3/exchangeInfo?showPermissionSets=false"),
@@ -233,7 +233,7 @@ pub(super) async fn fetch_ticker_metadata(
 
     let exchange = exchange_from_market_type(market);
 
-    gather_items(
+    gather_metadata(
         Venue::Binance,
         "ticker_metadata",
         symbols,

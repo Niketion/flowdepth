@@ -1760,10 +1760,21 @@ fn fetch_metadata_task_with_cache(
 fn fetch_metadata_task(handles: &AdapterHandles, venue: Venue) -> Task<Message> {
     let markets_to_fetch = available_markets(venue);
     let handles = handles.clone();
-    let fetch = async move { handles.fetch_ticker_metadata(venue, markets_to_fetch).await };
+    let fetch = async move {
+        handles
+            .fetch_ticker_metadata_with_coverage(venue, markets_to_fetch)
+            .await
+    };
 
     Task::perform(fetch, move |result| match result {
-        Ok(ticker_info) => Message::UpdateMetadata(venue, ticker_info, MetadataSource::Fresh),
+        Ok(metadata) => {
+            let source = if metadata.complete {
+                MetadataSource::Fresh
+            } else {
+                MetadataSource::Partial
+            };
+            Message::UpdateMetadata(venue, metadata.entries, source)
+        }
         Err(err) => {
             log::error!("Ticker metadata fetch failed for {venue:?}: {err}");
             Message::MetadataFetchFailed(

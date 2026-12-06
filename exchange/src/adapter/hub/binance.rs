@@ -126,7 +126,7 @@ impl BinanceHandle {
     pub async fn fetch_ticker_metadata(
         &self,
         market_scope: BinanceMarketScope,
-    ) -> Result<super::TickerMetadataMap, AdapterError> {
+    ) -> Result<super::TickerMetadata, AdapterError> {
         self.request_port
             .request(move |reply| BinanceCommand::TickerMetadata {
                 market_scope,
@@ -277,7 +277,7 @@ impl super::FetchCommandHandler<BinanceMarketScope> for Worker {
     fn fetch_ticker_metadata(
         &mut self,
         market_scope: BinanceMarketScope,
-    ) -> futures::future::BoxFuture<'_, Result<super::TickerMetadataMap, AdapterError>> {
+    ) -> futures::future::BoxFuture<'_, Result<super::TickerMetadata, AdapterError>> {
         let market = market_scope.market;
         Box::pin(
             async move { fetch::fetch_ticker_metadata(self.hub_for_market(market), market).await },

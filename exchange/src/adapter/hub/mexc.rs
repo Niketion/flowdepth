@@ -182,7 +182,7 @@ impl MexcHandle {
     pub async fn fetch_ticker_metadata(
         &self,
         market_scope: MexcMarketScope,
-    ) -> Result<super::TickerMetadataMap, AdapterError> {
+    ) -> Result<super::TickerMetadata, AdapterError> {
         self.request_port
             .request(move |reply| MexcCommand::TickerMetadata {
                 market_scope,
@@ -292,7 +292,7 @@ impl super::FetchCommandHandler<MexcMarketScope> for Worker {
     fn fetch_ticker_metadata(
         &mut self,
         market_scope: MexcMarketScope,
-    ) -> futures::future::BoxFuture<'_, Result<super::TickerMetadataMap, AdapterError>> {
+    ) -> futures::future::BoxFuture<'_, Result<super::TickerMetadata, AdapterError>> {
         Box::pin(
             async move { fetch::fetch_ticker_metadata(&mut self.hub, &market_scope.markets).await },
         )

@@ -1,6 +1,6 @@
 use crate::{
     Kline, OpenInterest, Price, Qty, Ticker, TickerInfo, TickerStats, Timeframe, UnixMs,
-    adapter::hub::TickerMetadataMap,
+    adapter::hub::TickerMetadata,
     serde_util,
     unit::qty::{QtyNormalization, SizeUnit, volume_size_unit},
 };
@@ -10,7 +10,7 @@ use super::{
     raw_qty_unit_from_market_type,
 };
 use crate::adapter::Venue;
-use crate::adapter::http::gather_items;
+use crate::adapter::http::{gather_items, gather_metadata};
 use crate::adapter::hub::AdapterError;
 use crate::adapter::{KlinePage, kline_page_end};
 use serde::Deserialize;
@@ -61,7 +61,7 @@ fn parse_kline_field<T: std::str::FromStr>(field: Option<&str>) -> Result<T, Ada
 pub(super) async fn fetch_ticker_metadata(
     hub: &mut HttpHub<BybitLimiter>,
     market_type: MarketKind,
-) -> Result<TickerMetadataMap, AdapterError> {
+) -> Result<TickerMetadata, AdapterError> {
     let exchange = exchange_from_market_type(market_type);
 
     let market = match market_type {
@@ -73,7 +73,7 @@ pub(super) async fn fetch_ticker_metadata(
     let url = format!("{FETCH_DOMAIN}/v5/market/instruments-info?category={market}&limit=1000",);
     let exchange_info: ListEnvelope<Value> = hub.get_json(&url, 1).await?;
 
-    gather_items(
+    gather_metadata(
         Venue::Bybit,
         "ticker_metadata",
         &exchange_info.result.list,
