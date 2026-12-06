@@ -990,3 +990,100 @@ impl HeatmapPalette {
         ]
     }
 }
+
+#[cfg(test)]
+mod upload_tests {
+    use super::*;
+    use crate::widget::chart::heatmap::scene::{HeatmapUpload, Scene};
+
+    #[test]
+    fn skipped_draw_keeps_the_full_upload_and_subsequent_dirty_columns() {
+        let mut grid = GridRing {
+            horizon_buckets: 128,
+            tex_h: 2,
+            ..GridRing::new()
+        };
+        grid.ensure_layout(500);
+        let mut scene = Scene::new();
+        scene.sync_heatmap_upload_from_grid(&mut grid, false);
+        let initial_generation = scene.heatmap_tex_gen;
+        grid.bid[1] = 700;
+        grid.mark_dirty(1);
+        scene.sync_heatmap_upload_from_grid(&mut grid, false);
+        grid.ask[2] = 900;
+        grid.mark_dirty(2);
+        scene.sync_heatmap_upload_from_grid(&mut grid, false);
+        assert_eq!(scene.heatmap_tex_gen, initial_generation);
+        assert!(matches!(
+            scene.heatmap_upload,
+            Some((_, HeatmapUpload::Full { .. }))
+        ));
+        scene
+            .uploaded_generation
+            .store(initial_generation, std::sync::atomic::Ordering::Release);
+        scene.sync_heatmap_upload_from_grid(&mut grid, false);
+        let Some((generation, HeatmapUpload::Cols { cols, .. })) = &scene.heatmap_upload else {
+            panic!("expected dirty columns");
+        };
+        assert_eq!(cols.len(), 2);
+        assert_eq!((cols[0].x, cols[0].bid_col[0]), (1, 700));
+        assert_eq!((cols[1].x, cols[1].ask_col[0]), (2, 900));
+        let current = *generation;
+        scene
+            .uploaded_generation
+            .store(current, std::sync::atomic::Ordering::Release);
+        scene.sync_heatmap_upload_from_grid(&mut grid, false);
+        assert_eq!(scene.heatmap_tex_gen, current);
+        // Simulate a new GPU texture receiving a delta with no baseline.
+        scene
+            .uploaded_generation
+            .store(0, std::sync::atomic::Ordering::Release);
+        scene.sync_heatmap_upload_from_grid(&mut grid, false);
+        let Some((_, HeatmapUpload::Full { bid, ask, .. })) = &scene.heatmap_upload else {
+            panic!("expected recovery snapshot");
+        };
+        assert_eq!((bid[1], ask[2]), (700, 900));
+    }
+
+    #[test]
+    fn upload_budget_and_rebuilds_preserve_the_latest_grid() {
+        let mut grid = GridRing {
+            horizon_buckets: 128,
+            tex_h: 2,
+            ..GridRing::new()
+        };
+        grid.ensure_layout(500);
+        let mut scene = Scene::new();
+        assert!(scene.sync_heatmap_upload_from_grid(&mut grid, false));
+        scene
+            .uploaded_generation
+            .store(scene.heatmap_tex_gen, std::sync::atomic::Ordering::Release);
+
+        grid.mark_dirty(0);
+        assert!(!scene.sync_heatmap_upload_from_grid(&mut grid, false));
+        assert!(matches!(
+            scene.heatmap_upload,
+            Some((_, HeatmapUpload::Cols { .. }))
+        ));
+
+        grid.bid[0] = 123;
+        assert!(scene.sync_heatmap_upload_from_grid(&mut grid, true));
+        let Some((generation, HeatmapUpload::Full { bid, .. })) = &scene.heatmap_upload else {
+            panic!("expected full rebuild to supersede the pending column");
+        };
+        assert_eq!(bid[0], 123);
+        scene
+            .uploaded_generation
+            .store(*generation, std::sync::atomic::Ordering::Release);
+
+        for x in 0..4 {
+            grid.mark_dirty(x);
+        }
+        assert!(scene.sync_heatmap_upload_from_grid(&mut grid, false));
+        assert!(matches!(
+            scene.heatmap_upload,
+            Some((_, HeatmapUpload::Full { .. }))
+        ));
+        assert!(grid.upload_to_scene().is_none());
+    }
+}

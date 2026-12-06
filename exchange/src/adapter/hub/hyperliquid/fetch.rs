@@ -534,3 +534,15 @@ pub(super) async fn fetch_klines(
 
     Ok(KlinePage::new(klines, from, page_to))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spot_tick_size_uses_two_more_decimal_places_than_perpetuals() {
+        let price = 0.00012345;
+        assert_eq!(compute_tick_size(price, 2, MarketKind::Spot), 0.000001);
+        assert_eq!(compute_tick_size(price, 2, MarketKind::LinearPerps), 0.0001);
+    }
+}
