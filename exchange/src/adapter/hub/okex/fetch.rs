@@ -11,22 +11,29 @@ use super::{
 use crate::adapter::Venue;
 use crate::adapter::http::{gather_items, gather_metadata, merge_metadata_scopes, ok_scopes};
 use crate::adapter::hub::AdapterError;
-use crate::adapter::{KlinePage, kline_page_end};
+use crate::adapter::{KlinePage, OpenInterestHistory, kline_page_end};
 use serde::Deserialize;
 use serde_json::Value;
 
 #[derive(Deserialize)]
 struct DataEnvelope<T> {
-    data: Vec<T>,
+    code: String,
+    msg: Option<String>,
+    data: Option<Vec<T>>,
 }
 
-#[derive(Deserialize)]
-struct KlineResponse {
-    code: String,
-    #[serde(default)]
-    msg: Option<String>,
-    #[serde(default)]
-    data: Option<Vec<Value>>,
+impl<T> DataEnvelope<T> {
+    fn into_data(self) -> Result<Vec<T>, AdapterError> {
+        if self.code != "0" {
+            return Err(AdapterError::ParseError(format!(
+                "OKX request failed: {} ({})",
+                self.msg.as_deref().unwrap_or(""),
+                self.code
+            )));
+        }
+        self.data
+            .ok_or_else(|| AdapterError::ParseError("OKX response missing data array".into()))
+    }
 }
 
 const MAX_KLINE_BARS: u64 = 300;
@@ -55,7 +62,10 @@ async fn fetch_spot_metadata(
     hub: &mut HttpHub<OkexLimiter>,
 ) -> Result<super::super::TickerMetadata, AdapterError> {
     let url = format!("{REST_API_BASE}/public/instruments?instType=SPOT");
-    let list = hub.get_json::<DataEnvelope<Value>>(&url, 1).await?.data;
+    let list = hub
+        .get_json::<DataEnvelope<Value>>(&url, 1)
+        .await?
+        .into_data()?;
     let exchange = crate::Exchange::OkexSpot;
 
     gather_metadata(
@@ -65,12 +75,10 @@ async fn fetch_spot_metadata(
         |item| -> Result<_, String> {
             let symbol = item["instId"].as_str().ok_or("Missing instId")?;
 
-            if item["state"].as_str().unwrap_or("") != "live" {
+            if !instrument_is_live(&item)? {
                 return Ok(None);
             }
-            if item["quoteCcy"].as_str() != Some("USDT")
-                && item["quoteCcy"].as_str() != Some("USDC")
-            {
+            if !matches!(instrument_field(&item, "quoteCcy")?, "USDT" | "USDC") {
                 return Ok(None);
             }
             if !exchange.is_symbol_supported(symbol, true) {
@@ -96,7 +104,10 @@ async fn fetch_swap_metadata(
     markets: &[MarketKind],
 ) -> Result<super::super::TickerMetadata, AdapterError> {
     let url = format!("{REST_API_BASE}/public/instruments?instType=SWAP");
-    let list = hub.get_json::<DataEnvelope<Value>>(&url, 1).await?.data;
+    let list = hub
+        .get_json::<DataEnvelope<Value>>(&url, 1)
+        .await?
+        .into_data()?;
 
     gather_metadata(
         Venue::Okex,
@@ -105,19 +116,19 @@ async fn fetch_swap_metadata(
         |item| -> Result<_, String> {
             let symbol = item["instId"].as_str().ok_or("Missing instId")?;
 
-            if item["state"].as_str().unwrap_or("") != "live" {
+            if !instrument_is_live(&item)? {
                 return Ok(None);
             }
 
-            let market_kind = match item["ctType"].as_str() {
-                Some("linear") => {
-                    if item["settleCcy"].as_str() != Some("USDT") {
+            let market_kind = match instrument_field(&item, "ctType")? {
+                "linear" => {
+                    if instrument_field(&item, "settleCcy")? != "USDT" {
                         return Ok(None);
                     }
                     MarketKind::LinearPerps
                 }
-                Some("inverse") => MarketKind::InversePerps,
-                _ => return Ok(None),
+                "inverse" => MarketKind::InversePerps,
+                kind => return Err(format!("Invalid contract type: {kind}")),
             };
 
             if !markets.contains(&market_kind) {
@@ -147,6 +158,23 @@ async fn fetch_swap_metadata(
             )))
         },
     )
+}
+
+fn instrument_field<'a>(item: &'a Value, field: &str) -> Result<&'a str, String> {
+    item[field]
+        .as_str()
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| format!("Missing or invalid {field}"))
+}
+
+fn instrument_is_live(item: &Value) -> Result<bool, String> {
+    match instrument_field(item, "state")? {
+        "live" => Ok(true),
+        "suspend" | "expired" | "rebase" | "post_only" | "preopen" | "test" | "settling" => {
+            Ok(false)
+        }
+        state => Err(format!("Invalid instrument state: {state}")),
+    }
 }
 
 fn parse_ticker_stats(
@@ -205,7 +233,10 @@ async fn fetch_spot_stats(
     hub: &mut HttpHub<OkexLimiter>,
 ) -> Result<super::super::TickerStatsMap, AdapterError> {
     let url = format!("{REST_API_BASE}/market/tickers?instType=SPOT");
-    let list = hub.get_json::<DataEnvelope<Value>>(&url, 1).await?.data;
+    let list = hub
+        .get_json::<DataEnvelope<Value>>(&url, 1)
+        .await?
+        .into_data()?;
     let exchange = crate::Exchange::OkexSpot;
 
     gather_items(
@@ -230,7 +261,10 @@ async fn fetch_swap_stats(
     markets: &[MarketKind],
 ) -> Result<super::super::TickerStatsMap, AdapterError> {
     let url = format!("{REST_API_BASE}/market/tickers?instType=SWAP");
-    let list = hub.get_json::<DataEnvelope<Value>>(&url, 1).await?.data;
+    let list = hub
+        .get_json::<DataEnvelope<Value>>(&url, 1)
+        .await?
+        .into_data()?;
 
     gather_items(
         Venue::Okex,
@@ -291,23 +325,12 @@ pub(super) async fn fetch_klines(
         page_to.as_u64()
     );
 
-    let doc: KlineResponse = hub.get_json(&url, 1).await?;
-
-    if doc.code != "0" {
-        return Err(AdapterError::ParseError(format!(
-            "OKX kline request failed: {} ({})",
-            doc.msg.as_deref().unwrap_or(""),
-            doc.code
-        )));
-    }
-
-    let list = doc
-        .data
-        .as_deref()
-        .ok_or_else(|| AdapterError::ParseError("Kline result is not an array".to_string()))?;
-
+    let list = hub
+        .get_json::<DataEnvelope<Value>>(&url, 1)
+        .await?
+        .into_data()?;
     Ok(KlinePage::new(
-        parse_klines(list, ticker_info),
+        parse_klines(&list, ticker_info),
         from,
         page_to,
     ))
@@ -362,7 +385,7 @@ pub(super) async fn fetch_historical_oi(
     ticker_info: TickerInfo,
     range: Option<(UnixMs, UnixMs)>,
     period: Timeframe,
-) -> Result<Vec<OpenInterest>, AdapterError> {
+) -> Result<OpenInterestHistory, AdapterError> {
     let (ticker_str, _market) = ticker_info.ticker.to_full_symbol_and_type();
 
     let bar = timeframe_to_okx_bar(period)
@@ -377,41 +400,92 @@ pub(super) async fn fetch_historical_oi(
     }
 
     let list = hub
-        .get_json::<DataEnvelope<Vec<Value>>>(&url, 1)
+        .get_json::<DataEnvelope<Value>>(&url, 1)
         .await?
-        .data;
+        .into_data()?;
+    parse_open_interest(&list)
+}
 
-    let open_interest: Vec<OpenInterest> = list
+fn parse_open_interest(list: &[Value]) -> Result<OpenInterestHistory, AdapterError> {
+    let samples: Vec<_> = list
         .iter()
-        .map(|row| {
-            let ts = row
-                .first()
-                .and_then(serde_util::value_as_u64)
-                .ok_or_else(|| {
-                    AdapterError::ParseError("OKX OI row missing or invalid timestamp".to_string())
-                })?;
-            let oi_ccy = row
-                .get(2)
-                .and_then(serde_util::value_as_f64)
-                .ok_or_else(|| {
-                    AdapterError::ParseError(
-                        "OKX OI row missing or invalid open interest".to_string(),
-                    )
-                })?;
-            Ok(OpenInterest {
-                time: ts.into(),
-                value: oi_ccy,
-            })
+        .filter_map(|row| {
+            let row = row.as_array()?;
+            let time = serde_util::value_as_u64(row.first()?)?.into();
+            let value = serde_util::value_as_f64(row.get(2)?)?;
+            value.is_finite().then_some(OpenInterest { time, value })
         })
-        .collect::<Result<Vec<_>, AdapterError>>()?;
-
-    Ok(open_interest)
+        .collect();
+    let skipped = list.len() - samples.len();
+    if skipped > 0 {
+        if samples.is_empty() {
+            return Err(AdapterError::ParseError(
+                "OKX open interest response contained no usable rows".into(),
+            ));
+        }
+        log::warn!("OKX skipped {skipped} malformed open interest rows");
+    }
+    Ok(OpenInterestHistory {
+        samples,
+        complete: skipped == 0,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::adapter::Exchange;
+
+    #[test]
+    fn http_success_with_okx_error_code_does_not_return_an_empty_scope() {
+        let failure: DataEnvelope<Value> = serde_json::from_value(serde_json::json!({
+            "code": "50011", "msg": "Rate limit reached", "data": [],
+        }))
+        .unwrap();
+        assert!(
+            failure
+                .into_data()
+                .unwrap_err()
+                .to_string()
+                .contains("50011")
+        );
+
+        let success: DataEnvelope<Value> = serde_json::from_value(serde_json::json!({
+            "code": "0", "msg": "", "data": [],
+        }))
+        .unwrap();
+        assert!(success.into_data().unwrap().is_empty());
+    }
+
+    #[test]
+    fn missing_required_instrument_fields_are_errors() {
+        let live = serde_json::json!({"state": "live", "quoteCcy": "USDT"});
+        let halted = serde_json::json!({"state": "suspend"});
+        let malformed = serde_json::json!({"quoteCcy": null, "state": 1, "ctType": ""});
+
+        assert!(instrument_is_live(&live).unwrap());
+        assert!(!instrument_is_live(&halted).unwrap());
+        assert!(instrument_is_live(&malformed).is_err());
+        assert!(instrument_is_live(&serde_json::json!({"state": "unknown"})).is_err());
+        assert!(instrument_field(&malformed, "quoteCcy").is_err());
+        assert!(instrument_field(&malformed, "ctType").is_err());
+        assert!(instrument_field(&malformed, "settleCcy").is_err());
+    }
+
+    #[test]
+    fn open_interest_preserves_valid_rows_without_claiming_full_coverage() {
+        let valid = serde_json::json!(["1000", "0", "1.25"]);
+        let malformed = serde_json::json!(["2000", "0", "NaN"]);
+        let partial = parse_open_interest(&[valid.clone(), malformed, Value::Null]).unwrap();
+        assert_eq!(partial.samples.len(), 1);
+        assert_eq!(partial.samples[0].time, UnixMs::new(1000));
+        assert_eq!(partial.samples[0].value, 1.25);
+        assert!(!partial.complete);
+
+        assert!(parse_open_interest(&[valid]).unwrap().complete);
+        assert!(parse_open_interest(&[Value::Null]).is_err());
+        assert!(parse_open_interest(&[]).unwrap().complete);
+    }
 
     #[test]
     fn malformed_okx_candle_does_not_discard_valid_rows() {

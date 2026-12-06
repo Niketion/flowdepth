@@ -1,6 +1,6 @@
 use super::{
-    AdapterError, Event, Exchange, KlinePage, MarketKind, StreamConfig, StreamKind, StreamTicksize,
-    Venue,
+    AdapterError, Event, Exchange, KlinePage, MarketKind, OpenInterestHistory, StreamConfig,
+    StreamKind, StreamTicksize, Venue,
     http::{TickerMetadata, merge_metadata_scopes, ok_scopes},
     hub::{binance, bybit, hyperliquid, mexc, okex},
 };
@@ -437,6 +437,17 @@ impl AdapterHandles {
         timeframe: Timeframe,
         range: Option<(UnixMs, UnixMs)>,
     ) -> Result<Vec<OpenInterest>, AdapterError> {
+        self.fetch_open_interest_with_coverage(ticker_info, timeframe, range)
+            .await
+            .map(|history| history.samples)
+    }
+
+    pub async fn fetch_open_interest_with_coverage(
+        &self,
+        ticker_info: TickerInfo,
+        timeframe: Timeframe,
+        range: Option<(UnixMs, UnixMs)>,
+    ) -> Result<OpenInterestHistory, AdapterError> {
         let exchange = ticker_info.ticker.exchange;
 
         match exchange {

@@ -1,5 +1,5 @@
 use crate::write_json_to_file;
-use exchange::adapter::Venue;
+use exchange::adapter::{Exchange, Venue};
 use exchange::unit::{ContractSize, MinQtySize, MinTicksize};
 use exchange::{Ticker, TickerInfo};
 
@@ -177,25 +177,16 @@ impl MarketMetadata {
         entries: &HashMap<Ticker, Option<TickerInfo>>,
         source: MetadataSource,
     ) {
-        if entries.is_empty() {
-            return;
-        }
-
         let fetched_at = match source {
+            MetadataSource::Partial => {
+                self.partial_venues.insert(venue);
+                self.merge_partial_entries(venue, entries);
+                return;
+            }
+            _ if entries.is_empty() => return,
             MetadataSource::Fresh => {
                 self.partial_venues.remove(&venue);
                 Utc::now()
-            }
-            MetadataSource::Partial => {
-                self.partial_venues.insert(venue);
-                for (&ticker, &info) in entries {
-                    if info.is_some() {
-                        self.tickers.insert(ticker, info);
-                    } else {
-                        self.tickers.entry(ticker).or_insert(None);
-                    }
-                }
-                return;
             }
             MetadataSource::Cached { fetched_at, .. } => {
                 if self.partial_venues.contains(&venue)
@@ -221,6 +212,47 @@ impl MarketMetadata {
         self.tickers
             .extend(entries.iter().map(|(ticker, info)| (*ticker, *info)));
         self.last_updated.insert(venue, fetched_at);
+    }
+
+    /// Look up the current Hyperliquid perpetual ticker by its raw exchange symbol.
+    pub fn hyperliquid_perps_by_symbol(&self) -> FxHashMap<String, Ticker> {
+        self.tickers
+            .keys()
+            .filter(|ticker| ticker.exchange == Exchange::HyperliquidLinear)
+            .map(|ticker| (ticker.to_full_symbol_and_type().0, *ticker))
+            .collect()
+    }
+
+    fn merge_partial_entries(
+        &mut self,
+        venue: Venue,
+        entries: &HashMap<Ticker, Option<TickerInfo>>,
+    ) {
+        let mut perps = if venue == Venue::Hyperliquid {
+            self.hyperliquid_perps_by_symbol()
+        } else {
+            FxHashMap::default()
+        };
+        for (&incoming, &info) in entries {
+            let mut ticker = incoming;
+            if incoming.exchange == Exchange::HyperliquidLinear {
+                let symbol = incoming.to_full_symbol_and_type().0;
+                if let Some(&known) = perps.get(&symbol) {
+                    if incoming.display_symbol().is_none() || info.is_none() {
+                        ticker = known;
+                    } else if known != incoming {
+                        self.tickers.remove(&known);
+                    }
+                }
+                perps.insert(symbol, ticker);
+            }
+            if let Some(mut info) = info {
+                info.ticker = ticker;
+                self.tickers.insert(ticker, Some(info));
+            } else {
+                self.tickers.entry(ticker).or_insert(None);
+            }
+        }
     }
 
     /// Merge this snapshot into the on-disk cache and persist it, newest
@@ -379,7 +411,58 @@ impl<'de> Deserialize<'de> for MarketMetadata {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use exchange::adapter::Exchange;
+
+    #[test]
+    fn empty_partial_metadata_keeps_the_venue_eligible_for_fetch() {
+        let venue = Venue::Binance;
+        let ticker = Ticker::new("BTCUSDT", Exchange::BinanceSpot);
+        let mut cache = MarketMetadata::default();
+        cache.ingest(
+            venue,
+            &HashMap::from([(ticker, None)]),
+            MetadataSource::Fresh,
+        );
+        let stamp = cache.last_updated_for(venue);
+
+        cache.ingest(venue, &HashMap::new(), MetadataSource::Partial);
+
+        assert!(cache.needs_fetch(venue));
+        assert_eq!(cache.last_updated_for(venue), stamp);
+        assert!(cache.tickers().contains_key(&ticker));
+    }
+
+    #[test]
+    fn partial_hyperliquid_refresh_keeps_one_perp_and_preserves_its_label() {
+        let venue = Venue::Hyperliquid;
+        let raw = Ticker::new("xyz:XYZ", Exchange::HyperliquidLinear);
+        let labeled =
+            Ticker::new_with_display("xyz:XYZ", Exchange::HyperliquidLinear, Some("xyz:XYZUSDC"));
+        let initial = TickerInfo::new(raw, 0.1, 0.01, None);
+        let update = TickerInfo::new(labeled, 0.2, 0.01, None);
+        let mut cache = MarketMetadata::default();
+        cache.ingest(
+            venue,
+            &HashMap::from([(raw, Some(initial))]),
+            MetadataSource::Fresh,
+        );
+        cache.ingest(
+            venue,
+            &HashMap::from([(labeled, Some(update))]),
+            MetadataSource::Partial,
+        );
+        assert_eq!(cache.tickers().len(), 1);
+        assert!(cache.tickers().contains_key(&labeled));
+
+        cache.ingest(
+            venue,
+            &HashMap::from([(raw, Some(initial))]),
+            MetadataSource::Partial,
+        );
+        assert_eq!(cache.tickers().len(), 1);
+        let info = cache.tickers()[&labeled].unwrap();
+        assert_eq!(info.ticker, labeled);
+        assert_eq!(info.min_ticksize, initial.min_ticksize);
+    }
 
     #[test]
     fn partial_network_metadata_preserves_missing_tickers_and_does_not_refresh_venue() {

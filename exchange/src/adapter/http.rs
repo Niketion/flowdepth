@@ -1,7 +1,7 @@
 use crate::adapter::limiter::RateLimiter;
-use crate::adapter::{AdapterError, KlinePage, Venue};
+use crate::adapter::{AdapterError, KlinePage, OpenInterestHistory, Venue};
 use crate::depth::DepthPayload;
-use crate::{OpenInterest, Ticker, TickerInfo, TickerStats, Timeframe, Trade, UnixMs};
+use crate::{Ticker, TickerInfo, TickerStats, Timeframe, Trade, UnixMs};
 
 use futures::future::BoxFuture;
 use reqwest::{Client, Method, Response, header};
@@ -42,7 +42,7 @@ pub(super) enum FetchCommand<M> {
         ticker: TickerInfo,
         timeframe: Timeframe,
         range: Option<(UnixMs, UnixMs)>,
-        reply: ResponseTx<Vec<OpenInterest>>,
+        reply: ResponseTx<OpenInterestHistory>,
     },
     DepthSnapshot {
         ticker: Ticker,
@@ -299,7 +299,7 @@ pub(super) trait FetchCommandHandler<M> {
         ticker_info: TickerInfo,
         timeframe: Timeframe,
         range: Option<(UnixMs, UnixMs)>,
-    ) -> BoxFuture<'_, Result<Vec<OpenInterest>, AdapterError>> {
+    ) -> BoxFuture<'_, Result<OpenInterestHistory, AdapterError>> {
         let _ = (ticker_info, timeframe, range);
         Box::pin(async { Err(unsupported_fetch("Open interest fetch")) })
     }

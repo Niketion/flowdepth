@@ -8,8 +8,8 @@ mod ws;
 use super::Timeframe;
 pub use super::error::{AdapterError, FetchError};
 use crate::{
-    Kline, Price, PushFrequency, TickMultiplier, Ticker, TickerInfo, Trade, UnixMs, depth::Depth,
-    unit::Qty,
+    Kline, OpenInterest, Price, PushFrequency, TickMultiplier, Ticker, TickerInfo, Trade, UnixMs,
+    depth::Depth, unit::Qty,
 };
 
 use enum_map::{Enum, EnumMap};
@@ -694,6 +694,22 @@ impl<I> StreamConfig<I> {
             exchange,
             tick_mltp,
             push_freq,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct OpenInterestHistory {
+    pub samples: Vec<OpenInterest>,
+    /// False when malformed samples were skipped.
+    pub complete: bool,
+}
+
+impl OpenInterestHistory {
+    pub(crate) fn complete(samples: Vec<OpenInterest>) -> Self {
+        Self {
+            samples,
+            complete: true,
         }
     }
 }

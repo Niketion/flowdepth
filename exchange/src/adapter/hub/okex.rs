@@ -1,5 +1,6 @@
+use crate::adapter::OpenInterestHistory;
 use crate::{
-    Event, OpenInterest, PushFrequency, TickerInfo, Timeframe, UnixMs,
+    Event, PushFrequency, TickerInfo, Timeframe, UnixMs,
     adapter::limiter::FixedWindowRateLimiterConfig,
     adapter::{Exchange, KlinePage, MarketKind, StreamTicksize},
     unit::qty::RawQtyUnit,
@@ -147,7 +148,7 @@ impl OkexHandle {
         ticker: TickerInfo,
         timeframe: Timeframe,
         range: Option<(UnixMs, UnixMs)>,
-    ) -> Result<Vec<OpenInterest>, AdapterError> {
+    ) -> Result<OpenInterestHistory, AdapterError> {
         self.request_port
             .request(move |reply| OkexCommand::OpenInterest {
                 ticker,
@@ -235,7 +236,7 @@ impl super::FetchCommandHandler<Vec<MarketKind>> for Worker {
         ticker_info: TickerInfo,
         timeframe: Timeframe,
         range: Option<(UnixMs, UnixMs)>,
-    ) -> futures::future::BoxFuture<'_, Result<Vec<OpenInterest>, AdapterError>> {
+    ) -> futures::future::BoxFuture<'_, Result<OpenInterestHistory, AdapterError>> {
         Box::pin(async move {
             fetch::fetch_historical_oi(&mut self.hub, ticker_info, range, timeframe).await
         })

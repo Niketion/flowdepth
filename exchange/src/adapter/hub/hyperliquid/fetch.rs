@@ -41,13 +41,8 @@ struct HyperliquidSpotPair {
 #[derive(Debug, Deserialize)]
 struct HyperliquidPerpMetaRaw {
     universe: Vec<Value>,
-    #[serde(rename = "collateralToken")]
-    collateral_token: Option<u32>,
-}
-
-#[derive(Debug, Deserialize)]
-struct HyperliquidPerpDex {
-    name: String,
+    #[serde(rename = "collateralToken", default)]
+    collateral_token: Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -166,8 +161,8 @@ async fn fetch_meta_for_dex(
 async fn fetch_perps_metadata(
     hub: &mut HttpHub<HyperliquidLimiter>,
 ) -> Result<MetadataAndStats, AdapterError> {
-    let dexes: Vec<Option<HyperliquidPerpDex>> =
-        post_info(hub, &json!({ "type": "perpDexs" })).await?;
+    let dexes: Vec<Value> = post_info(hub, &json!({ "type": "perpDexs" })).await?;
+    let (dex_names, dex_list_complete) = parse_perp_dexes(dexes)?;
 
     let spot_token_names_by_index = match fetch_spot_token_names_by_index(hub).await {
         Ok(map) => Some(map),
@@ -180,8 +175,6 @@ async fn fetch_perps_metadata(
         }
     };
 
-    let dex_names: Vec<Option<String>> = dexes.into_iter().map(|dex| dex.map(|d| d.name)).collect();
-
     let mut results = Vec::with_capacity(dex_names.len());
     for dex_name in dex_names {
         let result =
@@ -191,8 +184,9 @@ async fn fetch_perps_metadata(
 
     let mut combined_info = HashMap::new();
     let mut combined_stats = HashMap::new();
-    let (scopes, mut complete) =
+    let (scopes, scopes_complete) =
         scopes_with_coverage(Venue::Hyperliquid, "ticker_metadata", results)?;
+    let mut complete = dex_list_complete && scopes_complete;
     for (metadata, stats_map) in scopes {
         complete &= metadata.complete;
         combined_info.extend(metadata.entries);
@@ -206,6 +200,34 @@ async fn fetch_perps_metadata(
         },
         combined_stats,
     ))
+}
+
+fn parse_perp_dexes(dexes: Vec<Value>) -> Result<(Vec<Option<String>>, bool), AdapterError> {
+    let count = dexes.len();
+    let names: Vec<_> = dexes
+        .into_iter()
+        .filter_map(|dex| {
+            if dex.is_null() {
+                Some(None)
+            } else {
+                dex.get("name")
+                    .and_then(Value::as_str)
+                    .filter(|name| !name.is_empty())
+                    .map(|name| Some(name.to_owned()))
+            }
+        })
+        .collect();
+    let skipped = count - names.len();
+    if skipped == 0 {
+        return Ok((names, true));
+    }
+    if names.is_empty() {
+        return Err(AdapterError::ParseError(
+            "Hyperliquid perp DEX list contained no usable entries".into(),
+        ));
+    }
+    log::warn!("Hyperliquid skipped {skipped} malformed perp DEX entries");
+    Ok((names, false))
 }
 
 async fn fetch_spot_token_names_by_index(
@@ -275,8 +297,15 @@ fn process_perp_assets(
 ) -> Result<MetadataAndStats, AdapterError> {
     let collateral_token_name = metadata
         .collateral_token
+        .as_u64()
+        .and_then(|token| u32::try_from(token).ok())
         .and_then(|token| spot_token_names_by_index.and_then(|token_names| token_names.get(&token)))
         .map(String::as_str);
+    let collateral_complete =
+        metadata.collateral_token.is_null() || collateral_token_name.is_some();
+    if !collateral_complete {
+        log::warn!("Hyperliquid perp collateral label could not be resolved");
+    }
 
     let (parsed, complete) = gather_items_with_coverage(
         Venue::Hyperliquid,
@@ -293,15 +322,15 @@ fn process_perp_assets(
             }
             let ctx: HyperliquidAssetContext = serde_json::from_value(ctx_val.clone())
                 .map_err(|e| format!("{}: {e}", asset_info.name))?;
-            if ctx.mid_price.is_none() {
-                return Ok(None);
-            }
             let ticker = create_perp_ticker(&asset_info.name, exchange, collateral_token_name);
             Ok(Some((ticker, (asset_info.sz_decimals, ctx))))
         },
     )?;
 
-    Ok(collect_ticker_metadata(parsed, complete))
+    Ok(collect_ticker_metadata(
+        parsed,
+        complete && collateral_complete,
+    ))
 }
 
 fn create_perp_ticker(symbol: &str, exchange: Exchange, quote_symbol: Option<&str>) -> Ticker {
@@ -346,9 +375,6 @@ fn process_spot_assets(
                 .ok_or_else(|| format!("Missing base token for {}", pair.name))?;
             let ctx: HyperliquidAssetContext = serde_json::from_value(ctx_val.clone())
                 .map_err(|e| format!("{}: {e}", pair.name))?;
-            if ctx.mid_price.is_none() {
-                return Ok(None);
-            }
             let display_symbol = create_display_symbol(&pair.name, &spot_meta.tokens, &pair.tokens);
             let ticker = Ticker::new_with_display(&pair.name, exchange, Some(&display_symbol));
             Ok(Some((ticker, (base_token.sz_decimals, ctx))))
@@ -558,6 +584,58 @@ fn parse_klines(klines_data: Vec<Value>, ticker_info: TickerInfo) -> Vec<Kline> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_perp_dex_does_not_replace_the_default_or_drop_named_dexes() {
+        let dexes = vec![
+            Value::Null,
+            json!({"name": 9}),
+            json!({"name": "xyz"}),
+            json!({}),
+        ];
+        let (names, complete) = parse_perp_dexes(dexes).unwrap();
+        assert_eq!(names, [None, Some("xyz".to_owned())]);
+        assert!(!complete);
+        assert!(parse_perp_dexes(vec![json!({"name": null})]).is_err());
+    }
+
+    #[test]
+    fn perp_metadata_uses_mark_price_with_bad_collateral_or_missing_label_lookup() {
+        let contexts = [json!({"dayNtlVlm":"100","markPx":"30","midPx":null,"prevDayPx":"25"})];
+        for collateral in [json!("bad index"), json!(7)] {
+            let metadata: HyperliquidPerpMetaRaw = serde_json::from_value(json!({
+                "universe": [{"name": "XYZ", "szDecimals": 2}],
+                "collateralToken": collateral,
+            }))
+            .unwrap();
+            let (metadata, stats) =
+                process_perp_assets(&metadata, &contexts, Exchange::HyperliquidLinear, None)
+                    .unwrap();
+
+            let ticker = Ticker::new("XYZ", Exchange::HyperliquidLinear);
+            assert!(!metadata.complete);
+            assert!(metadata.entries[&ticker].is_some());
+            assert_eq!(stats[&ticker].mark_price, Price::from_f64(30.0));
+        }
+    }
+
+    #[test]
+    fn spot_metadata_uses_mark_price_with_an_empty_mid() {
+        let spot: HyperliquidSpotMeta = serde_json::from_value(json!({
+            "tokens": [{"name":"XYZ","szDecimals":2,"index":0},{"name":"USDC","szDecimals":2,"index":1}],
+            "universe": [{"name":"@7","tokens":[0,1],"index":0}],
+        })).unwrap();
+        let contexts = [json!({"dayNtlVlm":"100","markPx":"30","midPx":"","prevDayPx":"25"})];
+        let (metadata, stats) =
+            process_spot_assets(&spot, &contexts, Exchange::HyperliquidSpot).unwrap();
+
+        assert!(metadata.complete);
+        assert_eq!(metadata.entries.len(), 1);
+        assert_eq!(
+            stats.values().next().unwrap().mark_price,
+            Price::from_f64(30.0)
+        );
+    }
 
     #[test]
     fn malformed_hyperliquid_candle_does_not_discard_valid_rows() {

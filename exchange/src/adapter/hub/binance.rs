@@ -1,5 +1,6 @@
+use crate::adapter::OpenInterestHistory;
 use crate::{
-    Event, OpenInterest, PushFrequency, Ticker, TickerInfo, Timeframe, Trade, UnixMs,
+    Event, PushFrequency, Ticker, TickerInfo, Timeframe, Trade, UnixMs,
     adapter::{Exchange, KlinePage, MarketKind, StreamTicksize, limiter::DynamicRateLimiterConfig},
     depth::DepthPayload,
     unit::{ContractSize, qty::RawQtyUnit},
@@ -170,7 +171,7 @@ impl BinanceHandle {
         ticker: TickerInfo,
         timeframe: Timeframe,
         range: Option<(UnixMs, UnixMs)>,
-    ) -> Result<Vec<OpenInterest>, AdapterError> {
+    ) -> Result<OpenInterestHistory, AdapterError> {
         self.request_port
             .request(move |reply| BinanceCommand::OpenInterest {
                 ticker,
@@ -324,11 +325,12 @@ impl super::FetchCommandHandler<BinanceMarketScope> for Worker {
         ticker_info: TickerInfo,
         timeframe: Timeframe,
         range: Option<(UnixMs, UnixMs)>,
-    ) -> futures::future::BoxFuture<'_, Result<Vec<OpenInterest>, AdapterError>> {
+    ) -> futures::future::BoxFuture<'_, Result<OpenInterestHistory, AdapterError>> {
         let market = ticker_info.market_type();
         Box::pin(async move {
             fetch::fetch_historical_oi(self.hub_for_market(market), ticker_info, range, timeframe)
                 .await
+                .map(OpenInterestHistory::complete)
         })
     }
 

@@ -326,6 +326,17 @@ impl TickersTable {
             }
             Message::UpdateMetadata(venue, info, source) => {
                 self.metadata.ingest(venue, &info, source);
+                if venue == Venue::Hyperliquid {
+                    self.ticker_rows.retain(|row| {
+                        row.exchange.venue() != venue
+                            || self.metadata.tickers().contains_key(&row.ticker)
+                    });
+                    self.display_cache.retain(|ticker, _| {
+                        ticker.exchange.venue() != venue
+                            || self.metadata.tickers().contains_key(ticker)
+                    });
+                    self.rebuild_index();
+                }
 
                 if !matches!(
                     source,
@@ -483,8 +494,20 @@ impl TickersTable {
     }
 
     fn update_ticker_rows(&mut self, venue: Venue, stats: HashMap<Ticker, TickerStats>) {
-        let iter = stats.into_iter().filter(|(t, _)| {
-            self.metadata.tickers().contains_key(t) && t.exchange.venue() == venue
+        let perps =
+            (venue == Venue::Hyperliquid).then(|| self.metadata.hyperliquid_perps_by_symbol());
+        let iter = stats.into_iter().filter_map(|(ticker, stats)| {
+            if ticker.exchange.venue() != venue {
+                return None;
+            }
+            if self.metadata.tickers().contains_key(&ticker) {
+                return Some((ticker, stats));
+            }
+            if ticker.exchange == Exchange::HyperliquidLinear {
+                let symbol = ticker.to_full_symbol_and_type().0;
+                return perps.as_ref()?.get(&symbol).map(|&known| (known, stats));
+            }
+            None
         });
 
         for (ticker, new_stats) in iter {

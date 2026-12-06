@@ -2003,10 +2003,18 @@ async fn fetch_open_interest_cached(
     for (gap_from, gap_to_exclusive) in cached.gaps {
         let gap_to = gap_to_exclusive.saturating_sub(1);
         let fetched = handles
-            .fetch_open_interest(ticker_info, timeframe, Some((gap_from, gap_to)))
+            .fetch_open_interest_with_coverage(ticker_info, timeframe, Some((gap_from, gap_to)))
             .await?;
-        cache.store_open_interest(ticker_info, timeframe, gap_from, gap_to_exclusive, &fetched);
-        combined.extend(fetched);
+        if fetched.complete {
+            cache.store_open_interest(
+                ticker_info,
+                timeframe,
+                gap_from,
+                gap_to_exclusive,
+                &fetched.samples,
+            );
+        }
+        combined.extend(fetched.samples);
     }
     combined.sort_by_key(|oi| oi.time);
     combined.dedup_by_key(|oi| oi.time);
