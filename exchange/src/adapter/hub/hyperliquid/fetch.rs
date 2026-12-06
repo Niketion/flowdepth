@@ -506,7 +506,7 @@ pub(super) async fn fetch_klines(
         }
     });
 
-    let klines_data: Vec<HyperliquidKline> = hub.post_json(&url, 1, &body).await?;
+    let klines_data: Vec<Value> = hub.post_json(&url, 1, &body).await?;
 
     let size_in_quote_ccy = volume_size_unit() == SizeUnit::Quote;
     let qty_norm = QtyNormalization::with_raw_qty_unit(
@@ -517,6 +517,7 @@ pub(super) async fn fetch_klines(
 
     let klines = klines_data
         .into_iter()
+        .filter_map(|row| serde_json::from_value::<HyperliquidKline>(row).ok())
         .map(|hl_kline| {
             let volume = qty_norm.normalize_qty(hl_kline.volume, hl_kline.close);
 

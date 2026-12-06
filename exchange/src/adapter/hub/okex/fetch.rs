@@ -26,7 +26,7 @@ struct KlineResponse {
     #[serde(default)]
     msg: Option<String>,
     #[serde(default)]
-    data: Option<Vec<Vec<Value>>>,
+    data: Option<Vec<Value>>,
 }
 
 const MAX_KLINE_BARS: u64 = 300;
@@ -318,7 +318,7 @@ pub(super) async fn fetch_klines(
 
     let mut klines: Vec<Kline> = Vec::with_capacity(list.len());
 
-    for row in list {
+    for row in list.iter().filter_map(Value::as_array) {
         let time = row.first().and_then(serde_util::value_as_u64);
         let open = row.get(1).and_then(serde_util::value_as_f64);
         let high = row.get(2).and_then(serde_util::value_as_f64);
@@ -328,11 +328,7 @@ pub(super) async fn fetch_klines(
 
         let (ts, open, high, low, close) = match (time, open, high, low, close) {
             (Some(ts), Some(o), Some(h), Some(l), Some(c)) => (ts, o, h, l, c),
-            _ => {
-                return Err(AdapterError::ParseError(
-                    "OKX kline row missing required OHLCV fields".to_string(),
-                ));
-            }
+            _ => continue,
         };
         let volume_in_display = if let Some(vq) = volume {
             qty_norm.normalize_qty(vq, close)
