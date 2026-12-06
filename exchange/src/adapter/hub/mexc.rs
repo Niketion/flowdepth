@@ -1,5 +1,5 @@
 use crate::{
-    Event, Kline, PushFrequency, Ticker, TickerInfo, Timeframe, Trade, UnixMs,
+    Event, PushFrequency, Ticker, TickerInfo, Timeframe, Trade, UnixMs,
     adapter::{
         Exchange, KlinePage, MarketKind, StreamTicksize, limiter::FixedWindowRateLimiterConfig,
     },
