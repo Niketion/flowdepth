@@ -49,7 +49,6 @@ impl FixedWindowBucket {
         self.refill();
 
         if self.available_tokens >= tokens {
-            self.available_tokens -= tokens;
             return None;
         }
 
@@ -98,6 +97,10 @@ impl DynamicBucket {
             self.current_used_weight = new_weight;
             self.last_updated = Instant::now();
         }
+    }
+
+    pub fn consume_fallback(&mut self, weight: usize) {
+        self.fallback_bucket.consume_tokens(weight);
     }
 
     pub fn prepare_request(
@@ -259,7 +262,7 @@ impl RateLimiter for HeaderDynamicRateLimiter {
         wait_time
     }
 
-    fn update_from_response(&mut self, response: &reqwest::Response, _weight: usize) {
+    fn update_from_response(&mut self, response: &reqwest::Response, weight: usize) {
         if let Some(header_value) = response
             .headers()
             .get(self.used_weight_header)
@@ -267,11 +270,29 @@ impl RateLimiter for HeaderDynamicRateLimiter {
             .and_then(|s| s.parse::<usize>().ok())
         {
             self.bucket.update_weight(header_value);
+        } else {
+            self.bucket.consume_fallback(weight);
         }
     }
 
     fn should_exit_on_response(&self, response: &reqwest::Response) -> bool {
         let status = response.status();
         status == self.exit_status || Some(status) == self.extra_exit_status
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FixedWindowBucket;
+    use std::time::Duration;
+
+    #[test]
+    fn wait_check_does_not_consume_tokens() {
+        let mut bucket = FixedWindowBucket::new(10, Duration::from_secs(86_400));
+        assert!(bucket.calculate_wait_time(4).is_none());
+        bucket.consume_tokens(4);
+        assert!(bucket.calculate_wait_time(6).is_none());
+        bucket.consume_tokens(6);
+        assert!(bucket.calculate_wait_time(1).is_some());
     }
 }

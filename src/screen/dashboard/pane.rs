@@ -754,7 +754,7 @@ impl State {
 
                     (content, streams)
                 }
-                ContentKind::Starter => unreachable!(),
+                ContentKind::Starter => (Content::Starter, Vec::new()),
                 ContentKind::GexChart | ContentKind::NewsTracker => {
                     unreachable!("handled before stream planning")
                 }
