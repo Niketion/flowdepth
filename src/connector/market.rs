@@ -85,6 +85,18 @@ impl MarketData {
         }
     }
 
+    pub fn insert_trade_history(
+        &mut self,
+        ticker: TickerInfo,
+        from: UnixMs,
+        to: UnixMs,
+        rows: Vec<Trade>,
+        dispatched: data::store::LiveTradeCursor,
+    ) {
+        self.store
+            .insert_trade_history(ticker, from, to, rows, dispatched);
+    }
+
     pub fn policy_due(&self, now: Instant) -> bool {
         self.last_policy_sync
             .is_none_or(|last| now.saturating_duration_since(last) >= POLICY_SYNC_INTERVAL)

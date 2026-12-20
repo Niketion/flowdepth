@@ -125,6 +125,41 @@ fn trade_session_defers_backfill_and_repairs_after_disconnect() {
 }
 
 #[test]
+fn late_history_does_not_overwrite_live_trades() {
+    let mut store = TickerStore::default();
+    let ticker = ticker();
+    let mut historical = FxHashSet::default();
+    historical.insert(ticker);
+    store.set_historical_trade_tickers(historical);
+    let now = UnixMs::now();
+    let t0 = now.saturating_sub(120_000).floor_to(Timeframe::M1);
+    let live_t = t0.saturating_add(30_000);
+
+    let dispatched = store.live_trade_cursor();
+    store.push_trades(ticker, vec![trade(live_t, 100.0, 1.0)].into_boxed_slice());
+    let history = vec![
+        trade(t0.saturating_add(5_000), 90.0, 2.0),
+        trade(live_t, 50.0, 9.0),
+    ];
+    store.insert_trade_history(
+        ticker,
+        t0,
+        live_t.saturating_add(10_000),
+        history,
+        dispatched,
+    );
+
+    // The live execution that arrived after dispatch wins on the overlapping timestamp.
+    let live_rows: Vec<_> = store
+        .trades_in_range(ticker, live_t, live_t.saturating_add(1))
+        .collect();
+    assert_eq!(live_rows.len(), 1);
+    assert_eq!(live_rows[0].price, Price::from_f64(100.0));
+    // Earlier confirmed history is still stored.
+    assert_eq!(store.trades_in_range(ticker, t0, live_t).count(), 1);
+}
+
+#[test]
 fn tick_session_cursor_reports_appends_and_rebuilds() {
     let mut store = TickerStore::default();
     let ticker = ticker();
