@@ -806,6 +806,8 @@ impl std::fmt::Display for ProfileKind {
 mod config_tests {
     use super::Config;
 
+    use super::{TradeBubbleConfig, TradeBubbleMode};
+
     #[test]
     fn trade_bubbles_3d_is_backward_compatible_and_persistent() {
         let legacy: Config = serde_json::from_str(
@@ -813,13 +815,27 @@ mod config_tests {
         )
         .unwrap();
         assert!(!legacy.trade_bubbles_3d);
+        assert_eq!(legacy.trade_bubbles.mode, TradeBubbleMode::ByVolume);
+        assert_eq!(legacy.trade_bubbles.scale_pct, 100);
+
+        let fixed: Config = serde_json::from_str(
+            r#"{"trade_size_filter":0.0,"order_size_filter":0.0,"trade_size_scale":null,"coalescing":null}"#,
+        )
+        .unwrap();
+        assert_eq!(fixed.trade_bubbles.mode, TradeBubbleMode::Fixed);
 
         let configured = Config {
             trade_bubbles_3d: true,
+            trade_bubbles: TradeBubbleConfig {
+                mode: TradeBubbleMode::Fixed,
+                diameter_px: 9,
+                scale_pct: 150,
+            },
             ..Config::default()
         };
         let decoded: Config =
             serde_json::from_str(&serde_json::to_string(&configured).unwrap()).unwrap();
         assert!(decoded.trade_bubbles_3d);
+        assert_eq!(decoded.trade_bubbles, configured.trade_bubbles);
     }
 }
