@@ -26,15 +26,53 @@ pub fn normalize_basis(basis: Basis, ticker_info: TickerInfo) -> (Basis, Timefra
     }
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub enum TradeBubbleMode {
+    Fixed,
+    ByVolume,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct TradeBubbleConfig {
+    pub mode: TradeBubbleMode,
+    #[serde(deserialize_with = "TradeBubbleConfig::load_diameter_px")]
+    pub diameter_px: u8,
+    #[serde(deserialize_with = "TradeBubbleConfig::load_scale_pct")]
+    pub scale_pct: u16,
+}
+
+impl TradeBubbleConfig {
+    pub const DIAMETER: std::ops::RangeInclusive<u8> = 3..=24;
+    pub const SCALE: std::ops::RangeInclusive<u16> = 10..=200;
+
+    fn load_diameter_px<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+        let (min, max) = Self::DIAMETER.into_inner();
+        Ok(i64::deserialize(d)?.clamp(min.into(), max.into()) as u8)
+    }
+
+    fn load_scale_pct<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
+        let (min, max) = Self::SCALE.into_inner();
+        Ok(i64::deserialize(d)?.clamp(min.into(), max.into()) as u16)
+    }
+}
+
+impl Default for TradeBubbleConfig {
+    fn default() -> Self {
+        Self {
+            mode: TradeBubbleMode::ByVolume,
+            diameter_px: 6,
+            scale_pct: 100,
+        }
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq)]
 pub struct Config {
     pub trade_size_filter: f32,
     pub order_size_filter: f32,
-    pub trade_size_scale: Option<i32>,
-    #[serde(default)]
+    pub trade_bubbles: TradeBubbleConfig,
     pub trade_bubbles_3d: bool,
     pub coalescing: Option<CoalesceKind>,
-    #[serde(default)]
     pub iceberg_detector: crate::orderflow::iceberg::IcebergDetectorConfig,
 }
 
@@ -43,11 +81,103 @@ impl Default for Config {
         Config {
             trade_size_filter: 0.0,
             order_size_filter: 0.0,
-            trade_size_scale: Some(100),
+            trade_bubbles: TradeBubbleConfig::default(),
             trade_bubbles_3d: false,
             coalescing: Some(CoalesceKind::Average(0.15)),
             iceberg_detector: crate::orderflow::iceberg::IcebergDetectorConfig::default(),
         }
+    }
+}
+
+impl Serialize for Config {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        #[derive(Serialize)]
+        struct ConfigWire {
+            trade_size_filter: f32,
+            order_size_filter: f32,
+            trade_size_scale: Option<i32>,
+            trade_bubbles: TradeBubbleConfig,
+            trade_bubbles_3d: bool,
+            coalescing: Option<CoalesceKind>,
+            iceberg_detector: crate::orderflow::iceberg::IcebergDetectorConfig,
+        }
+
+        // Keep the legacy scale field so an older build still restores volume-scaled
+        // or fixed bubble sizing after a rollback.
+        let trade_size_scale = match self.trade_bubbles.mode {
+            TradeBubbleMode::ByVolume => Some(i32::from(self.trade_bubbles.scale_pct)),
+            TradeBubbleMode::Fixed => None,
+        };
+
+        ConfigWire {
+            trade_size_filter: self.trade_size_filter,
+            order_size_filter: self.order_size_filter,
+            trade_size_scale,
+            trade_bubbles: self.trade_bubbles,
+            trade_bubbles_3d: self.trade_bubbles_3d,
+            coalescing: self.coalescing,
+            iceberg_detector: self.iceberg_detector,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Config {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        fn legacy_trade_size_scale<'de, D: serde::Deserializer<'de>>(
+            d: D,
+        ) -> Result<Option<Option<i32>>, D::Error> {
+            Ok(Some(Option::<i32>::deserialize(d)?))
+        }
+
+        #[derive(Deserialize)]
+        struct ConfigWire {
+            #[serde(default)]
+            trade_size_filter: f32,
+            #[serde(default)]
+            order_size_filter: f32,
+            #[serde(default, deserialize_with = "legacy_trade_size_scale")]
+            trade_size_scale: Option<Option<i32>>,
+            #[serde(default)]
+            trade_bubbles: Option<TradeBubbleConfig>,
+            #[serde(default)]
+            trade_bubbles_3d: bool,
+            #[serde(default)]
+            coalescing: Option<CoalesceKind>,
+            #[serde(default)]
+            iceberg_detector: crate::orderflow::iceberg::IcebergDetectorConfig,
+        }
+
+        let wire = ConfigWire::deserialize(deserializer)?;
+        let trade_bubbles = wire
+            .trade_bubbles
+            .unwrap_or_else(|| match wire.trade_size_scale {
+                Some(Some(scale_pct)) => TradeBubbleConfig {
+                    mode: TradeBubbleMode::ByVolume,
+                    scale_pct: scale_pct.clamp(
+                        i32::from(*TradeBubbleConfig::SCALE.start()),
+                        i32::from(*TradeBubbleConfig::SCALE.end()),
+                    ) as u16,
+                    ..TradeBubbleConfig::default()
+                },
+                Some(None) => TradeBubbleConfig {
+                    mode: TradeBubbleMode::Fixed,
+                    ..TradeBubbleConfig::default()
+                },
+                None => TradeBubbleConfig::default(),
+            });
+
+        Ok(Self {
+            trade_size_filter: wire.trade_size_filter,
+            order_size_filter: wire.order_size_filter,
+            trade_bubbles,
+            trade_bubbles_3d: wire.trade_bubbles_3d,
+            coalescing: wire.coalescing,
+            iceberg_detector: wire.iceberg_detector,
+        })
     }
 }
 
@@ -712,6 +842,8 @@ impl std::fmt::Display for ProfileKind {
 mod config_tests {
     use super::Config;
 
+    use super::{TradeBubbleConfig, TradeBubbleMode};
+
     #[test]
     fn trade_bubbles_3d_is_backward_compatible_and_persistent() {
         let legacy: Config = serde_json::from_str(
@@ -719,13 +851,54 @@ mod config_tests {
         )
         .unwrap();
         assert!(!legacy.trade_bubbles_3d);
+        assert_eq!(legacy.trade_bubbles.mode, TradeBubbleMode::ByVolume);
+        assert_eq!(legacy.trade_bubbles.scale_pct, 100);
+
+        let fixed: Config = serde_json::from_str(
+            r#"{"trade_size_filter":0.0,"order_size_filter":0.0,"trade_size_scale":null,"coalescing":null}"#,
+        )
+        .unwrap();
+        assert_eq!(fixed.trade_bubbles.mode, TradeBubbleMode::Fixed);
 
         let configured = Config {
             trade_bubbles_3d: true,
+            trade_bubbles: TradeBubbleConfig {
+                mode: TradeBubbleMode::Fixed,
+                diameter_px: 9,
+                scale_pct: 150,
+            },
             ..Config::default()
         };
         let decoded: Config =
             serde_json::from_str(&serde_json::to_string(&configured).unwrap()).unwrap();
         assert!(decoded.trade_bubbles_3d);
+        assert_eq!(decoded.trade_bubbles, configured.trade_bubbles);
+    }
+
+    #[test]
+    fn serialized_config_keeps_legacy_trade_size_scale_for_rollback() {
+        let volume = Config {
+            trade_bubbles: TradeBubbleConfig {
+                mode: TradeBubbleMode::ByVolume,
+                diameter_px: 9,
+                scale_pct: 150,
+            },
+            ..Config::default()
+        };
+        let encoded = serde_json::to_value(volume).unwrap();
+        assert_eq!(encoded["trade_size_scale"], serde_json::json!(150));
+
+        let fixed = Config {
+            trade_bubbles: TradeBubbleConfig {
+                mode: TradeBubbleMode::Fixed,
+                diameter_px: 9,
+                scale_pct: 150,
+            },
+            ..Config::default()
+        };
+        let encoded = serde_json::to_value(fixed).unwrap();
+        assert!(encoded["trade_size_scale"].is_null());
+        let decoded: Config = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded.trade_bubbles, fixed.trade_bubbles);
     }
 }

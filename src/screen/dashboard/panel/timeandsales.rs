@@ -4,7 +4,8 @@ use data::config::theme::{darken, lighten};
 use data::config::timezone::TimeLabelKind;
 pub use data::panel::timeandsales::Config;
 use data::panel::timeandsales::{
-    HistAgg, HistAggValues, StackedBar, TapeTrade, TickerDisplay, TimeFormat, prune_trades,
+    HistAgg, HistAggValues, MAX_PAUSED_TRADES, MAX_TRADES, StackedBar, TapeTrade, TickerDisplay,
+    TimeFormat, prune_trades,
 };
 use data::tickers_table::market_suffix;
 use exchange::unit::Qty;
@@ -64,12 +65,13 @@ impl super::Panel for TimeAndSales {
 }
 
 pub struct TimeAndSales {
+    sources: Vec<TickerInfo>,
     recent_trades: VecDeque<TapeTrade>,
     paused_trades_buffer: VecDeque<TapeTrade>,
+    source_cursors: std::collections::HashMap<exchange::Ticker, data::store::LiveTradeCursor>,
     hist_agg: HistAgg,
     is_paused: bool,
     max_filtered_qty: Qty,
-    multiple_tickers: bool,
     pub config: Config,
     cache: canvas::Cache,
     last_tick: Instant,
@@ -89,37 +91,90 @@ impl TimeAndSales {
         }
     }
 
-    pub fn new(config: Option<Config>, ticker_count: usize) -> Self {
+    pub fn new(config: Option<Config>, tickers: &[TickerInfo]) -> Self {
         Self {
+            sources: tickers.to_vec(),
             recent_trades: VecDeque::new(),
             paused_trades_buffer: VecDeque::new(),
+            source_cursors: std::collections::HashMap::new(),
             hist_agg: HistAgg::default(),
             is_paused: false,
             config: config.unwrap_or_default(),
             max_filtered_qty: Qty::ZERO,
-            multiple_tickers: ticker_count > 1,
             cache: canvas::Cache::default(),
             last_tick: Instant::now(),
             scroll_offset: 0.0,
         }
     }
 
-    pub fn insert_buffer(&mut self, ticker_info: TickerInfo, trades_buffer: &[Trade]) {
+    fn multiple_tickers(&self) -> bool {
+        self.sources.len() > 1
+    }
+
+    /// Pull new live trade batches for every source from the shared store in arrival order.
+    pub fn sync_live(&mut self, store: &data::TickerStore) {
+        let mut batches = Vec::new();
+        for source in self.sources.clone() {
+            self.pull_live(store, source, &mut batches);
+        }
+        batches.sort_unstable_by_key(|&(seq, _, _)| seq);
+        for (_, ticker_info, rows) in batches {
+            self.insert_buffer(ticker_info, rows);
+        }
+    }
+
+    /// Pull new batches for an incoming stream using its current subscription metadata.
+    pub fn sync_live_for(&mut self, store: &data::TickerStore, ticker_info: TickerInfo) {
+        if !self
+            .sources
+            .iter()
+            .any(|source| source.ticker == ticker_info.ticker)
+        {
+            return;
+        }
+        let mut batches = Vec::new();
+        self.pull_live(store, ticker_info, &mut batches);
+        for (_, ticker_info, rows) in batches {
+            self.insert_buffer(ticker_info, rows);
+        }
+    }
+
+    fn pull_live<'a>(
+        &mut self,
+        store: &'a data::TickerStore,
+        ticker_info: TickerInfo,
+        batches: &mut Vec<(u64, TickerInfo, &'a [Trade])>,
+    ) {
+        let cursor = self.source_cursors.entry(ticker_info.ticker).or_default();
+        for (seq, rows) in store.live_trades(ticker_info, cursor) {
+            batches.push((seq, ticker_info, rows));
+        }
+    }
+
+    fn insert_buffer(&mut self, ticker_info: TickerInfo, trades_buffer: &[Trade]) {
         let incoming: Vec<_> = trades_buffer
             .iter()
             .map(|trade| TapeTrade::new(ticker_info, *trade, volume_size_unit()))
             .collect();
         if self.is_paused {
             TapeTrade::merge_into(&mut self.paused_trades_buffer, incoming);
+            while self.paused_trades_buffer.len() > MAX_PAUSED_TRADES {
+                self.paused_trades_buffer.pop_front();
+            }
         } else {
             for entry in &incoming {
-                let quantity = entry.quantity(self.multiple_tickers);
+                let quantity = entry.quantity(self.multiple_tickers());
                 self.hist_agg.add(entry.is_sell, quantity);
                 if entry.passes_filter(self.config.trade_size_filter) {
                     self.max_filtered_qty = self.max_filtered_qty.max(quantity);
                 }
             }
             TapeTrade::merge_into(&mut self.recent_trades, incoming);
+            if self.recent_trades.len() > MAX_TRADES {
+                let excess = self.recent_trades.len() - MAX_TRADES;
+                self.recent_trades.drain(..excess);
+                self.rebuild_metrics();
+            }
             self.prune_by_time();
         }
         self.prune_paused_by_time();
@@ -131,6 +186,10 @@ impl TimeAndSales {
         }
         let incoming = self.paused_trades_buffer.drain(..).collect();
         TapeTrade::merge_into(&mut self.recent_trades, incoming);
+        if self.recent_trades.len() > MAX_TRADES {
+            let excess = self.recent_trades.len() - MAX_TRADES;
+            self.recent_trades.drain(..excess);
+        }
         self.rebuild_metrics();
     }
 
@@ -139,7 +198,7 @@ impl TimeAndSales {
         self.max_filtered_qty = Qty::ZERO;
         let mut visible_trades = 0;
         for entry in &self.recent_trades {
-            let quantity = entry.quantity(self.multiple_tickers);
+            let quantity = entry.quantity(self.multiple_tickers());
             self.hist_agg.add(entry.is_sell, quantity);
             if entry.passes_filter(self.config.trade_size_filter) {
                 visible_trades += 1;
@@ -176,7 +235,7 @@ impl TimeAndSales {
     }
 
     pub fn set_sources(&mut self, tickers: &[TickerInfo]) {
-        self.multiple_tickers = tickers.len() > 1;
+        self.sources = tickers.to_vec();
         self.recent_trades.retain(|entry| {
             tickers
                 .iter()
@@ -329,7 +388,7 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
         let is_scroll_paused = self.panel.is_paused;
         let stacked_bar_h = self.panel.stacked_bar_height();
         let quantity_prefix = self.panel.recent_trades.front().map_or("", |entry| {
-            entry.quantity_prefix(self.panel.multiple_tickers, volume_size_unit())
+            entry.quantity_prefix(self.panel.multiple_tickers(), volume_size_unit())
         });
 
         let content = self.panel.cache.draw(renderer, bounds.size(), |frame| {
@@ -516,7 +575,7 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
                 };
 
                 let bg_color_alpha = if max_filtered_qty_f32 > 0.0 {
-                    (entry.quantity(self.panel.multiple_tickers).to_f32_lossy()
+                    (entry.quantity(self.panel.multiple_tickers()).to_f32_lossy()
                         / max_filtered_qty_f32)
                         .clamp(0.02, 1.0)
                 } else {
@@ -598,7 +657,7 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
                 draw_cell(frame, trade_price, price_column);
 
                 let mut trade_qty = create_text(
-                    entry.quantity_text(self.panel.multiple_tickers),
+                    entry.quantity_text(self.panel.multiple_tickers()),
                     Point {
                         x: size_column.0,
                         y: y_position,
@@ -782,6 +841,92 @@ fn trade_columns(width: f32, display: TickerDisplay, time_format: TimeFormat) ->
 #[cfg(test)]
 mod column_tests {
     use super::*;
+
+    use exchange::unit::Price;
+
+    fn tape_trade(time: UnixMs, price: f64, qty: f64) -> Trade {
+        use exchange::unit::Qty;
+        Trade {
+            id: None,
+            time,
+            is_sell: false,
+            price: Price::from_f64(price),
+            qty: Qty::from_f64(qty),
+        }
+    }
+
+    #[test]
+    fn live_trades_are_pulled_once_from_the_store() {
+        use exchange::{Ticker, adapter::Exchange};
+
+        let ticker = TickerInfo::new(
+            Ticker::new("BTCUSDT", Exchange::BinanceLinear),
+            0.01,
+            0.001,
+            None,
+        );
+        let mut store = data::TickerStore::default();
+        let mut panel = TimeAndSales::new(None, &[ticker]);
+        let now = UnixMs::now();
+
+        store.push_trades(
+            ticker,
+            vec![
+                tape_trade(now.saturating_sub(2_000), 100.0, 1.0),
+                tape_trade(now.saturating_sub(1_000), 101.0, 2.0),
+            ]
+            .into_boxed_slice(),
+        );
+        panel.sync_live(&store);
+        assert_eq!(panel.recent_trades.len(), 2);
+        assert_eq!(
+            panel.recent_trades.back().unwrap().price,
+            Price::from_f64(101.0)
+        );
+
+        panel.sync_live(&store);
+        assert_eq!(panel.recent_trades.len(), 2);
+
+        store.push_trades(
+            ticker,
+            vec![tape_trade(now.saturating_sub(500), 102.0, 3.0)].into_boxed_slice(),
+        );
+        panel.sync_live(&store);
+        assert_eq!(panel.recent_trades.len(), 3);
+    }
+
+    #[test]
+    fn live_trades_follow_subscription_metadata_key() {
+        use exchange::{Ticker, adapter::Exchange};
+
+        let old_ticker = TickerInfo::new(
+            Ticker::new("BTCUSDT", Exchange::BinanceLinear),
+            0.01,
+            0.001,
+            None,
+        );
+        let current_ticker = TickerInfo::new(
+            Ticker::new("BTCUSDT", Exchange::BinanceLinear),
+            0.05,
+            0.01,
+            None,
+        );
+        assert_ne!(old_ticker, current_ticker);
+
+        let mut store = data::TickerStore::default();
+        let mut panel = TimeAndSales::new(None, &[old_ticker]);
+        store.push_trades(
+            current_ticker,
+            vec![tape_trade(UnixMs::now().saturating_sub(500), 102.0, 3.0)].into_boxed_slice(),
+        );
+        panel.sync_live_for(&store, current_ticker);
+
+        assert_eq!(panel.recent_trades.len(), 1);
+        assert_eq!(
+            panel.recent_trades.back().unwrap().ticker_info(),
+            current_ticker
+        );
+    }
 
     #[test]
     fn narrow_tape_keeps_prices_readable_with_tickers_and_milliseconds_selected() {

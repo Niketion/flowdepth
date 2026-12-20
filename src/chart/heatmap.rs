@@ -7,7 +7,7 @@ use data::chart::{
     Basis, ViewConfig,
     heatmap::{
         CLEANUP_THRESHOLD, Config, GroupedTrade, HeatmapDataPoint, HeatmapStudy, HistoricalDepth,
-        ProfileKind, QtyScale,
+        ProfileKind, QtyScale, TradeBubbleMode,
     },
     indicator::HeatmapIndicator,
 };
@@ -247,6 +247,7 @@ enum IndicatorData {
 
 pub struct HeatmapChart {
     chart: ViewState,
+    live_trade_cursor: data::store::LiveTradeCursor,
     trades: TimeSeries<HeatmapDataPoint>,
     indicators: EnumMap<HeatmapIndicator, Option<IndicatorData>>,
     pause_buffer: Vec<(UnixMs, Box<[Trade]>, Depth)>,
@@ -292,6 +293,7 @@ impl HeatmapChart {
 
         HeatmapChart {
             chart: view_state,
+            live_trade_cursor: data::store::LiveTradeCursor::default(),
             indicators,
             pause_buffer: vec![],
             heatmap,
@@ -301,6 +303,25 @@ impl HeatmapChart {
             studies,
             last_tick: Instant::now(),
             iceberg_events: std::collections::VecDeque::new(),
+        }
+    }
+
+    pub fn sync_live_trades(
+        &mut self,
+        store: &data::TickerStore,
+        ticker_info: TickerInfo,
+        update_t: UnixMs,
+        floor: data::store::LiveTradeCursor,
+    ) {
+        if self.live_trade_cursor == data::store::LiveTradeCursor::default() {
+            self.live_trade_cursor = floor;
+        }
+        let batches: Vec<&[Trade]> = store
+            .live_trades(ticker_info, &mut self.live_trade_cursor)
+            .map(|(_, rows)| rows)
+            .collect();
+        for rows in batches {
+            self.insert_trades(rows, update_t);
         }
     }
 
@@ -793,17 +814,21 @@ impl canvas::Program<Message> for HeatmapChart {
                                 palette.success.base.color
                             };
 
-                            let radius = {
-                                if let Some(trade_size_scale) = self.visual_config.trade_size_scale
-                                {
-                                    let scale_factor = (trade_size_scale as f64) / 100.0;
+                            let radius = match self.visual_config.trade_bubbles.mode {
+                                TradeBubbleMode::Fixed => {
+                                    f32::from(self.visual_config.trade_bubbles.diameter_px)
+                                        / 2.0
+                                        / chart.scaling.max(f32::EPSILON)
+                                }
+                                TradeBubbleMode::ByVolume => {
+                                    let scale_factor =
+                                        f64::from(self.visual_config.trade_bubbles.scale_pct)
+                                            / 100.0;
                                     (1.0_f64
                                         + (trade_qty / max_trade_qty)
                                             * f64::from(MAX_CIRCLE_RADIUS - 1.0)
                                             * scale_factor)
                                         as f32
-                                } else {
-                                    cell_height / 2.0
                                 }
                             };
 
@@ -1110,12 +1135,17 @@ impl canvas::Program<Message> for HeatmapChart {
                             if trade_size <= f64::from(self.visual_config.trade_size_filter) {
                                 continue;
                             }
-                            let radius = if let Some(scale) = self.visual_config.trade_size_scale {
-                                1.0 + (trade.qty.to_f64() / max_trade_qty.max(f64::EPSILON)) as f32
-                                    * (MAX_CIRCLE_RADIUS - 1.0)
-                                    * (scale as f32 / 100.0)
-                            } else {
-                                chart.cell_height * chart.scaling / 2.0
+                            let radius = match self.visual_config.trade_bubbles.mode {
+                                TradeBubbleMode::Fixed => {
+                                    f32::from(self.visual_config.trade_bubbles.diameter_px) / 2.0
+                                }
+                                TradeBubbleMode::ByVolume => {
+                                    1.0 + (trade.qty.to_f64() / max_trade_qty.max(f64::EPSILON))
+                                        as f32
+                                        * (MAX_CIRCLE_RADIUS - 1.0)
+                                        * (self.visual_config.trade_bubbles.scale_pct as f32
+                                            / 100.0)
+                                }
                             };
                             let center = Point::new(
                                 bounds.width / 2.0

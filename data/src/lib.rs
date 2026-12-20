@@ -8,6 +8,7 @@ pub mod metadata;
 pub mod news;
 pub mod orderflow;
 pub mod panel;
+pub mod store;
 pub mod stream;
 pub mod tickers_table;
 pub mod util;
@@ -27,6 +28,7 @@ pub use config::timezone::UserTimezone;
 use ::log::{error, info, warn};
 pub use layout::{Dashboard, Layout, Pane};
 pub use metadata::{MarketMetadata, MetadataSource};
+pub use store::TickerStore;
 
 pub const SAVED_STATE_PATH: &str = "saved-state.json";
 const SAVED_STATE_BACKUP_PATH: &str = "saved-state.backup.json";

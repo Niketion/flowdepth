@@ -632,8 +632,7 @@ impl State {
                         .visual_config
                         .clone()
                         .and_then(|cfg| cfg.time_and_sales());
-                    let content =
-                        Content::TimeAndSales(Some(TimeAndSales::new(config, tickers.len())));
+                    let content = Content::TimeAndSales(Some(TimeAndSales::new(config, &tickers)));
 
                     let streams = tickers
                         .iter()
@@ -754,7 +753,7 @@ impl State {
 
                     (content, streams)
                 }
-                ContentKind::Starter => unreachable!(),
+                ContentKind::Starter => (Content::Starter, Vec::new()),
                 ContentKind::GexChart | ContentKind::NewsTracker => {
                     unreachable!("handled before stream planning")
                 }
@@ -2187,7 +2186,11 @@ impl State {
 
                                         effect = Some(Effect::RefreshStreams);
                                     }
-                                    Content::Kline { chart: Some(c), .. } => {
+                                    Content::Kline {
+                                        chart: Some(c),
+                                        indicators,
+                                        ..
+                                    } => {
                                         if let Some(base_ticker) = base_ticker {
                                             match new_basis {
                                                 Basis::Time(tf) => {
@@ -2203,10 +2206,16 @@ impl State {
                                                     ) || (matches!(
                                                         c.kind,
                                                         data::chart::KlineChartKind::Candles
-                                                    ) && c
-                                                        .visual_config()
-                                                        .volume_bubbles
-                                                        .enabled)
+                                                    ) && (indicators
+                                                        .iter()
+                                                        .any(|indicator| {
+                                                            indicator.requires_trades(
+                                                                base_ticker.exchange(),
+                                                            )
+                                                        })
+                                                        || c.visual_config()
+                                                            .volume_bubbles
+                                                            .enabled))
                                                         || c.has_fixed_volume_profiles();
 
                                                     if needs_trades {
@@ -4365,5 +4374,134 @@ mod tests {
             Some(exchange::options::OptionsUnderlying::Sol)
         );
         assert!(!unsupported);
+    }
+
+    fn ticker_on(exchange: Exchange) -> TickerInfo {
+        TickerInfo::new(Ticker::new("BTCUSDT", exchange), 0.01, 0.001, None)
+    }
+
+    fn has_trade_stream(state: &State) -> bool {
+        state
+            .streams
+            .ready_iter()
+            .is_some_and(|mut streams| streams.any(|s| matches!(s, StreamKind::Trades { .. })))
+    }
+
+    fn has_kline_stream(state: &State, timeframe: Timeframe) -> bool {
+        state.streams.ready_iter().is_some_and(|mut streams| {
+            streams.any(|s| {
+                matches!(
+                    s,
+                    StreamKind::Kline {
+                        timeframe: tf,
+                        ..
+                    } if *tf == timeframe
+                )
+            })
+        })
+    }
+
+    fn select_basis(
+        state: &mut State,
+        kind: crate::modal::pane::stream::ModifierKind,
+        basis: Basis,
+    ) {
+        use crate::modal::pane::stream::{Message as StreamMessage, Modifier};
+        state.modal = Some(Modal::StreamModifier(Modifier::new(kind)));
+        let _ = state.update(Event::StreamModifierChanged(StreamMessage::BasisSelected(
+            basis,
+        )));
+    }
+
+    #[test]
+    fn candlestick_basis_change_keeps_trade_stream_for_trade_indicators() {
+        use crate::modal::pane::stream::ModifierKind;
+
+        for (exchange, indicators) in [
+            (
+                Exchange::BinanceLinear,
+                &[
+                    KlineIndicator::VolumeBubbles,
+                    KlineIndicator::SessionVolumeProfile,
+                    KlineIndicator::Vwap,
+                ][..],
+            ),
+            (
+                Exchange::BybitLinear,
+                &[KlineIndicator::CumulativeDelta][..],
+            ),
+        ] {
+            for &indicator in indicators {
+                assert!(indicator.requires_trades(exchange));
+                let mut state = State::default();
+                state.set_content_and_streams(
+                    vec![ticker_on(exchange)],
+                    ContentKind::CandlestickChart,
+                );
+                assert!(
+                    state
+                        .update(Event::ToggleIndicator(indicator.into()))
+                        .is_some()
+                );
+                assert!(has_trade_stream(&state));
+
+                select_basis(
+                    &mut state,
+                    ModifierKind::Candlestick(Basis::Time(Timeframe::M15)),
+                    Basis::Time(Timeframe::M1),
+                );
+
+                assert!(has_kline_stream(&state, Timeframe::M1));
+                assert!(has_trade_stream(&state), "{indicator:?} on {exchange:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn candlestick_basis_change_drops_trade_stream_without_trade_indicators() {
+        use crate::modal::pane::stream::ModifierKind;
+
+        let mut state = State::default();
+        state.set_content_and_streams(vec![ticker()], ContentKind::CandlestickChart);
+        assert!(!has_trade_stream(&state));
+
+        select_basis(
+            &mut state,
+            ModifierKind::Candlestick(Basis::Time(Timeframe::M15)),
+            Basis::Time(Timeframe::M1),
+        );
+
+        assert!(has_kline_stream(&state, Timeframe::M1));
+        assert!(!has_trade_stream(&state));
+    }
+
+    #[test]
+    fn toggling_trade_indicator_reconciles_trade_stream() {
+        let mut state = State::default();
+        state.set_content_and_streams(vec![ticker()], ContentKind::CandlestickChart);
+        let indicator: UiIndicator = KlineIndicator::SessionVolumeProfile.into();
+
+        assert!(state.update(Event::ToggleIndicator(indicator)).is_some());
+        assert!(has_trade_stream(&state));
+        assert!(state.update(Event::ToggleIndicator(indicator)).is_some());
+        assert!(!has_trade_stream(&state));
+    }
+
+    #[test]
+    fn footprint_basis_change_keeps_trade_stream() {
+        use crate::modal::pane::stream::ModifierKind;
+
+        let mut state = State::default();
+        state.set_content_and_streams(vec![ticker()], ContentKind::FootprintChart);
+        assert!(has_trade_stream(&state));
+
+        select_basis(
+            &mut state,
+            ModifierKind::Footprint(Basis::Time(Timeframe::M5), exchange::TickMultiplier(1)),
+            Basis::Time(Timeframe::M1),
+        );
+
+        assert!(has_kline_stream(&state, Timeframe::M1));
+        assert!(has_trade_stream(&state));
     }
 }

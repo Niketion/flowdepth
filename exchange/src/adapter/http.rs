@@ -97,13 +97,20 @@ impl<L: RateLimiter> HttpHub<L> {
         }
 
         let response =
-            Self::send_request_client(self.client(), method, url, json_body, request_timeout)
+            match Self::send_request_client(self.client(), method, url, json_body, request_timeout)
                 .await
-                .map_err(|error| AdapterError::request_failed(&request_method, url, error))?;
+            {
+                Ok(response) => response,
+                Err(error) => {
+                    self.limiter_mut().on_request_failed(weight);
+                    return Err(AdapterError::request_failed(&request_method, url, error));
+                }
+            };
 
         {
             let limiter = self.limiter_mut();
             if limiter.should_exit_on_response(&response) {
+                limiter.update_from_response(&response, weight);
                 let status = response.status();
                 let msg = format!(
                     "HTTP error {} for: {}. Handle limiter exit status reached.",

@@ -87,6 +87,7 @@ pub struct HeatmapShader {
     pub basis: Basis,
     pub ticker_info: TickerInfo,
     pub config: data::chart::heatmap::Config,
+    live_trade_cursor: data::store::LiveTradeCursor,
     trades: TimeSeries<HeatmapDataPoint>,
     depth_history: HistoricalDepth,
 
@@ -138,6 +139,7 @@ impl HeatmapShader {
             step,
             basis,
             ticker_info,
+            live_trade_cursor: data::store::LiveTradeCursor::default(),
             trades,
             latest_time: None,
             base_price: None,
@@ -486,6 +488,25 @@ impl HeatmapShader {
         }
     }
 
+    pub fn sync_live_trades(
+        &mut self,
+        store: &data::TickerStore,
+        ticker_info: TickerInfo,
+        update_t: UnixMs,
+        floor: data::store::LiveTradeCursor,
+    ) {
+        if self.live_trade_cursor == data::store::LiveTradeCursor::default() {
+            self.live_trade_cursor = floor;
+        }
+        let batches: Vec<&[Trade]> = store
+            .live_trades(ticker_info, &mut self.live_trade_cursor)
+            .map(|(_, rows)| rows)
+            .collect();
+        for rows in batches {
+            self.insert_trades(rows, update_t);
+        }
+    }
+
     pub fn insert_trades(&mut self, buffer: &[Trade], update_t: UnixMs) {
         if buffer.is_empty() {
             return;
@@ -589,7 +610,7 @@ impl HeatmapShader {
             prev.order_size_filter.to_bits() != self.config.order_size_filter.to_bits();
         let trade_visual_changed = prev.trade_size_filter.to_bits()
             != self.config.trade_size_filter.to_bits()
-            || prev.trade_size_scale != self.config.trade_size_scale
+            || prev.trade_bubbles != self.config.trade_bubbles
             || prev.trade_bubbles_3d != self.config.trade_bubbles_3d;
 
         self.canvas_invalidation.mark_overlay_tooltip();

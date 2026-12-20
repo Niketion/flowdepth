@@ -614,6 +614,10 @@ impl Flowsurface {
                         );
                     }
 
+                    let connected_at = exchange::UnixMs::now();
+                    self.active_dashboard_mut()
+                        .market_streams_connected(streams, connected_at);
+
                     let transition = self
                         .market_connectivity
                         .record_connected(streams, std::time::Instant::now());
@@ -639,6 +643,8 @@ impl Flowsurface {
                     // reports that all required streams have recovered.
                     self.active_dashboard_mut()
                         .record_pending_disconnect_gaps(streams, now);
+                    self.active_dashboard_mut()
+                        .market_streams_disconnected(streams);
                     let transition = self.market_connectivity.record_disconnected(
                         streams,
                         reason.clone(),
@@ -681,30 +687,7 @@ impl Flowsurface {
                     return Task::none();
                 }
 
-                let dashboard = self.active_dashboard_mut();
-
-                match event {
-                    exchange::Event::Connected(..)
-                    | exchange::Event::Disconnected(..)
-                    | exchange::Event::OrderFlow(..)
-                    | exchange::Event::OrderFlowTrades(..) => {
-                        unreachable!("connection events are handled before dashboard routing")
-                    }
-                    exchange::Event::DepthReceived(stream, update_t, depth) => {
-                        log::trace!(
-                            "WS DepthReceived | stream={} update_t={} routed=true",
-                            crate::connector::fetcher::format_stream(&stream),
-                            crate::connector::fetcher::format_time_short(update_t)
-                        );
-                        let task = dashboard
-                            .ingest_depth(&stream, update_t, &depth, main_window_id)
-                            .map(move |msg| Message::Dashboard {
-                                layout_id: None,
-                                event: msg,
-                            });
-
-                        return task;
-                    }
+                let event = match event {
                     exchange::Event::TradesReceived(stream, update_t, buffer) => {
                         let now = exchange::UnixMs::now();
                         let first_trade_t = buffer.first().map(|trade| trade.time);
@@ -718,16 +701,44 @@ impl Flowsurface {
                             crate::connector::fetcher::format_optional_time(last_trade_t),
                             now.saturating_diff(last_trade_t.unwrap_or(update_t))
                         );
-                        let task = dashboard
-                            .ingest_trades(&stream, &buffer, update_t, main_window_id)
+                        if let Some(msg) = self.audio_stream.try_play_sound(&stream, &buffer) {
+                            self.notifications.push(Toast::error(msg));
+                        }
+                        let dashboard = self.active_dashboard_mut();
+                        return dashboard
+                            .ingest_trades(&stream, buffer, update_t, main_window_id)
                             .map(move |msg| Message::Dashboard {
                                 layout_id: None,
                                 event: msg,
                             });
+                    }
+                    event => event,
+                };
 
-                        if let Some(msg) = self.audio_stream.try_play_sound(&stream, &buffer) {
-                            self.notifications.push(Toast::error(msg));
-                        }
+                let dashboard = self.active_dashboard_mut();
+
+                match event {
+                    exchange::Event::Connected(..)
+                    | exchange::Event::Disconnected(..)
+                    | exchange::Event::OrderFlow(..)
+                    | exchange::Event::OrderFlowTrades(..)
+                    | exchange::Event::TradesReceived(..) => {
+                        unreachable!(
+                            "connection and trade events are handled before dashboard routing"
+                        )
+                    }
+                    exchange::Event::DepthReceived(stream, update_t, depth) => {
+                        log::trace!(
+                            "WS DepthReceived | stream={} update_t={} routed=true",
+                            crate::connector::fetcher::format_stream(&stream),
+                            crate::connector::fetcher::format_time_short(update_t)
+                        );
+                        let task = dashboard
+                            .ingest_depth(&stream, update_t, depth, main_window_id)
+                            .map(move |msg| Message::Dashboard {
+                                layout_id: None,
+                                event: msg,
+                            });
 
                         return task;
                     }
@@ -746,12 +757,14 @@ impl Flowsurface {
                             kline.volume,
                             received_at.saturating_diff(kline.time)
                         );
-                        return dashboard
+                        let task = dashboard
                             .update_latest_klines(&stream, &kline, received_at, main_window_id)
                             .map(move |msg| Message::Dashboard {
                                 layout_id: None,
                                 event: msg,
                             });
+
+                        return task;
                     }
                 }
             }

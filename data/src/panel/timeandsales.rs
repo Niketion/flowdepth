@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use crate::util::ok_or_default;
 
 const TRADE_RETENTION_MS: u64 = 120_000;
+pub const MAX_TRADES: usize = 1_000_000;
+pub const MAX_PAUSED_TRADES: usize = 500_000;
 
 #[derive(Debug, Copy, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Config {
