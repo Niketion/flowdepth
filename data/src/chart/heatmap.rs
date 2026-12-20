@@ -26,11 +26,51 @@ pub fn normalize_basis(basis: Basis, ticker_info: TickerInfo) -> (Basis, Timefra
     }
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub enum TradeBubbleMode {
+    Fixed,
+    ByVolume,
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct TradeBubbleConfig {
+    pub mode: TradeBubbleMode,
+    #[serde(deserialize_with = "TradeBubbleConfig::load_diameter_px")]
+    pub diameter_px: u8,
+    #[serde(deserialize_with = "TradeBubbleConfig::load_scale_pct")]
+    pub scale_pct: u16,
+}
+
+impl TradeBubbleConfig {
+    pub const DIAMETER: std::ops::RangeInclusive<u8> = 3..=24;
+    pub const SCALE: std::ops::RangeInclusive<u16> = 10..=200;
+
+    fn load_diameter_px<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+        let (min, max) = Self::DIAMETER.into_inner();
+        Ok(i64::deserialize(d)?.clamp(min.into(), max.into()) as u8)
+    }
+
+    fn load_scale_pct<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
+        let (min, max) = Self::SCALE.into_inner();
+        Ok(i64::deserialize(d)?.clamp(min.into(), max.into()) as u16)
+    }
+}
+
+impl Default for TradeBubbleConfig {
+    fn default() -> Self {
+        Self {
+            mode: TradeBubbleMode::ByVolume,
+            diameter_px: 6,
+            scale_pct: 100,
+        }
+    }
+}
+
+#[derive(Debug, Copy, Clone, PartialEq, Serialize)]
 pub struct Config {
     pub trade_size_filter: f32,
     pub order_size_filter: f32,
-    pub trade_size_scale: Option<i32>,
+    pub trade_bubbles: TradeBubbleConfig,
     #[serde(default)]
     pub trade_bubbles_3d: bool,
     pub coalescing: Option<CoalesceKind>,
@@ -43,11 +83,65 @@ impl Default for Config {
         Config {
             trade_size_filter: 0.0,
             order_size_filter: 0.0,
-            trade_size_scale: Some(100),
+            trade_bubbles: TradeBubbleConfig::default(),
             trade_bubbles_3d: false,
             coalescing: Some(CoalesceKind::Average(0.15)),
             iceberg_detector: crate::orderflow::iceberg::IcebergDetectorConfig::default(),
         }
+    }
+}
+
+impl<'de> Deserialize<'de> for Config {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        fn legacy_trade_size_scale<'de, D: serde::Deserializer<'de>>(
+            d: D,
+        ) -> Result<Option<Option<i32>>, D::Error> {
+            Ok(Some(Option::<i32>::deserialize(d)?))
+        }
+
+        #[derive(Deserialize)]
+        struct ConfigWire {
+            #[serde(default)]
+            trade_size_filter: f32,
+            #[serde(default)]
+            order_size_filter: f32,
+            #[serde(default, deserialize_with = "legacy_trade_size_scale")]
+            trade_size_scale: Option<Option<i32>>,
+            #[serde(default)]
+            trade_bubbles: Option<TradeBubbleConfig>,
+            #[serde(default)]
+            trade_bubbles_3d: bool,
+            #[serde(default)]
+            coalescing: Option<CoalesceKind>,
+            #[serde(default)]
+            iceberg_detector: crate::orderflow::iceberg::IcebergDetectorConfig,
+        }
+
+        let wire = ConfigWire::deserialize(deserializer)?;
+        let trade_bubbles = wire.trade_bubbles.unwrap_or_else(|| match wire.trade_size_scale {
+            Some(Some(scale_pct)) => TradeBubbleConfig {
+                mode: TradeBubbleMode::ByVolume,
+                scale_pct: scale_pct.clamp(
+                    i32::from(*TradeBubbleConfig::SCALE.start()),
+                    i32::from(*TradeBubbleConfig::SCALE.end()),
+                ) as u16,
+                ..TradeBubbleConfig::default()
+            },
+            Some(None) => TradeBubbleConfig {
+                mode: TradeBubbleMode::Fixed,
+                ..TradeBubbleConfig::default()
+            },
+            None => TradeBubbleConfig::default(),
+        });
+
+        Ok(Self {
+            trade_size_filter: wire.trade_size_filter,
+            order_size_filter: wire.order_size_filter,
+            trade_bubbles,
+            trade_bubbles_3d: wire.trade_bubbles_3d,
+            coalescing: wire.coalescing,
+            iceberg_detector: wire.iceberg_detector,
+        })
     }
 }
 
