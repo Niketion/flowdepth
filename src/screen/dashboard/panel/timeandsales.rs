@@ -4,7 +4,8 @@ use data::config::theme::{darken, lighten};
 use data::config::timezone::TimeLabelKind;
 pub use data::panel::timeandsales::Config;
 use data::panel::timeandsales::{
-    HistAgg, HistAggValues, StackedBar, TapeTrade, TickerDisplay, TimeFormat, prune_trades,
+    HistAgg, HistAggValues, MAX_PAUSED_TRADES, MAX_TRADES, StackedBar, TapeTrade, TickerDisplay,
+    TimeFormat, prune_trades,
 };
 use data::tickers_table::market_suffix;
 use exchange::unit::Qty;
@@ -111,6 +112,9 @@ impl TimeAndSales {
             .collect();
         if self.is_paused {
             TapeTrade::merge_into(&mut self.paused_trades_buffer, incoming);
+            while self.paused_trades_buffer.len() > MAX_PAUSED_TRADES {
+                self.paused_trades_buffer.pop_front();
+            }
         } else {
             for entry in &incoming {
                 let quantity = entry.quantity(self.multiple_tickers);
@@ -120,6 +124,11 @@ impl TimeAndSales {
                 }
             }
             TapeTrade::merge_into(&mut self.recent_trades, incoming);
+            if self.recent_trades.len() > MAX_TRADES {
+                let excess = self.recent_trades.len() - MAX_TRADES;
+                self.recent_trades.drain(..excess);
+                self.rebuild_metrics();
+            }
             self.prune_by_time();
         }
         self.prune_paused_by_time();
@@ -131,6 +140,10 @@ impl TimeAndSales {
         }
         let incoming = self.paused_trades_buffer.drain(..).collect();
         TapeTrade::merge_into(&mut self.recent_trades, incoming);
+        if self.recent_trades.len() > MAX_TRADES {
+            let excess = self.recent_trades.len() - MAX_TRADES;
+            self.recent_trades.drain(..excess);
+        }
         self.rebuild_metrics();
     }
 
