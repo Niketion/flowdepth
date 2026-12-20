@@ -1,0 +1,319 @@
+use super::*;
+use exchange::adapter::{Exchange, StreamKind, StreamTicksize};
+use exchange::depth::Depth;
+use exchange::unit::{Price, PriceStep, Qty};
+use exchange::{Kline, PushFrequency, Ticker, TickerInfo, Timeframe, Trade, UnixMs, Volume};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::sync::Arc;
+
+fn ticker() -> TickerInfo {
+    TickerInfo::new(
+        Ticker::new("BTCUSDT", Exchange::BinanceLinear),
+        0.01,
+        0.001,
+        None,
+    )
+}
+
+fn trade(time: UnixMs, price: f64, qty: f64) -> Trade {
+    Trade {
+        id: None,
+        time,
+        is_sell: false,
+        price: Price::from_f64(price),
+        qty: Qty::from_f64(qty),
+    }
+}
+
+fn bar(time: UnixMs, close: f64) -> Kline {
+    Kline {
+        time,
+        open: Price::from_f64(100.0),
+        high: Price::from_f64(close.max(100.0)),
+        low: Price::from_f64(close.min(100.0)),
+        close: Price::from_f64(close),
+        volume: Volume::TotalOnly(Qty::from_f64(1.0)),
+    }
+}
+
+#[test]
+fn live_trade_cursor_delivers_new_batches_once() {
+    let mut store = TickerStore::default();
+    let ticker = ticker();
+    let now = UnixMs::now();
+    store.push_trades(
+        ticker,
+        vec![trade(now.saturating_sub(2_000), 100.0, 1.0)].into_boxed_slice(),
+    );
+
+    let mut cursor = LiveTradeCursor::default();
+    let first: Vec<_> = store
+        .live_trades(ticker, &mut cursor)
+        .map(|(_, rows)| rows.len())
+        .collect();
+    assert_eq!(first, vec![1]);
+    assert_eq!(store.live_trades(ticker, &mut cursor).count(), 0);
+
+    store.push_trades(
+        ticker,
+        vec![trade(now.saturating_sub(1_000), 101.0, 2.0)].into_boxed_slice(),
+    );
+    let second: Vec<_> = store
+        .live_trades(ticker, &mut cursor)
+        .map(|(_, rows)| rows.len())
+        .collect();
+    assert_eq!(second, vec![1]);
+
+    let (_, snapshot) = store.live_trade_snapshot(ticker, UnixMs::ZERO);
+    assert_eq!(snapshot.iter().map(|rows| rows.len()).sum::<usize>(), 2);
+}
+
+#[test]
+fn trade_session_defers_backfill_and_repairs_after_disconnect() {
+    let mut store = TickerStore::default();
+    let ticker = ticker();
+    let mut historical = FxHashSet::default();
+    historical.insert(ticker);
+    store.set_historical_trade_tickers(historical);
+    let stream = StreamKind::Trades {
+        ticker_info: ticker,
+    };
+
+    let now = UnixMs::now();
+    let connect_at = now.saturating_sub(180_000).floor_to(Timeframe::M1);
+    let from = connect_at.saturating_sub(60_000);
+    store.stream_connected(&stream, connect_at);
+
+    // The join gap stays deferred until the first live trade arrives.
+    assert_eq!(
+        store.first_fetchable_trade_gap(ticker, from, now),
+        Some((from, connect_at))
+    );
+
+    let dispatched = store.live_trade_cursor();
+    let first_live = connect_at.saturating_add(10_000);
+    store.push_trades(
+        ticker,
+        vec![trade(first_live, 100.0, 1.0)].into_boxed_slice(),
+    );
+    // After the first trade, the uncovered gap up to it becomes fetchable.
+    assert_eq!(
+        store.first_fetchable_trade_gap(ticker, from, now),
+        Some((from, first_live))
+    );
+
+    let history = vec![
+        trade(from.saturating_add(1_000), 99.0, 2.0),
+        trade(first_live.saturating_sub(1_000), 100.0, 1.5),
+    ];
+    store.insert_trade_history(ticker, from, first_live, history, dispatched);
+    assert_eq!(store.trades_in_range(ticker, from, first_live).count(), 2);
+    // Live streaming coverage closes the gap between history and the live tail.
+    assert_eq!(
+        store.first_fetchable_trade_gap(ticker, from, first_live.saturating_add(5_000)),
+        None
+    );
+    assert!(store.has_live_trade_coverage(ticker));
+
+    store.stream_disconnected(&stream);
+    assert!(!store.has_live_trade_coverage(ticker));
+    // After disconnect, the previously provisional tail is fetchable again.
+    assert_eq!(
+        store.first_fetchable_trade_gap(ticker, first_live, now),
+        Some((first_live, now))
+    );
+}
+
+#[test]
+fn tick_session_cursor_reports_appends_and_rebuilds() {
+    let mut store = TickerStore::default();
+    let ticker = ticker();
+    let mut historical = FxHashSet::default();
+    historical.insert(ticker);
+    store.set_historical_trade_tickers(historical);
+    let now = UnixMs::now();
+    let t0 = now.saturating_sub(120_000).floor_to(Timeframe::M1);
+    store.push_trades(
+        ticker,
+        vec![
+            trade(t0.saturating_add(1_000), 100.0, 1.0),
+            trade(t0.saturating_add(2_000), 100.0, 1.0),
+        ]
+        .into_boxed_slice(),
+    );
+
+    let anchor = store.initial_tick_anchor(ticker).expect("tick anchor");
+    assert!(store.contains_tick_anchor(ticker, anchor));
+
+    let mut cursor = Some(TickSessionCursor {
+        revision: store.trade_revision(ticker),
+        anchor,
+        count: 2,
+    });
+    assert!(matches!(
+        store.tick_session_change(ticker, &mut cursor),
+        TradeChange::Unchanged
+    ));
+
+    store.push_trades(
+        ticker,
+        vec![trade(t0.saturating_add(3_000), 101.0, 1.0)].into_boxed_slice(),
+    );
+    let change = store.tick_session_change(ticker, &mut cursor);
+    assert!(matches!(
+        change,
+        TradeChange::Appended(anchor) if anchor.time == t0.saturating_add(2_000)
+    ));
+}
+
+#[test]
+fn depth_cursor_reports_changes_and_snapshot_replays() {
+    let mut store = TickerStore::default();
+    let ticker = ticker();
+    let subscription = DepthSubscription {
+        ticker_info: ticker,
+        depth_aggr: StreamTicksize::Client,
+        push_freq: PushFrequency::ServerDefault,
+    };
+    let mut active = FxHashMap::default();
+    active.insert(subscription, DepthRetention::Live);
+    store.set_depth_subscriptions(active);
+
+    let mut depth = Depth::default();
+    depth
+        .bids
+        .insert(Price::from_f64(100.0), Qty::from_f64(1.0));
+    depth
+        .asks
+        .insert(Price::from_f64(101.0), Qty::from_f64(2.0));
+    let t0 = UnixMs::now().floor_to(Timeframe::MS500);
+    store.insert_depth(subscription, Arc::new(depth.clone()), t0);
+
+    let mut cursor = DepthCursor::default();
+    assert!(matches!(
+        store
+            .depth_history(subscription)
+            .unwrap()
+            .changes(&mut cursor),
+        DepthChanges::Reset
+    ));
+    assert!(matches!(
+        store
+            .depth_history(subscription)
+            .unwrap()
+            .changes(&mut cursor),
+        DepthChanges::Unchanged
+    ));
+
+    let first_seq = store.depth(subscription).unwrap().1;
+    depth
+        .bids
+        .insert(Price::from_f64(100.0), Qty::from_f64(3.0));
+    let t1 = t0.saturating_add(500);
+    store.insert_depth(subscription, Arc::new(depth), t1);
+    assert!(matches!(
+        store.depth_history(subscription).unwrap().changes(&mut cursor),
+        DepthChanges::Incremental { after } if after == first_seq
+    ));
+
+    let (latest, _, _) = store.depth(subscription).unwrap();
+    assert_eq!(
+        latest.bids.get(&Price::from_f64(100.0)),
+        Some(&Qty::from_f64(3.0))
+    );
+
+    let step = PriceStep {
+        units: Price::from_f64(0.01).units,
+    };
+    let projection = DepthProjection {
+        step,
+        interval: Timeframe::MS500,
+        start: t0,
+        end: t1,
+    };
+    let snapshot = store
+        .depth_history(subscription)
+        .unwrap()
+        .snapshot(projection);
+    let at_start = snapshot.at(t0).expect("depth at first update");
+    assert_eq!(
+        at_start.bids.get(&Price::from_f64(100.0)),
+        Some(&Qty::from_f64(1.0))
+    );
+}
+
+#[test]
+fn kline_store_prefers_closed_bars_and_tracks_changes() {
+    let mut store = TickerStore::default();
+    let ticker = ticker();
+    let bucket = UnixMs::now()
+        .floor_to(Timeframe::M5)
+        .saturating_sub(300_000);
+
+    store.upsert_live_kline(ticker, Timeframe::M5, bar(bucket, 100.0));
+    let mut cached = None;
+    assert!(matches!(
+        store.refresh_candles(ticker, Timeframe::M5, &mut cached),
+        CandleChange::Reindexed
+    ));
+
+    let closed = bar(bucket, 102.0);
+    store.insert_kline_batch(ticker, Timeframe::M5, &[closed]);
+    assert!(matches!(
+        store.refresh_candles(ticker, Timeframe::M5, &mut cached),
+        CandleChange::Open
+    ));
+    assert_eq!(store.candles(ticker, Timeframe::M5).unwrap().latest, closed);
+
+    let next_time = bucket.saturating_add(300_000);
+    store.upsert_live_kline(ticker, Timeframe::M5, bar(next_time, 103.0));
+    assert!(matches!(
+        store.refresh_candles(ticker, Timeframe::M5, &mut cached),
+        CandleChange::Appended(0)
+    ));
+
+    // A REST bar that corrects an older closed candle reports a correction.
+    let corrected = bar(bucket, 105.0);
+    store.insert_kline_batch(ticker, Timeframe::M5, &[corrected]);
+    assert!(matches!(
+        store.refresh_candles(ticker, Timeframe::M5, &mut cached),
+        CandleChange::Corrected
+    ));
+
+    store.upsert_live_kline(ticker, Timeframe::M5, bar(next_time, 104.0));
+    assert!(matches!(
+        store.refresh_candles(ticker, Timeframe::M5, &mut cached),
+        CandleChange::Open
+    ));
+    assert_eq!(
+        store.missing_kline_ranges(
+            ticker,
+            Timeframe::M5,
+            bucket,
+            bucket.saturating_add(600_000)
+        ),
+        vec![(next_time, bucket.saturating_add(600_000))]
+    );
+}
+
+#[test]
+fn kline_store_synthesizes_higher_timeframe_from_recent_m1() {
+    let mut store = TickerStore::default();
+    let ticker = ticker();
+    let bucket = UnixMs::now()
+        .floor_to(Timeframe::M5)
+        .saturating_sub(300_000);
+    let m0 = bucket;
+    let m1 = bucket.saturating_add(60_000);
+    let first = bar(m0, 100.0);
+    let mut second = bar(m1, 101.0);
+    second.high = Price::from_f64(102.0);
+    second.volume = Volume::TotalOnly(Qty::from_f64(2.0));
+    store.insert_kline_batch(ticker, Timeframe::M1, &[first, second]);
+
+    let candles = store.candles(ticker, Timeframe::M5).expect("candles");
+    assert_eq!(candles.latest.time, bucket);
+    assert_eq!(candles.latest.close, Price::from_f64(101.0));
+    assert_eq!(candles.latest.high, Price::from_f64(102.0));
+    assert_eq!(candles.latest.volume.total(), Qty::from_f64(3.0));
+}

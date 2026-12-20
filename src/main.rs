@@ -144,6 +144,7 @@ struct Flowsurface {
     notifications: Notifications,
     windowing_mode: WindowingMode,
     market_connectivity: market_service::MarketConnectivity,
+    market: connector::market::MarketData,
     iceberg_detectors: connector::iceberg::IcebergDetectorRegistry,
     debug_terminal: debug_terminal::State,
     gex_coordinator: connector::gex::GexDataCoordinator,
@@ -479,6 +480,7 @@ impl Flowsurface {
             network_editor: NetworkEditor::new(&saved_state.network),
             windowing_mode,
             market_connectivity: market_service::MarketConnectivity::new(),
+            market: connector::market::MarketData::new(),
             iceberg_detectors: connector::iceberg::IcebergDetectorRegistry::default(),
             debug_terminal: debug_terminal::State::new(saved_state.debug_terminal_enabled),
             gex_coordinator: connector::gex::GexDataCoordinator::default(),
@@ -614,6 +616,11 @@ impl Flowsurface {
                         );
                     }
 
+                    let connected_at = exchange::UnixMs::now();
+                    for stream in streams.iter() {
+                        self.market.stream_connected(stream, connected_at);
+                    }
+
                     let transition = self
                         .market_connectivity
                         .record_connected(streams, std::time::Instant::now());
@@ -639,6 +646,9 @@ impl Flowsurface {
                     // reports that all required streams have recovered.
                     self.active_dashboard_mut()
                         .record_pending_disconnect_gaps(streams, now);
+                    for stream in streams.iter() {
+                        self.market.stream_disconnected(stream);
+                    }
                     let transition = self.market_connectivity.record_disconnected(
                         streams,
                         reason.clone(),
@@ -702,6 +712,7 @@ impl Flowsurface {
                                 layout_id: None,
                                 event: msg,
                             });
+                        self.market.insert_depth(&stream, update_t, depth);
 
                         return task;
                     }
@@ -728,6 +739,20 @@ impl Flowsurface {
                         if let Some(msg) = self.audio_stream.try_play_sound(&stream, &buffer) {
                             self.notifications.push(Toast::error(msg));
                         }
+                        self.market.push_trades(stream.ticker_info(), buffer);
+                        let Flowsurface {
+                            market,
+                            layout_manager,
+                            ..
+                        } = self;
+                        let store = market.store();
+                        let active_layout =
+                            layout_manager.active_layout_id().expect("No active layout");
+                        if let Some(layout) = layout_manager.get_mut(active_layout.unique) {
+                            layout
+                                .dashboard
+                                .sync_timeandsales_from_store(main_window_id, store);
+                        }
 
                         return task;
                     }
@@ -746,18 +771,25 @@ impl Flowsurface {
                             kline.volume,
                             received_at.saturating_diff(kline.time)
                         );
-                        return dashboard
+                        let task = dashboard
                             .update_latest_klines(&stream, &kline, received_at, main_window_id)
                             .map(move |msg| Message::Dashboard {
                                 layout_id: None,
                                 event: msg,
                             });
+                        self.market.insert_kline(&stream, kline);
+
+                        return task;
                     }
                 }
             }
             Message::Tick(now) => {
                 self.iceberg_detectors
                     .collect_garbage(exchange::UnixMs::now());
+                if self.market.policy_due(now) {
+                    let policy = self.active_dashboard().market_policy(self.main_window.id);
+                    self.market.apply_policy(policy, now);
+                }
                 // Throttled tick debug logging (once every 2 seconds)
                 if DEBUG_WINDOW_DIAGNOSTICS {
                     static LAST_TICK_LOG: std::sync::Mutex<Option<std::time::Instant>> =

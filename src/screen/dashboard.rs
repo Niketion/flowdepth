@@ -2554,11 +2554,8 @@ impl Dashboard {
                                 content_updates.push("Kline");
                             }
                         }
-                        pane::Content::TimeAndSales(panel) => {
-                            if let Some(p) = panel {
-                                p.insert_buffer(stream.ticker_info(), buffer);
-                                content_updates.push("TimeAndSales");
-                            }
+                        pane::Content::TimeAndSales(_) => {
+                            // Live trades are pulled from the shared store after ingestion.
                         }
                         pane::Content::Ladder(panel) => {
                             if let Some(p) = panel {
@@ -2598,6 +2595,19 @@ impl Dashboard {
             );
             self.refresh_streams(main_window)
         }
+    }
+
+    pub fn sync_timeandsales_from_store(
+        &mut self,
+        main_window: window::Id,
+        store: &data::TickerStore,
+    ) {
+        self.iter_all_panes_mut(main_window)
+            .for_each(|(_, _, pane_state)| {
+                if let pane::Content::TimeAndSales(Some(panel)) = &mut pane_state.content {
+                    panel.sync_live(store);
+                }
+            });
     }
 
     pub fn invalidate_all_panes(&mut self, main_window: window::Id) {
@@ -2954,6 +2964,79 @@ impl Dashboard {
     /// Complete set of market streams currently required by the dashboard.
     /// Used by the application-level connectivity tracker to avoid treating a
     /// partial reconnect as a fully restored connection.
+    pub fn market_policy(&self, main_window: window::Id) -> crate::connector::market::MarketPolicy {
+        let mut policy = crate::connector::market::MarketPolicy {
+            pinned_tickers: self.policy_active_tickers(main_window),
+            historical_trade_tickers: self.policy_historical_trade_tickers(main_window),
+            ..Default::default()
+        };
+
+        for (_, _, pane) in self.iter_all_panes(main_window) {
+            let streams = pane.streams.ready_iter().into_iter().flatten();
+            for stream in streams {
+                if let Some(subscription) = data::store::DepthSubscription::from_stream(stream) {
+                    policy
+                        .depths
+                        .insert(subscription, data::store::DepthRetention::Live);
+                }
+            }
+            // Heatmaps and the live tape need extended live-trade retention.
+            if matches!(
+                pane.content,
+                pane::Content::Heatmap { .. }
+                    | pane::Content::ShaderHeatmap { .. }
+                    | pane::Content::TimeAndSales(_)
+            ) {
+                for ticker in self.policy_active_tickers_for_pane(pane).into_iter() {
+                    policy.heatmap_trades.insert(ticker);
+                }
+            }
+        }
+
+        policy
+    }
+
+    fn policy_active_tickers(&self, main_window: window::Id) -> Vec<TickerInfo> {
+        let mut tickers = Vec::new();
+        for (_, _, pane_state) in self.iter_all_panes(main_window) {
+            for ticker in self.policy_active_tickers_for_pane(pane_state) {
+                if !tickers.contains(&ticker) {
+                    tickers.push(ticker);
+                }
+            }
+        }
+        tickers
+    }
+
+    fn policy_active_tickers_for_pane(&self, pane_state: &pane::State) -> Vec<TickerInfo> {
+        let mut tickers = Vec::new();
+        for stream in pane_state.streams.ready_iter().into_iter().flatten() {
+            let ticker = stream.ticker_info();
+            if !tickers.contains(&ticker) {
+                tickers.push(ticker);
+            }
+        }
+        tickers
+    }
+
+    fn policy_historical_trade_tickers(
+        &self,
+        main_window: window::Id,
+    ) -> rustc_hash::FxHashSet<TickerInfo> {
+        let mut tickers = rustc_hash::FxHashSet::default();
+        for (_, _, pane_state) in self.iter_all_panes(main_window) {
+            if !matches!(pane_state.content, pane::Content::Kline { .. }) {
+                continue;
+            }
+            for stream in pane_state.streams.ready_iter().into_iter().flatten() {
+                if let StreamKind::Trades { ticker_info } = *stream {
+                    tickers.insert(ticker_info);
+                }
+            }
+        }
+        tickers
+    }
+
     pub fn configured_market_streams(
         &self,
         metadata: impl Fn(&exchange::Ticker) -> Option<TickerInfo>,
