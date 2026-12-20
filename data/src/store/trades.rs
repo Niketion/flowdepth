@@ -125,7 +125,7 @@ impl StoredTrades {
         *total -= before - self.live.bytes;
     }
 
-    pub(super) fn trim_history(&mut self, total: &mut usize, limit: usize, generation: u64) {
+    pub(super) fn trim_history(&mut self, total: &mut usize, limit: usize, store_seq: &mut u64) {
         if *total <= limit || self.history.minutes.is_empty() {
             return;
         }
@@ -142,8 +142,14 @@ impl StoredTrades {
         }
         if self.history.minutes.is_empty() {
             self.history = TradeHistory::default();
+            *store_seq = (*store_seq).wrapping_add(1).max(1);
         } else if self.history.byte_size() < before {
-            let generation = generation.max(self.history.revision.generation.saturating_add(1));
+            let floor = *store_seq;
+            let generation = TradeHistory::allocate_generation(
+                floor,
+                self.history.revision.generation,
+                store_seq,
+            );
             self.history.reset_revision(generation);
         }
     }
@@ -237,7 +243,7 @@ impl TradeHistory {
             .sum::<usize>()
     }
 
-    fn trim_rows(&mut self, max_rows: usize, generation: u64) -> usize {
+    fn trim_rows(&mut self, max_rows: usize, generation: u64, store_seq: &mut u64) -> usize {
         if self.rows <= max_rows {
             return 0;
         }
@@ -257,27 +263,44 @@ impl TradeHistory {
                 self.minutes.remove(&minute);
             } else {
                 let block = self.minutes.get_mut(&minute).expect("minute exists");
+                let boundary = block.rows.get(excess - 1).map(|row| row.time);
                 block.rows.drain(..excess);
-                match block.rows.first().map(|row| row.time) {
-                    Some(retained_start) => {
-                        trim_spans_before(&mut block.attempted, retained_start);
-                        trim_spans_before(&mut block.live_observed, retained_start);
-                    }
-                    None => {
-                        block.attempted.clear();
-                        block.live_observed.clear();
+                let mut removed = excess;
+                if let Some(boundary) = boundary {
+                    // Drop the complete boundary millisecond so missing executions there stay fetchable.
+                    let split = block.rows.partition_point(|row| row.time <= boundary);
+                    if split > 0 {
+                        block.rows.drain(..split);
+                        removed += split;
                     }
                 }
-                block.last_edit_generation = generation.max(block.last_edit_generation);
-                self.rows -= excess;
+                if block.rows.is_empty() {
+                    block.attempted.clear();
+                    block.live_observed.clear();
+                    self.minutes.remove(&minute);
+                } else {
+                    let retained_start = block.rows[0].time;
+                    trim_spans_before(&mut block.attempted, retained_start);
+                    trim_spans_before(&mut block.live_observed, retained_start);
+                    block.last_edit_generation = generation.max(block.last_edit_generation);
+                }
+                self.rows -= removed;
             }
         }
         let freed = before.saturating_sub(self.byte_size());
         if freed > 0 || self.rows <= max_rows {
-            let generation = generation.max(self.revision.generation.saturating_add(1));
+            let generation =
+                Self::allocate_generation(generation, self.revision.generation, store_seq);
             self.reset_revision(generation);
         }
         freed
+    }
+
+    fn allocate_generation(floor: u64, revision_generation: u64, store_seq: &mut u64) -> u64 {
+        let next = (*store_seq).wrapping_add(1).max(1);
+        let generation = floor.max(next).max(revision_generation.saturating_add(1));
+        *store_seq = (*store_seq).max(generation);
+        generation
     }
 
     fn initialize(&mut self, generation: u64) {
@@ -837,7 +860,9 @@ impl TickerStore {
             }
         }
         if from < to {
-            let (entry, generation) = self.entry_mut(ticker);
+            let generation = self.next_seq();
+            let entry = self.entries.entry(ticker).or_default();
+            entry.last_accessed = generation;
             entry.trades.history.initialize(generation);
             entry
                 .trades
@@ -846,7 +871,7 @@ impl TickerStore {
             entry
                 .trades
                 .history
-                .trim_rows(MAX_TRADE_HISTORY_ROWS, generation);
+                .trim_rows(MAX_TRADE_HISTORY_ROWS, generation, &mut self.seq);
         }
     }
 
@@ -860,12 +885,16 @@ impl TickerStore {
             return;
         }
 
-        let (entry, seq) = self.entry_mut(ticker);
+        let seq = self.next_seq();
+        let entry = self.entries.entry(ticker).or_default();
+        entry.last_accessed = seq;
         let trades = &mut entry.trades;
         if trades.retain_history {
             trades.history.initialize(seq);
             trades.history.append_trades(seq, batch.iter().copied());
-            trades.history.trim_rows(MAX_TRADE_HISTORY_ROWS, seq);
+            trades
+                .history
+                .trim_rows(MAX_TRADE_HISTORY_ROWS, seq, &mut self.seq);
         }
         trades.live.push(LiveBatch {
             seq,

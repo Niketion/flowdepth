@@ -105,12 +105,12 @@ impl TickerStore {
             }
             entry.trades.trim_live_history(&mut total, limit);
         }
-        let generation = self.seq;
-        for entry in self.entries.values_mut() {
+        let Self { entries, seq, .. } = self;
+        for entry in entries.values_mut() {
             if total <= limit {
                 break;
             }
-            entry.trades.trim_history(&mut total, limit, generation);
+            entry.trades.trim_history(&mut total, limit, seq);
         }
     }
 }

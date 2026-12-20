@@ -66,15 +66,13 @@ impl Default for TradeBubbleConfig {
     }
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Serialize)]
+#[derive(Debug, Copy, Clone, PartialEq)]
 pub struct Config {
     pub trade_size_filter: f32,
     pub order_size_filter: f32,
     pub trade_bubbles: TradeBubbleConfig,
-    #[serde(default)]
     pub trade_bubbles_3d: bool,
     pub coalescing: Option<CoalesceKind>,
-    #[serde(default)]
     pub iceberg_detector: crate::orderflow::iceberg::IcebergDetectorConfig,
 }
 
@@ -88,6 +86,42 @@ impl Default for Config {
             coalescing: Some(CoalesceKind::Average(0.15)),
             iceberg_detector: crate::orderflow::iceberg::IcebergDetectorConfig::default(),
         }
+    }
+}
+
+impl Serialize for Config {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        #[derive(Serialize)]
+        struct ConfigWire {
+            trade_size_filter: f32,
+            order_size_filter: f32,
+            trade_size_scale: Option<i32>,
+            trade_bubbles: TradeBubbleConfig,
+            trade_bubbles_3d: bool,
+            coalescing: Option<CoalesceKind>,
+            iceberg_detector: crate::orderflow::iceberg::IcebergDetectorConfig,
+        }
+
+        // Keep the legacy scale field so an older build still restores volume-scaled
+        // or fixed bubble sizing after a rollback.
+        let trade_size_scale = match self.trade_bubbles.mode {
+            TradeBubbleMode::ByVolume => Some(i32::from(self.trade_bubbles.scale_pct)),
+            TradeBubbleMode::Fixed => None,
+        };
+
+        ConfigWire {
+            trade_size_filter: self.trade_size_filter,
+            order_size_filter: self.order_size_filter,
+            trade_size_scale,
+            trade_bubbles: self.trade_bubbles,
+            trade_bubbles_3d: self.trade_bubbles_3d,
+            coalescing: self.coalescing,
+            iceberg_detector: self.iceberg_detector,
+        }
+        .serialize(serializer)
     }
 }
 
@@ -839,5 +873,32 @@ mod config_tests {
             serde_json::from_str(&serde_json::to_string(&configured).unwrap()).unwrap();
         assert!(decoded.trade_bubbles_3d);
         assert_eq!(decoded.trade_bubbles, configured.trade_bubbles);
+    }
+
+    #[test]
+    fn serialized_config_keeps_legacy_trade_size_scale_for_rollback() {
+        let volume = Config {
+            trade_bubbles: TradeBubbleConfig {
+                mode: TradeBubbleMode::ByVolume,
+                diameter_px: 9,
+                scale_pct: 150,
+            },
+            ..Config::default()
+        };
+        let encoded = serde_json::to_value(volume).unwrap();
+        assert_eq!(encoded["trade_size_scale"], serde_json::json!(150));
+
+        let fixed = Config {
+            trade_bubbles: TradeBubbleConfig {
+                mode: TradeBubbleMode::Fixed,
+                diameter_px: 9,
+                scale_pct: 150,
+            },
+            ..Config::default()
+        };
+        let encoded = serde_json::to_value(fixed).unwrap();
+        assert!(encoded["trade_size_scale"].is_null());
+        let decoded: Config = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded.trade_bubbles, fixed.trade_bubbles);
     }
 }

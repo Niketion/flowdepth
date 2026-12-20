@@ -548,10 +548,12 @@ fn kline_store_prefers_closed_bars_and_tracks_changes() {
     // A REST bar that corrects an older closed candle reports a correction.
     let corrected = bar(bucket, 105.0);
     store.insert_kline_batch(ticker, Timeframe::M5, &[corrected]);
-    assert!(matches!(
-        store.refresh_candles(ticker, Timeframe::M5, &mut cached),
-        CandleChange::Corrected
-    ));
+    let CandleChange::Corrected(changed) =
+        store.refresh_candles(ticker, Timeframe::M5, &mut cached)
+    else {
+        panic!("expected corrected change");
+    };
+    assert_eq!(changed, vec![corrected]);
 
     store.upsert_live_kline(ticker, Timeframe::M5, bar(next_time, 104.0));
     assert!(matches!(
@@ -589,4 +591,88 @@ fn kline_store_synthesizes_higher_timeframe_from_recent_m1() {
     assert_eq!(candles.latest.close, Price::from_f64(101.0));
     assert_eq!(candles.latest.high, Price::from_f64(102.0));
     assert_eq!(candles.latest.volume.total(), Qty::from_f64(3.0));
+}
+
+#[test]
+fn trim_rows_discards_shared_boundary_millisecond() {
+    let mut store = TickerStore::default();
+    let ticker = ticker();
+    let base = UnixMs::now()
+        .saturating_sub(600_000)
+        .floor_to(Timeframe::M1);
+    let mut rows = Vec::with_capacity(MAX_TRADE_HISTORY_ROWS + 1);
+    rows.push(trade(base, 100.0, 1.0));
+    rows.push(trade(base, 101.0, 2.0));
+    for offset in 1..=MAX_TRADE_HISTORY_ROWS as u64 - 1 {
+        rows.push(trade(base.saturating_add(offset), 100.0, 1.0));
+    }
+    assert_eq!(rows.len(), MAX_TRADE_HISTORY_ROWS + 1);
+
+    store.insert_trade_history(
+        ticker,
+        base,
+        base.saturating_add(60_000),
+        rows,
+        LiveTradeCursor::default(),
+    );
+
+    assert_eq!(
+        store
+            .trades_in_range(ticker, base, base.saturating_add(1))
+            .count(),
+        0
+    );
+    assert_eq!(
+        store
+            .trades_in_range(ticker, base.saturating_add(1), base.saturating_add(2))
+            .count(),
+        1
+    );
+    assert_eq!(
+        store.first_fetchable_trade_gap(ticker, base, base.saturating_add(1)),
+        Some((base, base.saturating_add(1)))
+    );
+    assert!(
+        store
+            .trades_in_range(ticker, base, base.saturating_add(60_000))
+            .count()
+            <= MAX_TRADE_HISTORY_ROWS
+    );
+}
+
+#[test]
+fn trim_rows_advances_store_sequence_for_history_corrections() {
+    let mut store = TickerStore::default();
+    let ticker = ticker();
+    let mut historical = FxHashSet::default();
+    historical.insert(ticker);
+    store.set_historical_trade_tickers(historical);
+    let base = UnixMs::now()
+        .saturating_sub(600_000)
+        .floor_to(Timeframe::M1);
+    let rows: Vec<Trade> = (0..=MAX_TRADE_HISTORY_ROWS as u64)
+        .map(|offset| trade(base.saturating_add(offset), 100.0, 1.0))
+        .collect();
+    store.push_trades(ticker, rows.into_boxed_slice());
+    let dispatched = store.live_trade_cursor();
+    let saved = store.trade_revision(ticker);
+
+    let corrected_time = base.saturating_add(10);
+    store.insert_trade_history(
+        ticker,
+        corrected_time,
+        corrected_time.saturating_add(1),
+        vec![trade(corrected_time, 123.0, 2.0)],
+        dispatched,
+    );
+
+    let current = store.trade_revision(ticker);
+    assert_ne!(current, saved);
+    let changed = store
+        .changed_trade_minutes_since(ticker, saved)
+        .map(|minutes| minutes.collect::<Vec<_>>());
+    assert!(
+        changed.is_some_and(|minutes| minutes.contains(&base)),
+        "changed minute must be reported after a trimmed revision"
+    );
 }

@@ -11,13 +11,13 @@ enum CandleSource {
     Live,
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub enum CandleChange {
     #[default]
     Unchanged,
     Open,
     Appended(usize),
-    Corrected,
+    Corrected(Vec<Kline>),
     Reindexed,
 }
 
@@ -92,7 +92,7 @@ impl Candles {
             corrected |= current != previous;
         }
         if corrected {
-            return Corrected;
+            return Corrected(self.changed_bars(old));
         }
         if self.len() > old.len() {
             Appended(last)
@@ -101,6 +101,17 @@ impl Candles {
         } else {
             Unchanged
         }
+    }
+
+    fn bars(&self) -> impl Iterator<Item = &Kline> {
+        self.history.iter().chain(std::iter::once(&self.latest))
+    }
+
+    fn changed_bars(&self, old: &Self) -> Vec<Kline> {
+        self.bars()
+            .filter(|bar| old.at(bar.time) != Some(*bar))
+            .copied()
+            .collect()
     }
 
     pub fn range(&self, from: UnixMs, to: UnixMs) -> impl Iterator<Item = Kline> + '_ {

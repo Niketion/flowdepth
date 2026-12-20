@@ -1888,7 +1888,9 @@ impl Dashboard {
                 return Task::none();
             }
         }
-        self.record_fetched_trades(pane_id, &data);
+        if !skip_stale_check {
+            self.record_fetched_trades(pane_id, &data);
+        }
 
         match data {
             FetchedData::Trades {
@@ -4066,5 +4068,100 @@ mod startup_load_status_tests {
         assert_eq!(status.initializing_panes, 0);
         assert_eq!(status.loading_panes, 0);
         assert!(status.is_ready());
+    }
+}
+
+#[cfg(test)]
+mod backfill_trade_tests {
+    use super::*;
+    use crate::chart::kline::KlineChart;
+    use data::chart::{Basis, KlineChartKind, ViewConfig};
+    use exchange::Timeframe;
+    use exchange::unit::{Price, Qty};
+
+    fn kline_pane(ticker_info: TickerInfo) -> pane::State {
+        let chart = KlineChart::new(
+            ViewConfig::default(),
+            Basis::Time(Timeframe::M5),
+            exchange::unit::PriceStep::from(ticker_info.min_ticksize),
+            &[],
+            Vec::new(),
+            &[],
+            ticker_info,
+            &KlineChartKind::Candles,
+            None,
+        );
+        pane::State::from_config(
+            pane::Content::Kline {
+                chart: Some(chart),
+                indicators: Vec::new(),
+                layout: ViewConfig::default(),
+                kind: KlineChartKind::Candles,
+                drawings: Vec::new(),
+            },
+            Vec::new(),
+            data::layout::pane::Settings::default(),
+            None,
+        )
+    }
+
+    #[test]
+    fn backfill_records_source_pane_trade_rows_once() {
+        let ticker_info = TickerInfo::new(
+            exchange::Ticker::new("BTCUSDT", Exchange::BinanceLinear),
+            0.01,
+            0.001,
+            None,
+        );
+        let state = kline_pane(ticker_info);
+        let pane_id = state.unique_id();
+        let mut dashboard =
+            Dashboard::from_config(Configuration::Pane(state), Vec::new(), uuid::Uuid::new_v4());
+        let main_window = window::Id::unique();
+        let req_id = uuid::Uuid::new_v4();
+        let from = UnixMs::new(1_000);
+        let to = UnixMs::new(2_000);
+        let trade = Trade {
+            id: Some(1),
+            time: UnixMs::new(1_500),
+            is_sell: false,
+            price: Price::from_f64(100.0),
+            qty: Qty::from_f64(1.0),
+        };
+        dashboard.pending_trade_fetches.insert(
+            (pane_id, req_id),
+            PendingTradeFetch {
+                ticker: ticker_info,
+                from,
+                rows: Vec::new(),
+                dispatched: data::store::LiveTradeCursor::default(),
+                started: Instant::now(),
+                generation: None,
+            },
+        );
+        let stream = StreamKind::Trades { ticker_info };
+        let data = FetchedData::Trades {
+            batch: vec![trade],
+            until_time: to,
+            req_id: Some(req_id),
+        };
+        dashboard.apply_backfill_update(
+            main_window,
+            vec![pane_id],
+            stream,
+            false,
+            fetcher::FetchUpdate::Data {
+                layout_id: uuid::Uuid::new_v4(),
+                pane_id,
+                stream,
+                data,
+            },
+        );
+
+        let pending = dashboard
+            .pending_trade_fetches
+            .get(&(pane_id, req_id))
+            .expect("pending trade fetch");
+        assert_eq!(pending.rows.len(), 1);
     }
 }
