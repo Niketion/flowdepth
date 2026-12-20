@@ -376,16 +376,38 @@ impl<'a> DepthHistoryView<'a> {
         start: UnixMs,
         end: UnixMs,
     ) -> DepthHistorySnapshot {
-        let mut chunks: Vec<_> = self
-            .0
-            .chunks
-            .iter()
-            .filter(|c| c.updates.last().unwrap().time >= start && c.updates[0].time <= end)
-            .cloned()
-            .collect();
-        if self.0.tail.updates[0].time <= end {
-            chunks.push(Arc::new(self.0.tail.clone()));
-        }
+        let sealed = &self.0.chunks;
+        let total = sealed.len() + 1;
+        let chunk_at = |index: usize| -> &Chunk {
+            if index < sealed.len() {
+                sealed[index].as_ref()
+            } else {
+                &self.0.tail
+            }
+        };
+        // Keep the predecessor and successor chunks around the window so
+        // snapshots resolve as-of state and discontinuity gaps like the full view.
+        let first_overlap = (0..total)
+            .take_while(|&index| chunk_at(index).updates.last().unwrap().time < start)
+            .count();
+        let end_exclusive = (0..total)
+            .take_while(|&index| chunk_at(index).updates[0].time <= end)
+            .count();
+        let first = first_overlap.saturating_sub(1);
+        let last = (end_exclusive + 1).min(total);
+        let chunks = if first < last {
+            (first..last)
+                .map(|index| {
+                    if index < sealed.len() {
+                        Arc::clone(&sealed[index])
+                    } else {
+                        Arc::new(self.0.tail.clone())
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         DepthHistorySnapshot {
             chunks,
             projection,

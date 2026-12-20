@@ -203,6 +203,166 @@ fn budget_reclaims_history_from_pinned_trade_entries() {
 }
 
 #[test]
+fn trim_rows_drops_coverage_for_discarded_rows() {
+    let mut store = TickerStore::default();
+    let ticker = ticker();
+    let mut historical = FxHashSet::default();
+    historical.insert(ticker);
+    store.set_historical_trade_tickers(historical);
+    let base = UnixMs::now()
+        .saturating_sub(600_000)
+        .floor_to(Timeframe::M1);
+
+    for chunk in 0..51u64 {
+        let rows: Vec<Trade> = (0..1_000u64)
+            .map(|i| {
+                let offset = chunk * 1_000 + i;
+                trade(base.saturating_add(offset), 100.0, 1.0)
+            })
+            .collect();
+        store.push_trades(ticker, rows.into_boxed_slice());
+    }
+
+    assert_eq!(
+        store
+            .trades_in_range(ticker, base, base.saturating_add(60_000))
+            .count(),
+        MAX_TRADE_HISTORY_ROWS
+    );
+    assert_eq!(
+        store.first_fetchable_trade_gap(ticker, base, base.saturating_add(1_000)),
+        Some((base, base.saturating_add(1_000)))
+    );
+}
+
+#[test]
+fn completed_fetch_enables_history_retention_before_policy() {
+    let mut store = TickerStore::default();
+    let ticker = ticker();
+    let base = UnixMs::now()
+        .saturating_sub(120_000)
+        .floor_to(Timeframe::M1);
+    let rows = vec![
+        trade(base.saturating_add(1_000), 100.0, 1.0),
+        trade(base.saturating_add(2_000), 101.0, 2.0),
+    ];
+
+    store.insert_trade_history(
+        ticker,
+        base,
+        base.saturating_add(60_000),
+        rows,
+        LiveTradeCursor::default(),
+    );
+
+    assert_eq!(
+        store
+            .trades_in_range(ticker, base, base.saturating_add(60_000))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn depth_snapshot_keeps_predecessor_chunk_for_as_of_lookup() {
+    let mut store = TickerStore::default();
+    let ticker = ticker();
+    let subscription = DepthSubscription {
+        ticker_info: ticker,
+        depth_aggr: StreamTicksize::Client,
+        push_freq: PushFrequency::ServerDefault,
+    };
+    let mut active = FxHashMap::default();
+    active.insert(subscription, DepthRetention::Live);
+    store.set_depth_subscriptions(active);
+
+    let mut depth = Depth::default();
+    for index in 0..129u64 {
+        depth
+            .bids
+            .insert(Price::from_f64(100.0), Qty::from_f64(index as f64 + 1.0));
+        store.insert_depth(
+            subscription,
+            Arc::new(depth.clone()),
+            UnixMs::new(index * 1_000),
+        );
+    }
+
+    let step = PriceStep {
+        units: Price::from_f64(0.01).units,
+    };
+    let projection = DepthProjection {
+        step,
+        interval: Timeframe::MS500,
+        start: UnixMs::new(127_500),
+        end: UnixMs::new(128_500),
+    };
+    let view = store.depth_history(subscription).unwrap();
+    let expected = view
+        .at(UnixMs::new(127_500), step)
+        .expect("full view as-of depth")
+        .bids
+        .get(&Price::from_f64(100.0))
+        .copied();
+    assert_eq!(expected, Some(Qty::from_f64(128.0)));
+    let snapshot = view.snapshot(projection);
+    let actual = snapshot
+        .at(UnixMs::new(127_500))
+        .expect("snapshot as-of depth")
+        .bids
+        .get(&Price::from_f64(100.0))
+        .copied();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn depth_snapshot_preserves_following_discontinuity() {
+    let mut store = TickerStore::default();
+    let ticker = ticker();
+    let subscription = DepthSubscription {
+        ticker_info: ticker,
+        depth_aggr: StreamTicksize::Client,
+        push_freq: PushFrequency::ServerDefault,
+    };
+    let mut active = FxHashMap::default();
+    active.insert(subscription, DepthRetention::Live);
+    store.set_depth_subscriptions(active);
+
+    let mut depth = Depth::default();
+    depth
+        .bids
+        .insert(Price::from_f64(100.0), Qty::from_f64(1.0));
+    store.insert_depth(subscription, Arc::new(depth.clone()), UnixMs::new(1_000));
+    store.break_depth_coverage(subscription);
+    depth
+        .bids
+        .insert(Price::from_f64(100.0), Qty::from_f64(2.0));
+    store.insert_depth(subscription, Arc::new(depth), UnixMs::new(3_000));
+
+    let step = PriceStep {
+        units: Price::from_f64(0.01).units,
+    };
+    let projection = DepthProjection {
+        step,
+        interval: Timeframe::MS500,
+        start: UnixMs::new(1_000),
+        end: UnixMs::new(2_000),
+    };
+    let view = store.depth_history(subscription).unwrap();
+    assert!(view.at(UnixMs::new(2_000), step).is_none());
+    let snapshot = view.snapshot(projection);
+    assert!(snapshot.at(UnixMs::new(2_000)).is_none());
+    let before_gap = view
+        .at(UnixMs::new(1_000), step)
+        .and_then(|depth| depth.bids.get(&Price::from_f64(100.0)).copied());
+    let snapshot_before_gap = snapshot
+        .at(UnixMs::new(1_000))
+        .and_then(|depth| depth.bids.get(&Price::from_f64(100.0)).copied());
+    assert_eq!(before_gap, Some(Qty::from_f64(1.0)));
+    assert_eq!(snapshot_before_gap, before_gap);
+}
+
+#[test]
 fn late_history_does_not_overwrite_live_trades() {
     let mut store = TickerStore::default();
     let ticker = ticker();

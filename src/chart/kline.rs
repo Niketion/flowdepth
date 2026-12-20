@@ -592,10 +592,18 @@ impl KlineChart {
             self.store_candles = None;
         }
         let change = store.refresh_candles(ticker, timeframe, &mut self.store_candles);
+        let latest = self.store_candles.as_ref().map(|candles| candles.latest);
         if change == data::store::CandleChange::Unchanged {
+            if let Some(latest) = latest
+                && latest.time.as_u64() >= self.chart.latest_x
+            {
+                self.latest_market_data_time = self
+                    .latest_market_data_time
+                    .max(received_at.max(latest.time));
+            }
             return;
         }
-        let Some(latest) = self.store_candles.as_ref().map(|candles| candles.latest) else {
+        let Some(latest) = latest else {
             return;
         };
         self.update_latest_kline(&latest, received_at);
@@ -8204,6 +8212,30 @@ mod tests {
             gex_zone_frame_end(&frame, time_model),
             UnixMs::new(85_538_000)
         );
+    }
+
+    #[test]
+    fn store_synced_identical_candles_advance_market_data_watermark() {
+        let mut chart = empty_candlestick_chart(&[], None);
+        let ticker_info = chart.chart.ticker_info;
+        let min_tick = ticker_info.min_ticksize;
+        let kline = Kline::new(
+            300_000,
+            100.0,
+            101.0,
+            99.0,
+            100.5,
+            exchange::Volume::TotalOnly(Qty::from_f64(1.0)),
+            min_tick,
+        );
+        let mut store = data::TickerStore::default();
+        store.upsert_live_kline(ticker_info, exchange::Timeframe::M5, kline);
+
+        chart.sync_live_kline(&store, UnixMs::new(400_000));
+        assert_eq!(chart.latest_market_data_time, UnixMs::new(400_000));
+
+        chart.sync_live_kline(&store, UnixMs::new(500_000));
+        assert_eq!(chart.latest_market_data_time, UnixMs::new(500_000));
     }
 
     #[test]

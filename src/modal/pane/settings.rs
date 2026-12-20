@@ -227,6 +227,86 @@ fn iceberg_cfg_controls<'a>(cfg: heatmap::Config, pane: pane_grid::Pane) -> Elem
     controls.into()
 }
 
+fn trade_bubble_controls<'a>(
+    cfg: heatmap::Config,
+    pane: pane_grid::Pane,
+) -> (Element<'a, Message>, Element<'a, Message>) {
+    let trade_bubbles = cfg.trade_bubbles;
+    let change_bubbles = move |trade_bubbles| {
+        Message::VisualConfigChanged(
+            pane,
+            VisualConfig::Heatmap(heatmap::Config {
+                trade_bubbles,
+                ..cfg
+            }),
+            false,
+        )
+    };
+    let select_bubble_mode = move |mode| {
+        change_bubbles(heatmap::TradeBubbleConfig {
+            mode,
+            ..trade_bubbles
+        })
+    };
+    let mode_controls: Element<'a, Message> = row![
+        radio(
+            "Fixed",
+            heatmap::TradeBubbleMode::Fixed,
+            Some(trade_bubbles.mode),
+            select_bubble_mode
+        ),
+        radio(
+            "By volume",
+            heatmap::TradeBubbleMode::ByVolume,
+            Some(trade_bubbles.mode),
+            select_bubble_mode
+        ),
+    ]
+    .spacing(16)
+    .into();
+    let slider: Element<'a, Message> = match trade_bubbles.mode {
+        heatmap::TradeBubbleMode::Fixed => classic_slider_row(
+            text("Bubble size"),
+            slider(
+                heatmap::TradeBubbleConfig::DIAMETER,
+                trade_bubbles.diameter_px,
+                move |diameter_px| {
+                    change_bubbles(heatmap::TradeBubbleConfig {
+                        diameter_px,
+                        ..trade_bubbles
+                    })
+                },
+            )
+            .step(1u8)
+            .into(),
+            Some(
+                text(format!("{} px", trade_bubbles.diameter_px))
+                    .size(crate::style::text_size::EMPHASIS),
+            ),
+        ),
+        heatmap::TradeBubbleMode::ByVolume => classic_slider_row(
+            text("Bubble scale"),
+            slider(
+                heatmap::TradeBubbleConfig::SCALE,
+                trade_bubbles.scale_pct,
+                move |scale_pct| {
+                    change_bubbles(heatmap::TradeBubbleConfig {
+                        scale_pct,
+                        ..trade_bubbles
+                    })
+                },
+            )
+            .step(10u16)
+            .into(),
+            Some(
+                text(format!("{}%", trade_bubbles.scale_pct))
+                    .size(crate::style::text_size::EMPHASIS),
+            ),
+        ),
+    };
+    (mode_controls, slider)
+}
+
 pub fn heatmap_cfg_view<'a>(
     cfg: heatmap::Config,
     pane: pane_grid::Pane,
@@ -276,78 +356,7 @@ pub fn heatmap_cfg_view<'a>(
         )
     };
 
-    let trade_bubbles = cfg.trade_bubbles;
-    let change_bubbles = move |trade_bubbles| {
-        Message::VisualConfigChanged(
-            pane,
-            VisualConfig::Heatmap(heatmap::Config {
-                trade_bubbles,
-                ..cfg
-            }),
-            false,
-        )
-    };
-    let select_bubble_mode = move |mode| {
-        change_bubbles(heatmap::TradeBubbleConfig {
-            mode,
-            ..trade_bubbles
-        })
-    };
-    let bubble_mode_controls = row![
-        radio(
-            "Fixed",
-            heatmap::TradeBubbleMode::Fixed,
-            Some(trade_bubbles.mode),
-            select_bubble_mode
-        ),
-        radio(
-            "By volume",
-            heatmap::TradeBubbleMode::ByVolume,
-            Some(trade_bubbles.mode),
-            select_bubble_mode
-        ),
-    ]
-    .spacing(16);
-    let bubble_slider = match trade_bubbles.mode {
-        heatmap::TradeBubbleMode::Fixed => classic_slider_row(
-            text("Bubble size"),
-            slider(
-                heatmap::TradeBubbleConfig::DIAMETER,
-                trade_bubbles.diameter_px,
-                move |diameter_px| {
-                    change_bubbles(heatmap::TradeBubbleConfig {
-                        diameter_px,
-                        ..trade_bubbles
-                    })
-                },
-            )
-            .step(1u8)
-            .into(),
-            Some(
-                text(format!("{} px", trade_bubbles.diameter_px))
-                    .size(crate::style::text_size::EMPHASIS),
-            ),
-        ),
-        heatmap::TradeBubbleMode::ByVolume => classic_slider_row(
-            text("Bubble scale"),
-            slider(
-                heatmap::TradeBubbleConfig::SCALE,
-                trade_bubbles.scale_pct,
-                move |scale_pct| {
-                    change_bubbles(heatmap::TradeBubbleConfig {
-                        scale_pct,
-                        ..trade_bubbles
-                    })
-                },
-            )
-            .step(10u16)
-            .into(),
-            Some(
-                text(format!("{}%", trade_bubbles.scale_pct))
-                    .size(crate::style::text_size::EMPHASIS),
-            ),
-        ),
-    };
+    let (bubble_mode_controls, bubble_slider) = trade_bubble_controls(cfg, pane);
 
     let coalescer_cfg: Option<Element<_>> = if let Some(coalescing) = cfg.coalescing {
         let threshold_pct = coalescing.threshold();
@@ -573,78 +582,7 @@ pub fn heatmap_shader_cfg_view<'a>(
         )
     };
 
-    let trade_bubbles = cfg.trade_bubbles;
-    let change_bubbles = move |trade_bubbles| {
-        Message::VisualConfigChanged(
-            pane,
-            VisualConfig::Heatmap(heatmap::Config {
-                trade_bubbles,
-                ..cfg
-            }),
-            false,
-        )
-    };
-    let select_bubble_mode = move |mode| {
-        change_bubbles(heatmap::TradeBubbleConfig {
-            mode,
-            ..trade_bubbles
-        })
-    };
-    let bubble_mode_controls = row![
-        radio(
-            "Fixed",
-            heatmap::TradeBubbleMode::Fixed,
-            Some(trade_bubbles.mode),
-            select_bubble_mode
-        ),
-        radio(
-            "By volume",
-            heatmap::TradeBubbleMode::ByVolume,
-            Some(trade_bubbles.mode),
-            select_bubble_mode
-        ),
-    ]
-    .spacing(16);
-    let bubble_slider = match trade_bubbles.mode {
-        heatmap::TradeBubbleMode::Fixed => classic_slider_row(
-            text("Bubble size"),
-            slider(
-                heatmap::TradeBubbleConfig::DIAMETER,
-                trade_bubbles.diameter_px,
-                move |diameter_px| {
-                    change_bubbles(heatmap::TradeBubbleConfig {
-                        diameter_px,
-                        ..trade_bubbles
-                    })
-                },
-            )
-            .step(1u8)
-            .into(),
-            Some(
-                text(format!("{} px", trade_bubbles.diameter_px))
-                    .size(crate::style::text_size::EMPHASIS),
-            ),
-        ),
-        heatmap::TradeBubbleMode::ByVolume => classic_slider_row(
-            text("Bubble scale"),
-            slider(
-                heatmap::TradeBubbleConfig::SCALE,
-                trade_bubbles.scale_pct,
-                move |scale_pct| {
-                    change_bubbles(heatmap::TradeBubbleConfig {
-                        scale_pct,
-                        ..trade_bubbles
-                    })
-                },
-            )
-            .step(10u16)
-            .into(),
-            Some(
-                text(format!("{}%", trade_bubbles.scale_pct))
-                    .size(crate::style::text_size::EMPHASIS),
-            ),
-        ),
-    };
+    let (bubble_mode_controls, bubble_slider) = trade_bubble_controls(cfg, pane);
 
     let size_filters_column = column![
         text("Size filters").size(crate::style::text_size::SECTION),

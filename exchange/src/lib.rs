@@ -389,6 +389,14 @@ impl Ticker {
         format!(
             "{}:{}",
             SerTicker::exchange_to_string(self.exchange),
+            self.as_str()
+        )
+    }
+
+    pub fn display_symbol_and_exchange_string(&self) -> String {
+        format!(
+            "{}:{}",
+            SerTicker::exchange_to_string(self.exchange),
             self.display_as_str()
         )
     }

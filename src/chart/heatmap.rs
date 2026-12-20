@@ -816,7 +816,9 @@ impl canvas::Program<Message> for HeatmapChart {
 
                             let radius = match self.visual_config.trade_bubbles.mode {
                                 TradeBubbleMode::Fixed => {
-                                    f32::from(self.visual_config.trade_bubbles.diameter_px) / 2.0
+                                    f32::from(self.visual_config.trade_bubbles.diameter_px)
+                                        / 2.0
+                                        / chart.scaling.max(f32::EPSILON)
                                 }
                                 TradeBubbleMode::ByVolume => {
                                     let scale_factor =

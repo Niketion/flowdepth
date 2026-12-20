@@ -8,6 +8,9 @@ pub trait RateLimiter: Send + Sync {
     /// Update the limiter with response data (e.g., rate limit headers)
     fn update_from_response(&mut self, response: &Response, weight: usize);
 
+    /// Account for a dispatched request that returned without a usable response.
+    fn on_request_failed(&mut self, weight: usize);
+
     /// Check if response indicates rate limiting and should exit
     fn should_exit_on_response(&self, response: &Response) -> bool;
 }
@@ -200,6 +203,10 @@ impl RateLimiter for FixedWindowRateLimiter {
         self.bucket.consume_tokens(weight);
     }
 
+    fn on_request_failed(&mut self, weight: usize) {
+        self.bucket.consume_tokens(weight);
+    }
+
     fn should_exit_on_response(&self, response: &reqwest::Response) -> bool {
         response.status() == self.exit_status
     }
@@ -275,6 +282,10 @@ impl RateLimiter for HeaderDynamicRateLimiter {
         }
     }
 
+    fn on_request_failed(&mut self, weight: usize) {
+        self.bucket.consume_fallback(weight);
+    }
+
     fn should_exit_on_response(&self, response: &reqwest::Response) -> bool {
         let status = response.status();
         status == self.exit_status || Some(status) == self.extra_exit_status
@@ -283,16 +294,35 @@ impl RateLimiter for HeaderDynamicRateLimiter {
 
 #[cfg(test)]
 mod tests {
-    use super::FixedWindowBucket;
+    use super::{
+        FixedWindowBucket, FixedWindowRateLimiter, FixedWindowRateLimiterConfig, RateLimiter,
+    };
     use std::time::Duration;
+
+    const TEST_REFILL: Duration = Duration::from_secs(1_000_000_000_000);
 
     #[test]
     fn wait_check_does_not_consume_tokens() {
-        let mut bucket = FixedWindowBucket::new(10, Duration::from_secs(86_400));
+        let mut bucket = FixedWindowBucket::new(10, TEST_REFILL);
         assert!(bucket.calculate_wait_time(4).is_none());
         bucket.consume_tokens(4);
         assert!(bucket.calculate_wait_time(6).is_none());
         bucket.consume_tokens(6);
         assert!(bucket.calculate_wait_time(1).is_some());
+    }
+
+    #[test]
+    fn failed_dispatch_consumes_fixed_window_tokens() {
+        let mut limiter = FixedWindowRateLimiter::new(FixedWindowRateLimiterConfig::new(
+            10,
+            TEST_REFILL,
+            0.0,
+            reqwest::StatusCode::TOO_MANY_REQUESTS,
+        ));
+        assert!(limiter.prepare_request(4).is_none());
+        limiter.on_request_failed(4);
+        assert!(limiter.prepare_request(6).is_none());
+        limiter.on_request_failed(6);
+        assert!(limiter.prepare_request(1).is_some());
     }
 }

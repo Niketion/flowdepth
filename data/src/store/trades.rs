@@ -258,6 +258,16 @@ impl TradeHistory {
             } else {
                 let block = self.minutes.get_mut(&minute).expect("minute exists");
                 block.rows.drain(..excess);
+                match block.rows.first().map(|row| row.time) {
+                    Some(retained_start) => {
+                        trim_spans_before(&mut block.attempted, retained_start);
+                        trim_spans_before(&mut block.live_observed, retained_start);
+                    }
+                    None => {
+                        block.attempted.clear();
+                        block.live_observed.clear();
+                    }
+                }
                 block.last_edit_generation = generation.max(block.last_edit_generation);
                 self.rows -= excess;
             }
@@ -528,6 +538,15 @@ fn merge_span(spans: &mut Vec<(UnixMs, UnixMs)>, from: UnixMs, to: UnixMs) {
     spans.splice(left..right, [range]);
 }
 
+fn trim_spans_before(spans: &mut Vec<(UnixMs, UnixMs)>, start: UnixMs) {
+    spans.retain(|&(_, end)| end > start);
+    if let Some((span_start, _)) = spans.first_mut()
+        && *span_start < start
+    {
+        *span_start = start;
+    }
+}
+
 fn subtract_span(spans: &mut Vec<(UnixMs, UnixMs)>, from: UnixMs, to: UnixMs) {
     if from >= to || spans.is_empty() {
         return;
@@ -779,11 +798,14 @@ impl TickerStore {
         rows: Vec<Trade>,
         dispatched: LiveTradeCursor,
     ) {
-        let Some(entry) = self
-            .entries
-            .get(&ticker)
-            .filter(|entry| entry.trades.retain_history)
-        else {
+        // A completed fetch must not be lost if it lands before the pane's
+        // policy tick enables historical retention.
+        self.entries
+            .entry(ticker)
+            .or_default()
+            .trades
+            .retain_history = true;
+        let Some(entry) = self.entries.get(&ticker) else {
             return;
         };
         // A page cannot confirm executions that arrived after dispatch. Leave

@@ -429,7 +429,11 @@ where
         for s in self.series.iter() {
             rows_count += 1;
 
-            let name_len = s.ticker_info().ticker.symbol_and_exchange_string().len();
+            let name_len = s
+                .ticker_info()
+                .ticker
+                .display_symbol_and_exchange_string()
+                .len();
             max_name_chars = max_name_chars.max(name_len);
 
             let pct_len = if include_pct_in_width {
@@ -506,7 +510,11 @@ where
             // Base ticker (i == 0) cannot be removed
             let has_close = i != 0;
 
-            let name_len = s.ticker_info().ticker.symbol_and_exchange_string().len() as f32;
+            let name_len = s
+                .ticker_info()
+                .ticker
+                .display_symbol_and_exchange_string()
+                .len() as f32;
             let text_end_x = x_left + name_len * CHAR_W;
 
             let (cog, close, row_width) = if include_icons {
@@ -1359,7 +1367,8 @@ where
                         })
                 };
 
-                let symbol_and_exchange = s.ticker_info().ticker.symbol_and_exchange_string();
+                let symbol_and_exchange =
+                    s.ticker_info().ticker.display_symbol_and_exchange_string();
                 let content = if let Some(pct) = pct_str {
                     format!("{symbol_and_exchange} {pct}")
                 } else {
@@ -1441,7 +1450,11 @@ where
                     .unwrap_or(0)
             };
 
-            let name_len = s.ticker_info().ticker.symbol_and_exchange_string().len();
+            let name_len = s
+                .ticker_info()
+                .ticker
+                .display_symbol_and_exchange_string()
+                .len();
             let total = if pct_len > 0 {
                 name_len + 1 + pct_len
             } else {
@@ -1492,7 +1505,7 @@ where
                     })
             };
 
-            let symbol_and_exchange = s.ticker_info().ticker.symbol_and_exchange_string();
+            let symbol_and_exchange = s.ticker_info().ticker.display_symbol_and_exchange_string();
             let content = if let Some(pct) = pct_str {
                 format!("{symbol_and_exchange} {pct}")
             } else {

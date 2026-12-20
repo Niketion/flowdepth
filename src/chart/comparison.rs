@@ -652,7 +652,7 @@ pub mod series_editor {
                         container("").width(14).height(14).style(move |theme| {
                             style::colored_circle_container(theme, applied)
                         }),
-                        text(s.ticker_info.ticker.symbol_and_exchange_string())
+                        text(s.ticker_info.ticker.display_symbol_and_exchange_string())
                             .size(crate::style::text_size::EMPHASIS),
                     ]
                     .width(Length::Fill)
