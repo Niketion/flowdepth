@@ -280,3 +280,19 @@ impl RateLimiter for HeaderDynamicRateLimiter {
         status == self.exit_status || Some(status) == self.extra_exit_status
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::FixedWindowBucket;
+    use std::time::Duration;
+
+    #[test]
+    fn wait_check_does_not_consume_tokens() {
+        let mut bucket = FixedWindowBucket::new(10, Duration::from_secs(86_400));
+        assert!(bucket.calculate_wait_time(4).is_none());
+        bucket.consume_tokens(4);
+        assert!(bucket.calculate_wait_time(6).is_none());
+        bucket.consume_tokens(6);
+        assert!(bucket.calculate_wait_time(1).is_some());
+    }
+}
