@@ -30,8 +30,8 @@ use data::{
 use exchange::{
     Kline, PushFrequency, StreamPairKind, TickerInfo, Trade, UnixMs,
     adapter::{
-        AdapterHandles, MAX_KLINE_STREAMS_PER_STREAM, MAX_TRADE_TICKERS_PER_STREAM, StreamConfig,
-        StreamKind, StreamTicksize, UniqueStreams,
+        AdapterHandles, Exchange, MAX_KLINE_STREAMS_PER_STREAM, MAX_TRADE_TICKERS_PER_STREAM,
+        StreamConfig, StreamKind, StreamTicksize, UniqueStreams,
     },
     depth::Depth,
 };
@@ -1500,6 +1500,10 @@ impl Dashboard {
         ticker_info: TickerInfo,
         content_kind: ContentKind,
     ) -> Task<Message> {
+        if content_kind == ContentKind::Starter {
+            return Task::none();
+        }
+
         let synced =
             self.borrow_synced_settings(main_window, content_kind, Some((window, selected_pane)));
 
@@ -1550,6 +1554,10 @@ impl Dashboard {
         ticker_info: TickerInfo,
         content_kind: ContentKind,
     ) -> Task<Message> {
+        if content_kind == ContentKind::Starter {
+            return Task::none();
+        }
+
         if self.focus.is_none()
             && self.panes.len() == 1
             && let Some((pane_id, _)) = self.panes.iter().next()
@@ -2795,6 +2803,11 @@ impl Dashboard {
             .combined_used()
             .flat_map(|(exchange, specs)| {
                 let mut subs = vec![];
+                // Each socket sends one subscription request. Bybit Spot caps it at ten topics.
+                let (trade_limit, kline_limit) = match exchange {
+                    Exchange::BybitSpot => (10, 10),
+                    _ => (MAX_TRADE_TICKERS_PER_STREAM, MAX_KLINE_STREAMS_PER_STREAM),
+                };
                 let trade_tickers = specs.trade_tickers(&metadata).collect::<Vec<_>>();
                 log::debug!(
                     "STREAM SubscriptionGroup | exchange={exchange:?} depth={} trade={} kline={}",
@@ -2832,7 +2845,7 @@ impl Dashboard {
 
                 if !trade_tickers.is_empty() {
                     let trade_subs = trade_tickers
-                        .chunks(MAX_TRADE_TICKERS_PER_STREAM)
+                        .chunks(trade_limit)
                         .enumerate()
                         .map(|(idx, tickers)| {
                             log::debug!(
@@ -2859,7 +2872,7 @@ impl Dashboard {
                 if !specs.kline.is_empty() {
                     let kline_subs = specs
                         .kline
-                        .chunks(MAX_KLINE_STREAMS_PER_STREAM)
+                        .chunks(kline_limit)
                         .enumerate()
                         .map(|(idx, streams)| {
                             log::debug!(
