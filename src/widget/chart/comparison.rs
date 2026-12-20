@@ -1807,11 +1807,16 @@ fn truncate_legend_label(label: &str, max_chars: usize) -> String {
 }
 
 fn legend_label(symbol: &str, pct: Option<&str>, max_chars: usize) -> String {
-    let full = match pct {
-        Some(pct) => format!("{symbol} {pct}"),
-        None => symbol.to_owned(),
+    let Some(pct) = pct else {
+        return truncate_legend_label(symbol, max_chars);
     };
-    truncate_legend_label(&full, max_chars)
+    let suffix = format!(" {pct}");
+    let suffix_len = suffix.chars().count();
+    if max_chars <= suffix_len {
+        return truncate_legend_label(pct, max_chars);
+    }
+    let symbol_budget = max_chars - suffix_len;
+    format!("{}{suffix}", truncate_legend_label(symbol, symbol_budget))
 }
 
 fn legend_pct_label<S: SeriesLike>(
@@ -1966,5 +1971,15 @@ mod legend_tests {
         assert!(truncated.ends_with("..."));
         assert_eq!(truncate_legend_label("short", 16), "short");
         assert_eq!(truncate_legend_label("abcdef", 2), "ab");
+    }
+
+    #[test]
+    fn compact_legend_label_preserves_cursor_percentage_when_truncating() {
+        let label = legend_label("HyperliquidSpot:HYPEUSDC", Some("+1.0%"), 27);
+        assert_eq!(label.chars().count(), 27);
+        assert_eq!(label, "HyperliquidSpot:HY... +1.0%");
+        assert!(label.ends_with(" +1.0%"));
+        assert_eq!(legend_label("BTCUSDT", Some("+1.0%"), 27), "BTCUSDT +1.0%");
+        assert_eq!(legend_label("BTCUSDT", Some("+1.0%"), 6), "+1.0%");
     }
 }

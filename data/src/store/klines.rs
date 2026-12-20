@@ -103,7 +103,7 @@ impl Candles {
         }
     }
 
-    fn bars(&self) -> impl Iterator<Item = &Kline> {
+    pub fn bars(&self) -> impl Iterator<Item = &Kline> {
         self.history.iter().chain(std::iter::once(&self.latest))
     }
 
