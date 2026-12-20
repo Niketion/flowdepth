@@ -591,6 +591,7 @@ impl KlineChart {
             self.store_candles_key = Some((ticker, timeframe));
             self.store_candles = None;
         }
+        let previous = self.store_candles.clone();
         let change = store.refresh_candles(ticker, timeframe, &mut self.store_candles);
         let latest = self.store_candles.as_ref().map(|candles| candles.latest);
         if change == data::store::CandleChange::Unchanged {
@@ -606,9 +607,23 @@ impl KlineChart {
         let Some(latest) = latest else {
             return;
         };
+        let reindexed_bars = if change == data::store::CandleChange::Reindexed {
+            previous
+                .as_ref()
+                .zip(self.store_candles.as_ref())
+                .map(|(old, current)| current.changed_since(old))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         match change {
             data::store::CandleChange::Corrected(bars) if !bars.is_empty() => {
                 for bar in bars {
+                    self.update_latest_kline(&bar, received_at);
+                }
+            }
+            data::store::CandleChange::Reindexed if !reindexed_bars.is_empty() => {
+                for bar in reindexed_bars {
                     self.update_latest_kline(&bar, received_at);
                 }
             }
@@ -8273,6 +8288,31 @@ mod tests {
             .get(&UnixMs::new(300_000))
             .expect("corrected bucket");
         assert_eq!(stored.kline.close, Price::from_f64(104.0));
+        assert_eq!(chart.chart.latest_x, 600_000);
+    }
+
+    #[test]
+    fn store_synced_reindexed_older_candle_is_applied() {
+        let mut chart = empty_candlestick_chart(&[], None);
+        let ticker_info = chart.chart.ticker_info;
+        let min_tick = ticker_info.min_ticksize;
+        let volume = exchange::Volume::TotalOnly(Qty::from_f64(1.0));
+        let newer = Kline::new(600_000, 100.5, 102.0, 100.0, 101.5, volume, min_tick);
+        let older = Kline::new(300_000, 100.0, 101.0, 99.0, 100.5, volume, min_tick);
+        let mut store = data::TickerStore::default();
+        store.upsert_live_kline(ticker_info, exchange::Timeframe::M5, newer);
+        chart.sync_live_kline(&store, UnixMs::new(700_000));
+        store.upsert_live_kline(ticker_info, exchange::Timeframe::M5, older);
+        chart.sync_live_kline(&store, UnixMs::new(800_000));
+
+        let PlotData::TimeBased(timeseries) = &chart.data_source else {
+            panic!("expected time based chart data");
+        };
+        let stored = timeseries
+            .datapoints
+            .get(&UnixMs::new(300_000))
+            .expect("older bucket");
+        assert_eq!(stored.kline.close, Price::from_f64(100.5));
         assert_eq!(chart.chart.latest_x, 600_000);
     }
 

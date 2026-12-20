@@ -92,7 +92,7 @@ impl Candles {
             corrected |= current != previous;
         }
         if corrected {
-            return Corrected(self.changed_bars(old));
+            return Corrected(self.changed_since(old));
         }
         if self.len() > old.len() {
             Appended(last)
@@ -107,7 +107,7 @@ impl Candles {
         self.history.iter().chain(std::iter::once(&self.latest))
     }
 
-    fn changed_bars(&self, old: &Self) -> Vec<Kline> {
+    pub fn changed_since(&self, old: &Self) -> Vec<Kline> {
         self.bars()
             .filter(|bar| old.at(bar.time) != Some(*bar))
             .copied()
