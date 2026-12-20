@@ -159,6 +159,11 @@ pub(super) async fn fetch_ticker_metadata(
             if !exchange.is_symbol_supported(symbol, true) {
                 return Ok(None);
             }
+            if let Some(status) = item["status"].as_str()
+                && status != "Trading"
+            {
+                return Ok(None);
+            }
             if let Some(contract_type) = item["contractType"].as_str()
                 && contract_type != "LinearPerpetual"
                 && contract_type != "InversePerpetual"
