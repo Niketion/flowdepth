@@ -51,7 +51,7 @@ impl SeriesLike for Series {
         if let Some(name) = &self.name {
             name.clone()
         } else {
-            self.ticker_info.ticker.to_string()
+            self.ticker_info.ticker.display_as_str().to_owned()
         }
     }
 
