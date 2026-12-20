@@ -2186,7 +2186,11 @@ impl State {
 
                                         effect = Some(Effect::RefreshStreams);
                                     }
-                                    Content::Kline { chart: Some(c), .. } => {
+                                    Content::Kline {
+                                        chart: Some(c),
+                                        indicators,
+                                        ..
+                                    } => {
                                         if let Some(base_ticker) = base_ticker {
                                             match new_basis {
                                                 Basis::Time(tf) => {
@@ -2202,10 +2206,16 @@ impl State {
                                                     ) || (matches!(
                                                         c.kind,
                                                         data::chart::KlineChartKind::Candles
-                                                    ) && c
-                                                        .visual_config()
-                                                        .volume_bubbles
-                                                        .enabled)
+                                                    ) && (indicators
+                                                        .iter()
+                                                        .any(|indicator| {
+                                                            indicator.requires_trades(
+                                                                base_ticker.exchange(),
+                                                            )
+                                                        })
+                                                        || c.visual_config()
+                                                            .volume_bubbles
+                                                            .enabled))
                                                         || c.has_fixed_volume_profiles();
 
                                                     if needs_trades {
@@ -4364,5 +4374,48 @@ mod tests {
             Some(exchange::options::OptionsUnderlying::Sol)
         );
         assert!(!unsupported);
+    }
+
+    #[test]
+    fn candlestick_basis_change_keeps_trade_stream_for_trade_indicators() {
+        use crate::modal::pane::stream::{Message as StreamMessage, Modifier, ModifierKind};
+
+        let mut state = State::default();
+        state.set_content_and_streams(vec![ticker()], ContentKind::CandlestickChart);
+        assert!(
+            state
+                .update(Event::ToggleIndicator(
+                    KlineIndicator::SessionVolumeProfile.into()
+                ))
+                .is_some()
+        );
+        let has_trades = |state: &State| {
+            state
+                .streams
+                .ready_iter()
+                .is_some_and(|mut streams| streams.any(|s| matches!(s, StreamKind::Trades { .. })))
+        };
+        assert!(has_trades(&state));
+
+        state.modal = Some(Modal::StreamModifier(Modifier::new(
+            ModifierKind::Candlestick(Basis::Time(Timeframe::M15)),
+        )));
+        let _ = state.update(Event::StreamModifierChanged(StreamMessage::BasisSelected(
+            Basis::Time(Timeframe::M1),
+        )));
+
+        let streams: Vec<_> = state.streams.ready_iter().unwrap().copied().collect();
+        assert!(streams.iter().any(|s| matches!(
+            s,
+            StreamKind::Kline {
+                timeframe: Timeframe::M1,
+                ..
+            }
+        )));
+        assert!(
+            streams
+                .iter()
+                .any(|s| matches!(s, StreamKind::Trades { .. }))
+        );
     }
 }
