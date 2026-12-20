@@ -78,7 +78,10 @@ async fn fetch_spot_metadata(
             if !instrument_is_live(&item)? {
                 return Ok(None);
             }
-            if !matches!(instrument_field(&item, "quoteCcy")?, "USDT" | "USDC" | "USD") {
+            if !matches!(
+                instrument_field(&item, "quoteCcy")?,
+                "USDT" | "USDC" | "USD"
+            ) {
                 return Ok(None);
             }
             if !exchange.is_symbol_supported(symbol, true) {

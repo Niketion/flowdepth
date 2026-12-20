@@ -118,21 +118,23 @@ impl<'de> Deserialize<'de> for Config {
         }
 
         let wire = ConfigWire::deserialize(deserializer)?;
-        let trade_bubbles = wire.trade_bubbles.unwrap_or_else(|| match wire.trade_size_scale {
-            Some(Some(scale_pct)) => TradeBubbleConfig {
-                mode: TradeBubbleMode::ByVolume,
-                scale_pct: scale_pct.clamp(
-                    i32::from(*TradeBubbleConfig::SCALE.start()),
-                    i32::from(*TradeBubbleConfig::SCALE.end()),
-                ) as u16,
-                ..TradeBubbleConfig::default()
-            },
-            Some(None) => TradeBubbleConfig {
-                mode: TradeBubbleMode::Fixed,
-                ..TradeBubbleConfig::default()
-            },
-            None => TradeBubbleConfig::default(),
-        });
+        let trade_bubbles = wire
+            .trade_bubbles
+            .unwrap_or_else(|| match wire.trade_size_scale {
+                Some(Some(scale_pct)) => TradeBubbleConfig {
+                    mode: TradeBubbleMode::ByVolume,
+                    scale_pct: scale_pct.clamp(
+                        i32::from(*TradeBubbleConfig::SCALE.start()),
+                        i32::from(*TradeBubbleConfig::SCALE.end()),
+                    ) as u16,
+                    ..TradeBubbleConfig::default()
+                },
+                Some(None) => TradeBubbleConfig {
+                    mode: TradeBubbleMode::Fixed,
+                    ..TradeBubbleConfig::default()
+                },
+                None => TradeBubbleConfig::default(),
+            });
 
         Ok(Self {
             trade_size_filter: wire.trade_size_filter,
