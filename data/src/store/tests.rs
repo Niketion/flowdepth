@@ -1,3 +1,4 @@
+use super::trades::MAX_TRADE_HISTORY_ROWS;
 use super::*;
 use exchange::adapter::{Exchange, StreamKind, StreamTicksize};
 use exchange::depth::Depth;
@@ -121,6 +122,83 @@ fn trade_session_defers_backfill_and_repairs_after_disconnect() {
     assert_eq!(
         store.first_fetchable_trade_gap(ticker, first_live, now),
         Some((first_live, now))
+    );
+}
+
+#[test]
+fn trade_history_is_bounded_for_active_kline_tickers() {
+    let mut store = TickerStore::default();
+    let ticker = ticker();
+    let mut historical = FxHashSet::default();
+    historical.insert(ticker);
+    store.set_historical_trade_tickers(historical);
+    let base = UnixMs::now()
+        .saturating_sub(600_000)
+        .floor_to(Timeframe::M1);
+
+    for minute in 0..2u64 {
+        for chunk in 0..30u64 {
+            let rows: Vec<Trade> = (0..1_000u64)
+                .map(|i| {
+                    let offset = chunk * 1_000 + i;
+                    trade(
+                        base.saturating_add(minute * 60_000).saturating_add(offset),
+                        100.0 + (offset as f64) * 0.01,
+                        1.0,
+                    )
+                })
+                .collect();
+            store.push_trades(ticker, rows.into_boxed_slice());
+        }
+    }
+
+    let retained = store
+        .trades_in_range(ticker, base, base.saturating_add(120_000))
+        .count();
+    assert_eq!(retained, 30_000);
+    assert!(retained <= MAX_TRADE_HISTORY_ROWS);
+    assert_eq!(
+        store
+            .trades_in_range(ticker, base, base.saturating_add(60_000))
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn budget_reclaims_history_from_pinned_trade_entries() {
+    let mut store = TickerStore::default();
+    let ticker = ticker();
+    let mut historical = FxHashSet::default();
+    historical.insert(ticker);
+    store.set_historical_trade_tickers(historical);
+    store.set_pinned([ticker]);
+    let base = UnixMs::now()
+        .saturating_sub(120_000)
+        .floor_to(Timeframe::M1);
+
+    for chunk in 0..10u64 {
+        let rows: Vec<Trade> = (0..500u64)
+            .map(|i| {
+                let offset = chunk * 500 + i;
+                trade(base.saturating_add(offset), 100.0, 1.0)
+            })
+            .collect();
+        store.push_trades(ticker, rows.into_boxed_slice());
+    }
+    assert_eq!(
+        store
+            .trades_in_range(ticker, base, base.saturating_add(120_000))
+            .count(),
+        5_000
+    );
+
+    store.enforce_limit(None, 1);
+    assert_eq!(
+        store
+            .trades_in_range(ticker, base, base.saturating_add(120_000))
+            .count(),
+        0
     );
 }
 

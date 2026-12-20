@@ -68,7 +68,7 @@ pub struct TimeAndSales {
     sources: Vec<TickerInfo>,
     recent_trades: VecDeque<TapeTrade>,
     paused_trades_buffer: VecDeque<TapeTrade>,
-    trade_cursor: data::store::LiveTradeCursor,
+    source_cursors: std::collections::HashMap<exchange::Ticker, data::store::LiveTradeCursor>,
     hist_agg: HistAgg,
     is_paused: bool,
     max_filtered_qty: Qty,
@@ -96,7 +96,7 @@ impl TimeAndSales {
             sources: tickers.to_vec(),
             recent_trades: VecDeque::new(),
             paused_trades_buffer: VecDeque::new(),
-            trade_cursor: Default::default(),
+            source_cursors: std::collections::HashMap::new(),
             hist_agg: HistAgg::default(),
             is_paused: false,
             config: config.unwrap_or_default(),
@@ -111,21 +111,43 @@ impl TimeAndSales {
         self.sources.len() > 1
     }
 
-    /// Pull new live trade batches from the shared store in arrival order.
+    /// Pull new live trade batches for every source from the shared store in arrival order.
     pub fn sync_live(&mut self, store: &data::TickerStore) {
         let mut batches = Vec::new();
-        let mut latest = self.trade_cursor;
-        for &ticker_info in &self.sources {
-            let mut cursor = self.trade_cursor;
-            for (seq, rows) in store.live_trades(ticker_info, &mut cursor) {
-                batches.push((seq, ticker_info, rows));
-            }
-            latest = latest.max(cursor);
+        for source in self.sources.clone() {
+            self.pull_live(store, source, &mut batches);
         }
-        self.trade_cursor = latest;
         batches.sort_unstable_by_key(|&(seq, _, _)| seq);
         for (_, ticker_info, rows) in batches {
             self.insert_buffer(ticker_info, rows);
+        }
+    }
+
+    /// Pull new batches for an incoming stream using its current subscription metadata.
+    pub fn sync_live_for(&mut self, store: &data::TickerStore, ticker_info: TickerInfo) {
+        if !self
+            .sources
+            .iter()
+            .any(|source| source.ticker == ticker_info.ticker)
+        {
+            return;
+        }
+        let mut batches = Vec::new();
+        self.pull_live(store, ticker_info, &mut batches);
+        for (_, ticker_info, rows) in batches {
+            self.insert_buffer(ticker_info, rows);
+        }
+    }
+
+    fn pull_live<'a>(
+        &mut self,
+        store: &'a data::TickerStore,
+        ticker_info: TickerInfo,
+        batches: &mut Vec<(u64, TickerInfo, &'a [Trade])>,
+    ) {
+        let cursor = self.source_cursors.entry(ticker_info.ticker).or_default();
+        for (seq, rows) in store.live_trades(ticker_info, cursor) {
+            batches.push((seq, ticker_info, rows));
         }
     }
 
@@ -871,6 +893,39 @@ mod column_tests {
         );
         panel.sync_live(&store);
         assert_eq!(panel.recent_trades.len(), 3);
+    }
+
+    #[test]
+    fn live_trades_follow_subscription_metadata_key() {
+        use exchange::{Ticker, adapter::Exchange};
+
+        let old_ticker = TickerInfo::new(
+            Ticker::new("BTCUSDT", Exchange::BinanceLinear),
+            0.01,
+            0.001,
+            None,
+        );
+        let current_ticker = TickerInfo::new(
+            Ticker::new("BTCUSDT", Exchange::BinanceLinear),
+            0.05,
+            0.01,
+            None,
+        );
+        assert_ne!(old_ticker, current_ticker);
+
+        let mut store = data::TickerStore::default();
+        let mut panel = TimeAndSales::new(None, &[old_ticker]);
+        store.push_trades(
+            current_ticker,
+            vec![tape_trade(UnixMs::now().saturating_sub(500), 102.0, 3.0)].into_boxed_slice(),
+        );
+        panel.sync_live_for(&store, current_ticker);
+
+        assert_eq!(panel.recent_trades.len(), 1);
+        assert_eq!(
+            panel.recent_trades.back().unwrap().ticker_info(),
+            current_ticker
+        );
     }
 
     #[test]

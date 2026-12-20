@@ -491,6 +491,7 @@ impl HeatmapShader {
     pub fn sync_live_trades(
         &mut self,
         store: &data::TickerStore,
+        ticker_info: TickerInfo,
         update_t: UnixMs,
         floor: data::store::LiveTradeCursor,
     ) {
@@ -498,7 +499,7 @@ impl HeatmapShader {
             self.live_trade_cursor = floor;
         }
         let batches: Vec<&[Trade]> = store
-            .live_trades(self.ticker_info, &mut self.live_trade_cursor)
+            .live_trades(ticker_info, &mut self.live_trade_cursor)
             .map(|(_, rows)| rows)
             .collect();
         for rows in batches {

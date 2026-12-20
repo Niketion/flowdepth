@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 pub(super) const DISCONNECT_REPAIR_OVERLAP_MS: u64 = 2_000;
+pub(super) const MAX_TRADE_HISTORY_ROWS: usize = 50_000;
 
 /// Position between executions, stable across edits to earlier milliseconds.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -124,14 +125,31 @@ impl StoredTrades {
         *total -= before - self.live.bytes;
     }
 
+    pub(super) fn trim_history(&mut self, total: &mut usize, limit: usize, generation: u64) {
+        if *total <= limit || self.history.minutes.is_empty() {
+            return;
+        }
+        let before = self.history.byte_size();
+        while *total > limit {
+            let Some(&minute) = self.history.minutes.keys().next() else {
+                break;
+            };
+            let Some(block) = self.history.minutes.remove(&minute) else {
+                break;
+            };
+            self.history.rows = self.history.rows.saturating_sub(block.rows.len());
+            *total = total.saturating_sub(block.byte_size());
+        }
+        if self.history.minutes.is_empty() {
+            self.history = TradeHistory::default();
+        } else if self.history.byte_size() < before {
+            let generation = generation.max(self.history.revision.generation.saturating_add(1));
+            self.history.reset_revision(generation);
+        }
+    }
+
     pub(super) fn approx_bytes(&self) -> usize {
-        self.live.bytes
-            + self
-                .history
-                .minutes
-                .values()
-                .map(TradeMinute::byte_size)
-                .sum::<usize>()
+        self.live.bytes + self.history.byte_size()
     }
 }
 
@@ -205,12 +223,53 @@ impl LiveTradeBuffer {
 #[derive(Debug, Default)]
 pub(super) struct TradeHistory {
     pub(super) minutes: BTreeMap<UnixMs, TradeMinute>,
+    rows: usize,
     session: LiveTradeSession,
     revision: TradeRevision,
     pub(super) initial_generation: u64,
 }
 
 impl TradeHistory {
+    fn byte_size(&self) -> usize {
+        self.minutes
+            .values()
+            .map(TradeMinute::byte_size)
+            .sum::<usize>()
+    }
+
+    fn trim_rows(&mut self, max_rows: usize, generation: u64) -> usize {
+        if self.rows <= max_rows {
+            return 0;
+        }
+        let before = self.byte_size();
+        while self.rows > max_rows {
+            let Some((minute, block_rows)) = self
+                .minutes
+                .iter()
+                .next()
+                .map(|(&minute, block)| (minute, block.rows.len()))
+            else {
+                break;
+            };
+            let excess = self.rows - max_rows;
+            if self.minutes.len() > 1 || block_rows <= excess {
+                self.rows -= block_rows;
+                self.minutes.remove(&minute);
+            } else {
+                let block = self.minutes.get_mut(&minute).expect("minute exists");
+                block.rows.drain(..excess);
+                block.last_edit_generation = generation.max(block.last_edit_generation);
+                self.rows -= excess;
+            }
+        }
+        let freed = before.saturating_sub(self.byte_size());
+        if freed > 0 || self.rows <= max_rows {
+            let generation = generation.max(self.revision.generation.saturating_add(1));
+            self.reset_revision(generation);
+        }
+        freed
+    }
+
     fn initialize(&mut self, generation: u64) {
         // A recreated ticker must invalidate cursors from its previous lifetime.
         if self.revision.generation == 0 {
@@ -294,6 +353,7 @@ impl TradeHistory {
                     offset_in_ms,
                 });
             }
+            self.rows += 1;
         }
 
         if let Some((batch_min, batch_max)) = batch_bounds {
@@ -413,8 +473,11 @@ impl TradeHistory {
                     && lo == rows.len()
                     && revision.tail.is_none_or(|tail| tail.time < sub_from);
 
+                let old_len = hi - lo;
+                let new_len = incoming_slice.len();
                 let block = self.minutes.entry(minute).or_default();
                 block.rows.splice(lo..hi, incoming_slice.iter().copied());
+                self.rows = self.rows + new_len - old_len;
                 if pure_tail_append {
                     revision.tail = block.tail();
                 } else {
@@ -758,6 +821,10 @@ impl TickerStore {
                 .trades
                 .history
                 .insert_history(generation, from, to, rows);
+            entry
+                .trades
+                .history
+                .trim_rows(MAX_TRADE_HISTORY_ROWS, generation);
         }
     }
 
@@ -776,6 +843,7 @@ impl TickerStore {
         if trades.retain_history {
             trades.history.initialize(seq);
             trades.history.append_trades(seq, batch.iter().copied());
+            trades.history.trim_rows(MAX_TRADE_HISTORY_ROWS, seq);
         }
         trades.live.push(LiveBatch {
             seq,

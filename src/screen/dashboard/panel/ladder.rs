@@ -121,13 +121,14 @@ impl Ladder {
     pub fn sync_live_trades(
         &mut self,
         store: &data::TickerStore,
+        ticker_info: TickerInfo,
         floor: data::store::LiveTradeCursor,
     ) {
         if self.live_trade_cursor == data::store::LiveTradeCursor::default() {
             self.live_trade_cursor = floor;
         }
         let batches: Vec<&[Trade]> = store
-            .live_trades(self.ticker_info, &mut self.live_trade_cursor)
+            .live_trades(ticker_info, &mut self.live_trade_cursor)
             .map(|(_, rows)| rows)
             .collect();
         for rows in batches {
@@ -1059,14 +1060,41 @@ mod tests {
         );
 
         let mut panel = Ladder::new(None, ticker, price_step());
-        panel.sync_live_trades(&store, floor);
+        panel.sync_live_trades(&store, ticker, floor);
         assert_eq!(
             panel.trades.price_range(),
             Some((Price::from_f64(100.0), Price::from_f64(100.0)))
         );
 
         // A second sync without new batches keeps the same trades.
-        panel.sync_live_trades(&store, floor);
+        panel.sync_live_trades(&store, ticker, floor);
+        assert_eq!(
+            panel.trades.price_range(),
+            Some((Price::from_f64(100.0), Price::from_f64(100.0)))
+        );
+    }
+
+    #[test]
+    fn sync_live_trades_reads_subscription_metadata_key() {
+        let old_ticker = ticker();
+        let current_ticker = TickerInfo::new(
+            exchange::Ticker::new("BTCUSDT", old_ticker.exchange()),
+            0.05,
+            0.01,
+            None,
+        );
+        assert_ne!(old_ticker, current_ticker);
+
+        let mut store = TickerStore::default();
+        let now = UnixMs::now();
+        let floor = store.live_trade_cursor();
+        store.push_trades(
+            current_ticker,
+            vec![trade(now.saturating_sub(1_000), 100.0, 2.0)].into_boxed_slice(),
+        );
+
+        let mut panel = Ladder::new(None, old_ticker, price_step());
+        panel.sync_live_trades(&store, current_ticker, floor);
         assert_eq!(
             panel.trades.price_range(),
             Some((Price::from_f64(100.0), Price::from_f64(100.0)))

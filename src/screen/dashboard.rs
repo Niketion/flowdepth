@@ -2667,52 +2667,14 @@ impl Dashboard {
                     state.notifications.push(Toast::error(err.to_string()));
                 }
                 chart::Action::RequestFetch(reqs) => {
-                    let pane_id = state.unique_id();
-                    let ready_streams = state
-                        .streams
-                        .ready_iter()
-                        .map(|iter| iter.copied().collect::<Vec<_>>())
-                        .unwrap_or_default();
-
-                    for req in &reqs {
-                        if let Some(entry) = trade_fetch_entry(
-                            pane_id,
-                            req.req_id,
-                            req.fetch,
-                            req.stream,
-                            &ready_streams,
-                            dispatch_cursor,
-                        ) {
-                            pending_trade_fetches.push(entry);
-                        }
-                    }
-
-                    // Get chart generation for stale detection
-                    let chart_generation =
-                        if let pane::Content::Kline { chart: Some(c), .. } = &state.content {
-                            c.current_generation()
-                        } else {
-                            0
-                        };
-
-                    let fetch_tasks = fetcher::request_fetch_many(
+                    tasks.push(queue_pane_fetch(
+                        state,
+                        reqs,
                         data_sources,
-                        pane_id,
-                        &ready_streams,
                         self.layout_id,
-                        reqs.into_iter().map(|r| (r.req_id, r.fetch, r.stream)),
-                        |handle| {
-                            if let pane::Content::Kline { chart, .. } = &mut state.content
-                                && let Some(c) = chart
-                            {
-                                c.set_handle(handle);
-                            }
-                        },
-                        chart_generation,
-                    )
-                    .map(Message::from);
-
-                    tasks.push(fetch_tasks);
+                        dispatch_cursor,
+                        &mut pending_trade_fetches,
+                    ));
                 }
                 chart::Action::RequestPalette => {
                     tasks.push(Task::done(Message::RequestPalette));
@@ -3153,6 +3115,7 @@ impl Dashboard {
             ..
         } = self;
         let store = market.store();
+        let ticker_info = stream.ticker_info();
         let sync_pane = |pane_state: &mut pane::State| {
             if !pane_state.matches_stream(stream) {
                 return;
@@ -3160,15 +3123,17 @@ impl Dashboard {
             match &mut pane_state.content {
                 pane::Content::Kline {
                     chart: Some(chart), ..
-                } => chart.sync_live_trades(store, floor),
+                } => chart.sync_live_trades(store, ticker_info, floor),
                 pane::Content::Heatmap {
                     chart: Some(chart), ..
-                } => chart.sync_live_trades(store, update_t, floor),
+                } => chart.sync_live_trades(store, ticker_info, update_t, floor),
                 pane::Content::ShaderHeatmap {
                     chart: Some(chart), ..
-                } => chart.sync_live_trades(store, update_t, floor),
-                pane::Content::Ladder(Some(panel)) => panel.sync_live_trades(store, floor),
-                pane::Content::TimeAndSales(Some(panel)) => panel.sync_live(store),
+                } => chart.sync_live_trades(store, ticker_info, update_t, floor),
+                pane::Content::Ladder(Some(panel)) => {
+                    panel.sync_live_trades(store, ticker_info, floor)
+                }
+                pane::Content::TimeAndSales(Some(panel)) => panel.sync_live_for(store, ticker_info),
                 _ => {}
             }
         };
@@ -3700,6 +3665,59 @@ impl Dashboard {
             "reconnect_gap",
         )
     }
+}
+
+fn queue_pane_fetch(
+    state: &mut pane::State,
+    reqs: Vec<fetcher::FetchSpec>,
+    data_sources: &DataSources,
+    layout_id: uuid::Uuid,
+    dispatch_cursor: data::store::LiveTradeCursor,
+    pending_trade_fetches: &mut Vec<((uuid::Uuid, uuid::Uuid), PendingTradeFetch)>,
+) -> Task<Message> {
+    let pane_id = state.unique_id();
+    let ready_streams = state
+        .streams
+        .ready_iter()
+        .map(|iter| iter.copied().collect::<Vec<_>>())
+        .unwrap_or_default();
+
+    for req in &reqs {
+        if let Some(entry) = trade_fetch_entry(
+            pane_id,
+            req.req_id,
+            req.fetch,
+            req.stream,
+            &ready_streams,
+            dispatch_cursor,
+        ) {
+            pending_trade_fetches.push(entry);
+        }
+    }
+
+    // Get chart generation for stale detection
+    let chart_generation = if let pane::Content::Kline { chart: Some(c), .. } = &state.content {
+        c.current_generation()
+    } else {
+        0
+    };
+
+    fetcher::request_fetch_many(
+        data_sources,
+        pane_id,
+        &ready_streams,
+        layout_id,
+        reqs.into_iter().map(|r| (r.req_id, r.fetch, r.stream)),
+        |handle| {
+            if let pane::Content::Kline { chart, .. } = &mut state.content
+                && let Some(c) = chart
+            {
+                c.set_handle(handle);
+            }
+        },
+        chart_generation,
+    )
+    .map(Message::from)
 }
 
 fn trade_ticker(stream: Option<StreamKind>, ready_streams: &[StreamKind]) -> Option<TickerInfo> {

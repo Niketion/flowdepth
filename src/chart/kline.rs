@@ -604,14 +604,14 @@ impl KlineChart {
     pub fn sync_live_trades(
         &mut self,
         store: &data::TickerStore,
+        ticker_info: TickerInfo,
         floor: data::store::LiveTradeCursor,
     ) {
         if self.live_trade_cursor == data::store::LiveTradeCursor::default() {
             self.live_trade_cursor = floor;
         }
-        let ticker = self.chart.ticker_info;
         let batches: Vec<&[Trade]> = store
-            .live_trades(ticker, &mut self.live_trade_cursor)
+            .live_trades(ticker_info, &mut self.live_trade_cursor)
             .map(|(_, rows)| rows)
             .collect();
         for rows in batches {
