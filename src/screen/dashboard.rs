@@ -2392,18 +2392,13 @@ impl Dashboard {
             .for_each(|(_, _, pane_state)| {
                 if pane_state.matches_stream(stream) {
                     matched_panes += 1;
-                    match &mut pane_state.content {
-                        pane::Content::Kline { chart: Some(c), .. } => {
-                            c.update_latest_kline(kline, received_at);
-                        }
-                        pane::Content::Comparison(Some(c)) => {
-                            c.update_latest_kline(&stream.ticker_info(), kline);
-                        }
-                        _ => {}
+                    if let pane::Content::Comparison(Some(c)) = &mut pane_state.content {
+                        c.update_latest_kline(&stream.ticker_info(), kline);
                     }
                     found_match = true;
                 }
             });
+        self.sync_klines_from_store(stream, received_at);
 
         log::trace!(
             "KLINE LiveRoute | stream={} kline_t={} prev_last_live_t={} new_last_live_t={} matched_panes={matched_panes}",
@@ -2452,11 +2447,6 @@ impl Dashboard {
                                 c.insert_depth(depth.as_ref(), update_t);
                             }
                         }
-                        pane::Content::Ladder(panel) => {
-                            if let Some(panel) = panel {
-                                panel.insert_depth(depth.as_ref(), update_t);
-                            }
-                        }
                         pane::Content::Gex {
                             chart: Some(chart), ..
                         } => {
@@ -2469,6 +2459,8 @@ impl Dashboard {
                     found_match = true;
                 }
             });
+
+        self.sync_ladders_depth(stream);
 
         log::trace!(
             "DATA DepthRoute | stream={} update_t={} matched_panes={matched_panes}",
@@ -2569,6 +2561,7 @@ impl Dashboard {
         }
         let new_last_live_t = self.last_live_t.get(stream).copied();
 
+        let live_trade_floor = self.market.store().live_trade_cursor();
         let mut found_match = false;
         let mut matched_panes = 0usize;
         let mut content_updates = Vec::new();
@@ -2577,34 +2570,20 @@ impl Dashboard {
             .for_each(|(_, _, pane_state)| {
                 if pane_state.matches_stream(stream) {
                     matched_panes += 1;
-                    match &mut pane_state.content {
-                        pane::Content::Heatmap { chart, .. } => {
-                            if let Some(c) = chart {
-                                c.insert_trades(&buffer, update_t);
-                                content_updates.push("Heatmap");
-                            }
+                    match &pane_state.content {
+                        pane::Content::Heatmap { chart: Some(_), .. } => {
+                            content_updates.push("Heatmap");
                         }
-                        pane::Content::ShaderHeatmap { chart, .. } => {
-                            if let Some(c) = chart {
-                                c.insert_trades(&buffer, update_t);
-                                content_updates.push("ShaderHeatmap");
-                            }
+                        pane::Content::ShaderHeatmap { chart: Some(_), .. } => {
+                            content_updates.push("ShaderHeatmap");
                         }
-                        pane::Content::Kline { chart, .. } => {
-                            if let Some(c) = chart {
-                                c.insert_trades(&buffer);
-                                content_updates.push("Kline");
-                            }
+                        pane::Content::Kline { chart: Some(_), .. } => {
+                            content_updates.push("Kline");
                         }
                         pane::Content::TimeAndSales(_) => {
                             // Live trades are pulled from the shared store after ingestion.
                         }
-                        pane::Content::Ladder(panel) => {
-                            if let Some(p) = panel {
-                                p.insert_trades(&buffer);
-                                content_updates.push("Ladder");
-                            }
-                        }
+                        pane::Content::Ladder(Some(_)) => content_updates.push("Ladder"),
                         _ => {
                             log::error!("No chart found for the stream: {stream:?}");
                         }
@@ -2638,7 +2617,7 @@ impl Dashboard {
             self.refresh_streams(main_window)
         };
         self.market.push_trades(stream.ticker_info(), buffer);
-        self.sync_timeandsales();
+        self.sync_panes_after_trades(stream, update_t, live_trade_floor);
         task
     }
 
@@ -3103,7 +3082,7 @@ impl Dashboard {
         }
     }
 
-    fn sync_timeandsales(&mut self) {
+    fn sync_klines_from_store(&mut self, stream: &StreamKind, received_at: UnixMs) {
         let Self {
             panes,
             popout,
@@ -3112,8 +3091,85 @@ impl Dashboard {
         } = self;
         let store = market.store();
         let sync_pane = |pane_state: &mut pane::State| {
-            if let pane::Content::TimeAndSales(Some(panel)) = &mut pane_state.content {
-                panel.sync_live(store);
+            if !pane_state.matches_stream(stream) {
+                return;
+            }
+            if let pane::Content::Kline {
+                chart: Some(chart), ..
+            } = &mut pane_state.content
+            {
+                chart.sync_live_kline(store, received_at);
+            }
+        };
+        for (_, state) in panes.iter_mut() {
+            sync_pane(state);
+        }
+        for (popout_state, _) in popout.values_mut() {
+            for (_, state) in popout_state.iter_mut() {
+                sync_pane(state);
+            }
+        }
+    }
+
+    fn sync_ladders_depth(&mut self, stream: &StreamKind) {
+        let Some(subscription) = data::store::DepthSubscription::from_stream(stream) else {
+            return;
+        };
+        let Self {
+            panes,
+            popout,
+            market,
+            ..
+        } = self;
+        let store = market.store();
+        let sync_pane = |pane_state: &mut pane::State| {
+            if !pane_state.matches_stream(stream) {
+                return;
+            }
+            if let pane::Content::Ladder(Some(panel)) = &mut pane_state.content {
+                panel.sync_depth(store, subscription);
+            }
+        };
+        for (_, state) in panes.iter_mut() {
+            sync_pane(state);
+        }
+        for (popout_state, _) in popout.values_mut() {
+            for (_, state) in popout_state.iter_mut() {
+                sync_pane(state);
+            }
+        }
+    }
+
+    fn sync_panes_after_trades(
+        &mut self,
+        stream: &StreamKind,
+        update_t: UnixMs,
+        floor: data::store::LiveTradeCursor,
+    ) {
+        let Self {
+            panes,
+            popout,
+            market,
+            ..
+        } = self;
+        let store = market.store();
+        let sync_pane = |pane_state: &mut pane::State| {
+            if !pane_state.matches_stream(stream) {
+                return;
+            }
+            match &mut pane_state.content {
+                pane::Content::Kline {
+                    chart: Some(chart), ..
+                } => chart.sync_live_trades(store, floor),
+                pane::Content::Heatmap {
+                    chart: Some(chart), ..
+                } => chart.sync_live_trades(store, update_t, floor),
+                pane::Content::ShaderHeatmap {
+                    chart: Some(chart), ..
+                } => chart.sync_live_trades(store, update_t, floor),
+                pane::Content::Ladder(Some(panel)) => panel.sync_live_trades(store, floor),
+                pane::Content::TimeAndSales(Some(panel)) => panel.sync_live(store),
+                _ => {}
             }
         };
         for (_, state) in panes.iter_mut() {

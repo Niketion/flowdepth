@@ -298,6 +298,9 @@ pub struct KlineChart {
     chart: ViewState,
     data_source: PlotData<KlineDataPoint>,
     raw_trades: Vec<Trade>,
+    live_trade_cursor: data::store::LiveTradeCursor,
+    store_candles: Option<data::store::Candles>,
+    store_candles_key: Option<(TickerInfo, exchange::Timeframe)>,
     /// Latest timestamp backed by market data retained by this chart.
     ///
     /// Live trades advance this with their exchange timestamps. Live kline
@@ -460,6 +463,9 @@ impl KlineChart {
                     visual_config,
                     data_source,
                     raw_trades,
+                    live_trade_cursor: data::store::LiveTradeCursor::default(),
+                    store_candles: None,
+                    store_candles_key: None,
                     latest_market_data_time,
                     raw_trades_pruned: false,
                     live_trade_buckets: FxHashSet::default(),
@@ -543,6 +549,9 @@ impl KlineChart {
                     visual_config,
                     data_source,
                     raw_trades,
+                    live_trade_cursor: data::store::LiveTradeCursor::default(),
+                    store_candles: None,
+                    store_candles_key: None,
                     latest_market_data_time,
                     raw_trades_pruned: false,
                     live_trade_buckets: FxHashSet::default(),
@@ -569,6 +578,44 @@ impl KlineChart {
                     drawings: drawing::DrawingState::default(),
                 }
             }
+        }
+    }
+
+    pub fn sync_live_kline(&mut self, store: &data::TickerStore, received_at: UnixMs) {
+        let PlotData::TimeBased(timeseries) = &self.data_source else {
+            return;
+        };
+        let ticker = self.chart.ticker_info;
+        let timeframe = timeseries.interval;
+        if self.store_candles_key != Some((ticker, timeframe)) {
+            self.store_candles_key = Some((ticker, timeframe));
+            self.store_candles = None;
+        }
+        let change = store.refresh_candles(ticker, timeframe, &mut self.store_candles);
+        if change == data::store::CandleChange::Unchanged {
+            return;
+        }
+        let Some(latest) = self.store_candles.as_ref().map(|candles| candles.latest) else {
+            return;
+        };
+        self.update_latest_kline(&latest, received_at);
+    }
+
+    pub fn sync_live_trades(
+        &mut self,
+        store: &data::TickerStore,
+        floor: data::store::LiveTradeCursor,
+    ) {
+        if self.live_trade_cursor == data::store::LiveTradeCursor::default() {
+            self.live_trade_cursor = floor;
+        }
+        let ticker = self.chart.ticker_info;
+        let batches: Vec<&[Trade]> = store
+            .live_trades(ticker, &mut self.live_trade_cursor)
+            .map(|(_, rows)| rows)
+            .collect();
+        for rows in batches {
+            self.insert_trades(rows);
         }
     }
 

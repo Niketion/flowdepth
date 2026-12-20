@@ -73,6 +73,8 @@ pub struct Ladder {
     trades: TradeStore,
     pending_tick_size: Option<PriceStep>,
     raw_price_spread: Option<Price>,
+    depth_cursor: data::store::DepthCursor,
+    live_trade_cursor: data::store::LiveTradeCursor,
 }
 
 impl Ladder {
@@ -89,6 +91,47 @@ impl Ladder {
             orderbook: [GroupedDepth::new(), GroupedDepth::new()],
             raw_price_spread: None,
             pending_tick_size: None,
+            depth_cursor: data::store::DepthCursor::default(),
+            live_trade_cursor: data::store::LiveTradeCursor::default(),
+        }
+    }
+
+    pub fn sync_depth(
+        &mut self,
+        store: &data::TickerStore,
+        subscription: data::store::DepthSubscription,
+    ) {
+        let changed = {
+            let Some(view) = store.depth_history(subscription) else {
+                return;
+            };
+            !matches!(
+                view.changes(&mut self.depth_cursor),
+                data::store::DepthChanges::Unchanged
+            )
+        };
+        if !changed {
+            return;
+        }
+        if let Some((depth, _, time)) = store.depth(subscription) {
+            self.insert_depth(depth.as_ref(), time);
+        }
+    }
+
+    pub fn sync_live_trades(
+        &mut self,
+        store: &data::TickerStore,
+        floor: data::store::LiveTradeCursor,
+    ) {
+        if self.live_trade_cursor == data::store::LiveTradeCursor::default() {
+            self.live_trade_cursor = floor;
+        }
+        let batches: Vec<&[Trade]> = store
+            .live_trades(self.ticker_info, &mut self.live_trade_cursor)
+            .map(|(_, rows)| rows)
+            .collect();
+        for rows in batches {
+            self.insert_trades(rows);
         }
     }
 
@@ -921,5 +964,112 @@ impl PriceGrid {
 
     fn top_y(idx: i32) -> f32 {
         (idx as f32) * ROW_HEIGHT - ROW_HEIGHT * 0.5
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use data::store::{DepthRetention, DepthSubscription, TickerStore};
+    use exchange::PushFrequency;
+    use exchange::adapter::{Exchange, StreamTicksize};
+    use exchange::{Ticker, Timeframe};
+    use rustc_hash::FxHashMap;
+    use std::sync::Arc;
+
+    fn ticker() -> TickerInfo {
+        TickerInfo::new(
+            Ticker::new("BTCUSDT", Exchange::BinanceLinear),
+            0.01,
+            0.001,
+            None,
+        )
+    }
+
+    fn price_step() -> PriceStep {
+        PriceStep {
+            units: Price::from_f64(0.01).units,
+        }
+    }
+
+    fn trade(time: UnixMs, price: f64, qty: f64) -> Trade {
+        Trade {
+            id: None,
+            time,
+            is_sell: false,
+            price: Price::from_f64(price),
+            qty: Qty::from_f64(qty),
+        }
+    }
+
+    #[test]
+    fn sync_depth_pulls_latest_from_store() {
+        let ticker = ticker();
+        let subscription = DepthSubscription {
+            ticker_info: ticker,
+            depth_aggr: StreamTicksize::Client,
+            push_freq: PushFrequency::ServerDefault,
+        };
+        let mut store = TickerStore::default();
+        let mut active = FxHashMap::default();
+        active.insert(subscription, DepthRetention::Live);
+        store.set_depth_subscriptions(active);
+
+        let t0 = UnixMs::now().floor_to(Timeframe::MS500);
+        let mut depth = Depth::default();
+        depth
+            .bids
+            .insert(Price::from_f64(100.0), Qty::from_f64(1.0));
+        depth
+            .asks
+            .insert(Price::from_f64(100.5), Qty::from_f64(2.0));
+        store.insert_depth(subscription, Arc::new(depth.clone()), t0);
+
+        let mut panel = Ladder::new(None, ticker, price_step());
+        panel.sync_depth(&store, subscription);
+        assert_eq!(panel.last_exchange_ts_ms, Some(t0));
+
+        // No new depth update means no re-apply.
+        panel.sync_depth(&store, subscription);
+        assert_eq!(panel.last_exchange_ts_ms, Some(t0));
+
+        let t1 = t0.saturating_add(500);
+        depth
+            .bids
+            .insert(Price::from_f64(100.0), Qty::from_f64(3.0));
+        store.insert_depth(subscription, Arc::new(depth), t1);
+        panel.sync_depth(&store, subscription);
+        assert_eq!(panel.last_exchange_ts_ms, Some(t1));
+    }
+
+    #[test]
+    fn sync_live_trades_starts_at_dispatch_floor() {
+        let ticker = ticker();
+        let mut store = TickerStore::default();
+        let now = UnixMs::now();
+
+        store.push_trades(
+            ticker,
+            vec![trade(now.saturating_sub(2_000), 99.0, 1.0)].into_boxed_slice(),
+        );
+        let floor = store.live_trade_cursor();
+        store.push_trades(
+            ticker,
+            vec![trade(now.saturating_sub(1_000), 100.0, 2.0)].into_boxed_slice(),
+        );
+
+        let mut panel = Ladder::new(None, ticker, price_step());
+        panel.sync_live_trades(&store, floor);
+        assert_eq!(
+            panel.trades.price_range(),
+            Some((Price::from_f64(100.0), Price::from_f64(100.0)))
+        );
+
+        // A second sync without new batches keeps the same trades.
+        panel.sync_live_trades(&store, floor);
+        assert_eq!(
+            panel.trades.price_range(),
+            Some((Price::from_f64(100.0), Price::from_f64(100.0)))
+        );
     }
 }

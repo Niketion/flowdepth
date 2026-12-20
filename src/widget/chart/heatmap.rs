@@ -87,6 +87,7 @@ pub struct HeatmapShader {
     pub basis: Basis,
     pub ticker_info: TickerInfo,
     pub config: data::chart::heatmap::Config,
+    live_trade_cursor: data::store::LiveTradeCursor,
     trades: TimeSeries<HeatmapDataPoint>,
     depth_history: HistoricalDepth,
 
@@ -138,6 +139,7 @@ impl HeatmapShader {
             step,
             basis,
             ticker_info,
+            live_trade_cursor: data::store::LiveTradeCursor::default(),
             trades,
             latest_time: None,
             base_price: None,
@@ -483,6 +485,24 @@ impl HeatmapShader {
         if self.anchor.effective_base_price(self.base_price) != prev_effective_base {
             self.refresh_y_axis_gutter();
             self.canvas_invalidation.mark_axis_y();
+        }
+    }
+
+    pub fn sync_live_trades(
+        &mut self,
+        store: &data::TickerStore,
+        update_t: UnixMs,
+        floor: data::store::LiveTradeCursor,
+    ) {
+        if self.live_trade_cursor == data::store::LiveTradeCursor::default() {
+            self.live_trade_cursor = floor;
+        }
+        let batches: Vec<&[Trade]> = store
+            .live_trades(self.ticker_info, &mut self.live_trade_cursor)
+            .map(|(_, rows)| rows)
+            .collect();
+        for rows in batches {
+            self.insert_trades(rows, update_t);
         }
     }
 
