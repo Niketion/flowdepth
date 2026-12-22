@@ -259,12 +259,14 @@ pub fn calculate_gex_at(
         })
         .filter(|strike| strike.put_gex_1pct < 0.0)
         .map(|strike| strike.strike);
+    let compute_flip = config.sign_model == GexSignModel::CallPutOiProxy;
     let (scenario_curve, proxy_flip) = build_scenario_curve(
         &selected,
         chain.source_spot,
         calculated_at,
         config.price_range_percent,
         config.scenario_resolution.samples(),
+        compute_flip,
     );
     let gamma_flip = (config.sign_model == GexSignModel::CallPutOiProxy)
         .then_some(proxy_flip)
@@ -444,6 +446,58 @@ pub fn absolute_gamma_per_contract_1pct(gamma: f64, contract_size: f64, spot: f6
     (value.is_finite() && value >= 0.0).then_some(value)
 }
 
+/// Computes contract GEX and vega from a single Black-Scholes pass.
+///
+/// Returns `None` when either value is invalid, matching the separate
+/// `contract_gex`/`black_scholes_vega` validation rules.
+pub(super) fn contract_gamma_and_vega(
+    contract: &RawOptionContractSnapshot,
+    spot: f64,
+    calculated_at: UnixMs,
+) -> Option<(f64, f64)> {
+    let years = years_to_expiry(contract.instrument.expiration_timestamp, calculated_at)?;
+    let volatility = iv_percent_to_decimal(contract.market.mark_iv_percent)?;
+    let strike = contract.instrument.strike;
+    let rate = contract.market.interest_rate;
+    if ![spot, strike, years, rate, volatility]
+        .iter()
+        .all(|value| value.is_finite())
+        || spot <= 0.0
+        || strike <= 0.0
+        || years <= 0.0
+        || volatility <= 0.0
+        || volatility > MAX_VOLATILITY
+    {
+        return None;
+    }
+    let sqrt_time = years.sqrt();
+    let denominator = volatility * sqrt_time;
+    if denominator <= MIN_DENOMINATOR {
+        return None;
+    }
+    let d1 = ((spot / strike).ln() + (rate + 0.5 * volatility * volatility) * years) / denominator;
+    let pdf = normal_pdf(d1)?;
+    let vega = spot * pdf * sqrt_time;
+    if !vega.is_finite() || vega < 0.0 {
+        return None;
+    }
+    let gamma_denominator = spot * denominator;
+    if gamma_denominator <= MIN_DENOMINATOR {
+        return None;
+    }
+    let gamma = pdf / gamma_denominator;
+    if !gamma.is_finite() || gamma < 0.0 {
+        return None;
+    }
+    let gex = gamma
+        * contract.market.open_interest_underlying
+        * contract.instrument.contract_size
+        * spot
+        * spot
+        * 0.01;
+    (gex.is_finite() && gex >= 0.0).then_some((gex, vega))
+}
+
 pub(super) fn current_contract_gamma(
     contract: &RawOptionContractSnapshot,
     spot: f64,
@@ -479,27 +533,102 @@ pub(super) fn gamma_provenance(native: usize, derived: usize) -> GexGammaProvena
     }
 }
 
+#[cfg(test)]
 pub(super) fn proxy_total_at_price(
     contracts: &[&RawOptionContractSnapshot],
     price: f64,
     now: UnixMs,
 ) -> Option<f64> {
-    proxy_totals_at_price(contracts, price, now).map(|(net, _)| net)
+    if !price.is_finite() || price <= 0.0 {
+        return None;
+    }
+    let prepared = prepare_scenario_contracts(contracts, now);
+    let ln_price = price.ln();
+    if !ln_price.is_finite() {
+        return None;
+    }
+    scenario_totals_at_price(&prepared, price, ln_price).map(|(net, _)| net)
 }
 
-fn proxy_totals_at_price(
+struct ScenarioContract {
+    ln_strike: f64,
+    right: OptionRight,
+    open_interest: f64,
+    contract_size: f64,
+    denominator: f64,
+    drift: f64,
+}
+
+fn prepare_scenario_contracts(
     contracts: &[&RawOptionContractSnapshot],
-    price: f64,
     now: UnixMs,
+) -> Vec<ScenarioContract> {
+    contracts
+        .iter()
+        .filter_map(|contract| {
+            let strike = contract.instrument.strike;
+            let years = years_to_expiry(contract.instrument.expiration_timestamp, now)?;
+            let volatility = iv_percent_to_decimal(contract.market.mark_iv_percent)?;
+            let rate = contract.market.interest_rate;
+            if !strike.is_finite() || strike <= 0.0 || !rate.is_finite() {
+                return None;
+            }
+            let sqrt_time = years.sqrt();
+            let denominator = volatility * sqrt_time;
+            if denominator <= MIN_DENOMINATOR {
+                return None;
+            }
+            let drift = (rate + 0.5 * volatility * volatility) * years;
+            let ln_strike = strike.ln();
+            if !drift.is_finite() || !ln_strike.is_finite() {
+                return None;
+            }
+            Some(ScenarioContract {
+                ln_strike,
+                right: contract.instrument.right,
+                open_interest: contract.market.open_interest_underlying,
+                contract_size: contract.instrument.contract_size,
+                denominator,
+                drift,
+            })
+        })
+        .collect()
+}
+
+fn scenario_totals_at_price(
+    contracts: &[ScenarioContract],
+    price: f64,
+    ln_price: f64,
 ) -> Option<(f64, f64)> {
+    if !price.is_finite() || price <= 0.0 || !ln_price.is_finite() {
+        return None;
+    }
     let mut net = 0.0;
     let mut absolute = 0.0;
     let mut valid = 0usize;
+    let sqrt_two_pi = (2.0 * PI).sqrt();
     for contract in contracts {
-        let Some(gex) = contract_gex(contract, price, now) else {
+        let gamma_denominator = price * contract.denominator;
+        if gamma_denominator <= MIN_DENOMINATOR {
             continue;
-        };
-        net += match contract.instrument.right {
+        }
+        let d1 = (ln_price - contract.ln_strike + contract.drift) / contract.denominator;
+        if !d1.is_finite() {
+            continue;
+        }
+        let pdf = (-0.5 * d1 * d1).exp() / sqrt_two_pi;
+        if !pdf.is_finite() {
+            continue;
+        }
+        let gamma = pdf / gamma_denominator;
+        if !gamma.is_finite() || gamma < 0.0 {
+            continue;
+        }
+        let gex = gamma * contract.open_interest * contract.contract_size * price * price * 0.01;
+        if !gex.is_finite() || gex < 0.0 {
+            continue;
+        }
+        net += match contract.right {
             OptionRight::Call => gex,
             OptionRight::Put => -gex,
         };
@@ -515,8 +644,13 @@ fn build_scenario_curve(
     now: UnixMs,
     range_percent: f64,
     point_count: usize,
+    compute_flip: bool,
 ) -> (Vec<GexScenarioPoint>, Option<f64>) {
     if contracts.is_empty() || !spot.is_finite() || spot <= 0.0 || point_count < 2 {
+        return (Vec::new(), None);
+    }
+    let prepared = prepare_scenario_contracts(contracts, now);
+    if prepared.is_empty() {
         return (Vec::new(), None);
     }
     let fraction = (range_percent.max(DEFAULT_FLIP_RANGE_PERCENT) / 100.0).min(0.95);
@@ -526,7 +660,9 @@ fn build_scenario_curve(
     let curve = (0..point_count)
         .filter_map(|index| {
             let price = low + step * index as f64;
-            let (net_gex_1pct, absolute_gex_1pct) = proxy_totals_at_price(contracts, price, now)?;
+            let ln_price = price.ln();
+            let (net_gex_1pct, absolute_gex_1pct) =
+                scenario_totals_at_price(&prepared, price, ln_price)?;
             Some(GexScenarioPoint {
                 price,
                 net_gex_1pct,
@@ -534,15 +670,16 @@ fn build_scenario_curve(
             })
         })
         .collect::<Vec<_>>();
-    let gamma_flip = gamma_flip_from_curve(&curve, contracts, spot, now);
+    let gamma_flip = compute_flip
+        .then(|| gamma_flip_from_curve(&curve, &prepared, spot))
+        .flatten();
     (curve, gamma_flip)
 }
 
 fn gamma_flip_from_curve(
     curve: &[GexScenarioPoint],
-    contracts: &[&RawOptionContractSnapshot],
+    contracts: &[ScenarioContract],
     spot: f64,
-    now: UnixMs,
 ) -> Option<f64> {
     let mut crossings = Vec::new();
     for pair in curve.windows(2) {
@@ -554,7 +691,9 @@ fn gamma_flip_from_curve(
             let (mut a, mut b, mut fa) = (left.price, right.price, left.net_gex_1pct);
             for _ in 0..FLIP_BISECTION_STEPS {
                 let midpoint = (a + b) * 0.5;
-                let Some(fm) = proxy_total_at_price(contracts, midpoint, now) else {
+                let Some(fm) = scenario_totals_at_price(contracts, midpoint, midpoint.ln())
+                    .map(|(net, _)| net)
+                else {
                     break;
                 };
                 if fm.abs() <= 1.0e-9 {
@@ -583,5 +722,13 @@ pub fn find_gamma_flip(
     now: UnixMs,
     range_percent: f64,
 ) -> Option<f64> {
-    build_scenario_curve(contracts, spot, now, range_percent, FLIP_SCAN_STEPS + 1).1
+    build_scenario_curve(
+        contracts,
+        spot,
+        now,
+        range_percent,
+        FLIP_SCAN_STEPS + 1,
+        true,
+    )
+    .1
 }

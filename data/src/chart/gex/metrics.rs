@@ -3,7 +3,7 @@ use exchange::{TickerInfo, UnixMs};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
-use super::calc::{black_scholes_vega, contract_gex, iv_percent_to_decimal, years_to_expiry};
+use super::calc::contract_gamma_and_vega;
 use super::config::MIN_DENOMINATOR;
 
 pub const INTRINSIC_STRESS_MILD_RATIO: f64 = 0.02;
@@ -225,22 +225,7 @@ pub(super) fn calculate_gamma_vega(
     let mut vega_shock_1vol_usd = 0.0;
     let mut valid_contracts = 0;
     for contract in contracts {
-        let Some(years) = years_to_expiry(contract.instrument.expiration_timestamp, now) else {
-            continue;
-        };
-        let Some(volatility) = iv_percent_to_decimal(contract.market.mark_iv_percent) else {
-            continue;
-        };
-        let Some(vega) = black_scholes_vega(
-            spot,
-            contract.instrument.strike,
-            years,
-            contract.market.interest_rate,
-            volatility,
-        ) else {
-            continue;
-        };
-        let Some(gamma) = contract_gex(contract, spot, now) else {
+        let Some((gamma, vega)) = contract_gamma_and_vega(contract, spot, now) else {
             continue;
         };
         let vega_shock = vega * contract.market.open_interest_underlying * 0.01;
