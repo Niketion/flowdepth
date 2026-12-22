@@ -15,6 +15,100 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 pub const MAX_TRADE_TICKERS_PER_STREAM: usize = 100;
 pub const MAX_KLINE_STREAMS_PER_STREAM: usize = 100;
 
+/// Dispatches a stream builder to the venue handle stored in `AdapterHandles`.
+macro_rules! venue_stream {
+    ($handles:expr, $venue:expr, $missing:expr, |$handle:ident| $body:expr) => {
+        match $venue {
+            Venue::Binance => $handles
+                .binance
+                .clone()
+                .map_or_else($missing, |$handle| $body.boxed()),
+            Venue::Bybit => $handles
+                .bybit
+                .clone()
+                .map_or_else($missing, |$handle| $body.boxed()),
+            Venue::Hyperliquid => $handles
+                .hyperliquid
+                .clone()
+                .map_or_else($missing, |$handle| $body.boxed()),
+            Venue::Okex => $handles
+                .okex
+                .clone()
+                .map_or_else($missing, |$handle| $body.boxed()),
+            Venue::Mexc => $handles
+                .mexc
+                .clone()
+                .map_or_else($missing, |$handle| $body.boxed()),
+        }
+    };
+}
+
+/// Dispatches an async fetch to the venue handle stored in `AdapterHandles`.
+macro_rules! venue_fetch {
+    ($handles:expr, $venue:expr, $method:ident($($arg:expr),*)) => {{
+        match $venue {
+            Venue::Binance => {
+                let Some(handle) = $handles.binance.as_ref() else {
+                    return Err(Self::missing_venue_error($venue));
+                };
+                handle.$method($($arg),*).await
+            }
+            Venue::Bybit => {
+                let Some(handle) = $handles.bybit.as_ref() else {
+                    return Err(Self::missing_venue_error($venue));
+                };
+                handle.$method($($arg),*).await
+            }
+            Venue::Hyperliquid => {
+                let Some(handle) = $handles.hyperliquid.as_ref() else {
+                    return Err(Self::missing_venue_error($venue));
+                };
+                handle.$method($($arg),*).await
+            }
+            Venue::Okex => {
+                let Some(handle) = $handles.okex.as_ref() else {
+                    return Err(Self::missing_venue_error($venue));
+                };
+                handle.$method($($arg),*).await
+            }
+            Venue::Mexc => {
+                let Some(handle) = $handles.mexc.as_ref() else {
+                    return Err(Self::missing_venue_error($venue));
+                };
+                handle.$method($($arg),*).await
+            }
+        }
+    }};
+}
+
+/// Like `venue_fetch!`, but only for the venues that implement the method. The
+/// fallback expression handles the remaining venues without borrowing a handle.
+macro_rules! venue_fetch_supported {
+    ($handles:expr, $venue:expr, $method:ident($($arg:expr),*), else $fallback:expr) => {{
+        match $venue {
+            Venue::Binance => {
+                let Some(handle) = $handles.binance.as_ref() else {
+                    return Err(Self::missing_venue_error($venue));
+                };
+                handle.$method($($arg),*).await
+            }
+            Venue::Bybit => {
+                let Some(handle) = $handles.bybit.as_ref() else {
+                    return Err(Self::missing_venue_error($venue));
+                };
+                handle.$method($($arg),*).await
+            }
+            Venue::Okex => {
+                let Some(handle) = $handles.okex.as_ref() else {
+                    return Err(Self::missing_venue_error($venue));
+                };
+                handle.$method($($arg),*).await
+            }
+            _ => $fallback,
+        }
+    }};
+}
+
 #[derive(Clone)]
 pub struct AdapterHandles {
     binance: Option<binance::BinanceHandle>,
@@ -144,38 +238,12 @@ impl AdapterHandles {
         let missing_venue_stream =
             || Self::missing_venue_stream(config.exchange, stream_scope.clone());
 
-        match config.exchange.venue() {
-            Venue::Binance => self
-                .binance
-                .clone()
-                .map_or_else(missing_venue_stream, |handle| {
-                    handle.connect_kline_stream(streams, market_kind).boxed()
-                }),
-            Venue::Bybit => self
-                .bybit
-                .clone()
-                .map_or_else(missing_venue_stream, |handle| {
-                    handle.connect_kline_stream(streams, market_kind).boxed()
-                }),
-            Venue::Hyperliquid => self
-                .hyperliquid
-                .clone()
-                .map_or_else(missing_venue_stream, |handle| {
-                    handle.connect_kline_stream(streams, market_kind).boxed()
-                }),
-            Venue::Okex => self
-                .okex
-                .clone()
-                .map_or_else(missing_venue_stream, |handle| {
-                    handle.connect_kline_stream(streams, market_kind).boxed()
-                }),
-            Venue::Mexc => self
-                .mexc
-                .clone()
-                .map_or_else(missing_venue_stream, |handle| {
-                    handle.connect_kline_stream(streams, market_kind).boxed()
-                }),
-        }
+        venue_stream!(
+            self,
+            config.exchange.venue(),
+            missing_venue_stream,
+            |handle| handle.connect_kline_stream(streams, market_kind)
+        )
     }
 
     pub fn trade_stream(
@@ -189,38 +257,12 @@ impl AdapterHandles {
         let missing_venue_stream =
             || Self::missing_venue_stream(config.exchange, stream_scope.clone());
 
-        match config.exchange.venue() {
-            Venue::Binance => self
-                .binance
-                .clone()
-                .map_or_else(missing_venue_stream, |handle| {
-                    handle.connect_trade_stream(streams, market_kind).boxed()
-                }),
-            Venue::Bybit => self
-                .bybit
-                .clone()
-                .map_or_else(missing_venue_stream, |handle| {
-                    handle.connect_trade_stream(streams, market_kind).boxed()
-                }),
-            Venue::Hyperliquid => self
-                .hyperliquid
-                .clone()
-                .map_or_else(missing_venue_stream, |handle| {
-                    handle.connect_trade_stream(streams, market_kind).boxed()
-                }),
-            Venue::Okex => self
-                .okex
-                .clone()
-                .map_or_else(missing_venue_stream, |handle| {
-                    handle.connect_trade_stream(streams, market_kind).boxed()
-                }),
-            Venue::Mexc => self
-                .mexc
-                .clone()
-                .map_or_else(missing_venue_stream, |handle| {
-                    handle.connect_trade_stream(streams, market_kind).boxed()
-                }),
-        }
+        venue_stream!(
+            self,
+            config.exchange.venue(),
+            missing_venue_stream,
+            |handle| handle.connect_trade_stream(streams, market_kind)
+        )
     }
 
     pub fn depth_stream(&self, config: &StreamConfig<TickerInfo>) -> BoxStream<'static, Event> {
@@ -236,49 +278,12 @@ impl AdapterHandles {
         let missing_venue_stream =
             || Self::missing_venue_stream(config.exchange, stream_scope.clone());
 
-        match config.exchange.venue() {
-            Venue::Binance => self
-                .binance
-                .clone()
-                .map_or_else(missing_venue_stream, |handle| {
-                    handle
-                        .connect_depth_stream(ticker_info, depth_aggr, push_freq)
-                        .boxed()
-                }),
-            Venue::Bybit => self
-                .bybit
-                .clone()
-                .map_or_else(missing_venue_stream, |handle| {
-                    handle
-                        .connect_depth_stream(ticker_info, depth_aggr, push_freq)
-                        .boxed()
-                }),
-            Venue::Hyperliquid => {
-                self.hyperliquid
-                    .clone()
-                    .map_or_else(missing_venue_stream, |handle| {
-                        handle
-                            .connect_depth_stream(ticker_info, depth_aggr, push_freq)
-                            .boxed()
-                    })
-            }
-            Venue::Okex => self
-                .okex
-                .clone()
-                .map_or_else(missing_venue_stream, |handle| {
-                    handle
-                        .connect_depth_stream(ticker_info, depth_aggr, push_freq)
-                        .boxed()
-                }),
-            Venue::Mexc => self
-                .mexc
-                .clone()
-                .map_or_else(missing_venue_stream, |handle| {
-                    handle
-                        .connect_depth_stream(ticker_info, depth_aggr, push_freq)
-                        .boxed()
-                }),
-        }
+        venue_stream!(
+            self,
+            config.exchange.venue(),
+            missing_venue_stream,
+            |handle| handle.connect_depth_stream(ticker_info, depth_aggr, push_freq)
+        )
     }
 
     /// Returns a map of tickers to their [`TickerInfo`].
@@ -422,38 +427,7 @@ impl AdapterHandles {
     ) -> Result<Vec<Kline>, AdapterError> {
         let venue = ticker_info.ticker.exchange.venue();
 
-        match venue {
-            Venue::Binance => {
-                let Some(handle) = self.binance.as_ref() else {
-                    return Err(Self::missing_venue_error(venue));
-                };
-                handle.fetch_klines(ticker_info, timeframe, range).await
-            }
-            Venue::Bybit => {
-                let Some(handle) = self.bybit.as_ref() else {
-                    return Err(Self::missing_venue_error(venue));
-                };
-                handle.fetch_klines(ticker_info, timeframe, range).await
-            }
-            Venue::Hyperliquid => {
-                let Some(handle) = self.hyperliquid.as_ref() else {
-                    return Err(Self::missing_venue_error(venue));
-                };
-                handle.fetch_klines(ticker_info, timeframe, range).await
-            }
-            Venue::Okex => {
-                let Some(handle) = self.okex.as_ref() else {
-                    return Err(Self::missing_venue_error(venue));
-                };
-                handle.fetch_klines(ticker_info, timeframe, range).await
-            }
-            Venue::Mexc => {
-                let Some(handle) = self.mexc.as_ref() else {
-                    return Err(Self::missing_venue_error(venue));
-                };
-                handle.fetch_klines(ticker_info, timeframe, range).await
-            }
-        }
+        venue_fetch!(self, venue, fetch_klines(ticker_info, timeframe, range))
     }
 
     pub async fn fetch_klines_page(
@@ -465,48 +439,11 @@ impl AdapterHandles {
     ) -> Result<KlinePage, AdapterError> {
         let venue = ticker_info.ticker.exchange.venue();
 
-        match venue {
-            Venue::Binance => {
-                let Some(handle) = self.binance.as_ref() else {
-                    return Err(Self::missing_venue_error(venue));
-                };
-                handle
-                    .fetch_klines_page(ticker_info, timeframe, from, to)
-                    .await
-            }
-            Venue::Bybit => {
-                let Some(handle) = self.bybit.as_ref() else {
-                    return Err(Self::missing_venue_error(venue));
-                };
-                handle
-                    .fetch_klines_page(ticker_info, timeframe, from, to)
-                    .await
-            }
-            Venue::Hyperliquid => {
-                let Some(handle) = self.hyperliquid.as_ref() else {
-                    return Err(Self::missing_venue_error(venue));
-                };
-                handle
-                    .fetch_klines_page(ticker_info, timeframe, from, to)
-                    .await
-            }
-            Venue::Okex => {
-                let Some(handle) = self.okex.as_ref() else {
-                    return Err(Self::missing_venue_error(venue));
-                };
-                handle
-                    .fetch_klines_page(ticker_info, timeframe, from, to)
-                    .await
-            }
-            Venue::Mexc => {
-                let Some(handle) = self.mexc.as_ref() else {
-                    return Err(Self::missing_venue_error(venue));
-                };
-                handle
-                    .fetch_klines_page(ticker_info, timeframe, from, to)
-                    .await
-            }
-        }
+        venue_fetch!(
+            self,
+            venue,
+            fetch_klines_page(ticker_info, timeframe, from, to)
+        )
     }
 
     pub async fn fetch_open_interest(
@@ -517,35 +454,14 @@ impl AdapterHandles {
     ) -> Result<Vec<OpenInterest>, AdapterError> {
         let exchange = ticker_info.ticker.exchange;
 
-        match exchange {
-            Exchange::BinanceLinear | Exchange::BinanceInverse => {
-                let Some(handle) = self.binance.as_ref() else {
-                    return Err(Self::missing_venue_error(exchange.venue()));
-                };
-                handle
-                    .fetch_open_interest(ticker_info, timeframe, range)
-                    .await
-            }
-            Exchange::BybitLinear | Exchange::BybitInverse => {
-                let Some(handle) = self.bybit.as_ref() else {
-                    return Err(Self::missing_venue_error(exchange.venue()));
-                };
-                handle
-                    .fetch_open_interest(ticker_info, timeframe, range)
-                    .await
-            }
-            Exchange::OkexLinear | Exchange::OkexInverse => {
-                let Some(handle) = self.okex.as_ref() else {
-                    return Err(Self::missing_venue_error(exchange.venue()));
-                };
-                handle
-                    .fetch_open_interest(ticker_info, timeframe, range)
-                    .await
-            }
-            _ => Err(AdapterError::InvalidRequest(format!(
+        venue_fetch_supported!(
+            self,
+            exchange.venue(),
+            fetch_open_interest(ticker_info, timeframe, range),
+            else Err(AdapterError::InvalidRequest(format!(
                 "Open interest data not available for {exchange}"
-            ))),
-        }
+            )))
+        )
     }
 
     pub async fn fetch_trades(
