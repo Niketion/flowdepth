@@ -69,6 +69,55 @@ impl<T> AnySender<T> {
     }
 }
 
+const DROP_LOG_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Wraps the event channel sender so dropped events under backpressure are
+/// counted and logged instead of silently discarded.
+struct EventSender<T> {
+    inner: AnySender<T>,
+    dropped_total: u64,
+    dropped_since_log: u64,
+    last_drop_log: Option<std::time::Instant>,
+}
+
+impl<T> EventSender<T> {
+    fn new(inner: AnySender<T>) -> Self {
+        Self {
+            inner,
+            dropped_total: 0,
+            dropped_since_log: 0,
+            last_drop_log: None,
+        }
+    }
+
+    fn send(&mut self, item: T) {
+        let Err(error) = self.inner.send(item) else {
+            return;
+        };
+        if error.is_disconnected() {
+            return;
+        }
+
+        self.dropped_total = self.dropped_total.saturating_add(1);
+        self.dropped_since_log = self.dropped_since_log.saturating_add(1);
+
+        let now = std::time::Instant::now();
+        let should_log = self
+            .last_drop_log
+            .is_none_or(|last| now.duration_since(last) >= DROP_LOG_INTERVAL);
+        if should_log {
+            log::warn!(
+                "WS EventChannelDropped | dropped={} dropped_total={} interval_secs={}",
+                self.dropped_since_log,
+                self.dropped_total,
+                DROP_LOG_INTERVAL.as_secs()
+            );
+            self.dropped_since_log = 0;
+            self.last_drop_log = Some(now);
+        }
+    }
+}
+
 enum AnyReceiver<T> {
     #[cfg(not(feature = "unbounded-channel"))]
     Bounded(futures::channel::mpsc::Receiver<T>),
@@ -183,7 +232,8 @@ pub(super) trait WsAdapter {
     ///
     /// Adapters parse incoming data and return resulting `Event`s.
     /// The session loop sends them to the output channel.
-    /// If the output channel is full, events are silently dropped
+    /// If the bounded output channel is full, the event is dropped and counted
+    /// in the rate-limited event-channel drop warning log.
     ///
     /// **Flush model**: non-trade adapters return events here directly.
     /// Trade adapters only buffer into [`TradeBuffer`] here and return
@@ -206,13 +256,14 @@ impl WsSession {
     }
 
     pub(super) fn run<A: WsAdapter + Send + 'static>(self, mut adapter: A) -> ChannelStream<Event> {
-        let (mut event_tx, event_rx) = channel(512);
+        let (event_tx, event_rx) = channel(512);
+        let mut event_tx = EventSender::new(event_tx);
 
         let streams = Arc::clone(&self.streams);
 
         let task = tokio::spawn(async move {
             if streams.is_empty() {
-                let _ = event_tx.send(Event::Disconnected(
+                event_tx.send(Event::Disconnected(
                     streams,
                     "Empty stream payload".to_string(),
                 ));
@@ -239,7 +290,7 @@ impl WsSession {
                             "WS ConnectFailed | reason={reason} count={disconnect_count} backoff_next={:?}",
                             backoff.peek_delay()
                         );
-                        let _ = event_tx.send(Event::Disconnected(Arc::clone(&streams), reason));
+                        event_tx.send(Event::Disconnected(Arc::clone(&streams), reason));
                         let delay = backoff.delay();
                         backoff.record_failure();
                         log::info!("WS ReconnectScheduled | attempt={attempt} delay={delay:?}");
@@ -257,9 +308,9 @@ impl WsSession {
                 let io_handle = tokio::spawn(transport.read_frame(heartbeat_policy, frame_tx));
 
                 for event in adapter.on_connected().await {
-                    let _ = event_tx.send(event);
+                    event_tx.send(event);
                 }
-                let _ = event_tx.send(Event::Connected(Arc::clone(&streams)));
+                event_tx.send(Event::Connected(Arc::clone(&streams)));
 
                 let tick_interval = adapter.tick_interval();
                 let tick_sleep = tokio::time::sleep(tick_interval);
@@ -280,7 +331,7 @@ impl WsSession {
                         // legacy TradesReceived events used by bubbles, footprint and CVD.
                         _ = &mut tick_sleep => {
                             for event in adapter.on_tick().await {
-                                let _ = event_tx.send(event);
+                                event_tx.send(event);
                             }
                             tick_sleep
                                 .as_mut()
@@ -296,7 +347,7 @@ impl WsSession {
                                             Ok(events) => {
                                                 let had_events = !events.is_empty();
                                                 for event in events {
-                                                    let _ = event_tx.send(event);
+                                                    event_tx.send(event);
                                                 }
                                                 if had_events {
                                                     data_received = true;
@@ -320,7 +371,7 @@ impl WsSession {
                                                         Ok(events) => {
                                                             let had_events = !events.is_empty();
                                                             for event in events {
-                                                                let _ = event_tx.send(event);
+                                                                event_tx.send(event);
                                                             }
                                                             if had_events {
                                                                 data_received = true;
@@ -401,9 +452,9 @@ impl WsSession {
                     );
 
                     for event in adapter.on_disconnected(&reason).await {
-                        let _ = event_tx.send(event);
+                        event_tx.send(event);
                     }
-                    let _ = event_tx.send(Event::Disconnected(Arc::clone(&streams), reason));
+                    event_tx.send(Event::Disconnected(Arc::clone(&streams), reason));
                 }
 
                 let delay = backoff.delay();
@@ -1107,5 +1158,77 @@ impl TradeBuffer {
         }
 
         events
+    }
+}
+
+#[cfg(all(test, not(feature = "unbounded-channel")))]
+mod bounded_tests {
+    use super::*;
+
+    #[test]
+    fn full_bounded_channel_counts_drops_instead_of_hiding_them() {
+        let (tx, mut rx) = channel(1);
+        let mut sender = EventSender::new(tx);
+
+        // The futures mpsc capacity includes sender slots; fill until a drop.
+        let mut sent: u64 = 0;
+        while sender.dropped_total == 0 {
+            sent += 1;
+            assert!(sent <= 8, "bounded channel should fill quickly");
+            sender.send(sent as u32);
+        }
+        assert_eq!(sender.dropped_total, 1);
+        assert_eq!(sender.dropped_since_log, 0);
+        assert!(sender.last_drop_log.is_some());
+        let buffered = sent - 1;
+
+        // The channel is still full: further drops inside the rate-limit window
+        // are counted, not logged.
+        sender.send(100u32);
+        sender.send(101u32);
+        assert_eq!(sender.dropped_total, 3);
+        assert_eq!(sender.dropped_since_log, 2);
+
+        let mut received = 0u64;
+        while rx.try_recv().is_some() {
+            received += 1;
+        }
+        assert_eq!(received, buffered);
+    }
+
+    #[test]
+    fn send_to_closed_channel_is_not_counted_as_drop() {
+        let (tx, rx) = channel::<u32>(1);
+        drop(rx);
+        let mut sender = EventSender::new(tx);
+        sender.send(1);
+        assert_eq!(sender.dropped_total, 0);
+    }
+}
+
+#[cfg(all(test, feature = "unbounded-channel"))]
+mod unbounded_tests {
+    use super::*;
+
+    #[test]
+    fn unbounded_channel_delivers_without_drops() {
+        let (tx, mut rx) = channel(1);
+        let mut sender = EventSender::new(tx);
+        for value in 0..100 {
+            sender.send(value);
+        }
+        assert_eq!(sender.dropped_total, 0);
+        for value in 0..100 {
+            assert_eq!(rx.try_recv(), Some(value));
+        }
+    }
+
+    #[test]
+    fn send_to_closed_channel_is_not_counted_as_drop() {
+        let (tx, rx) = channel::<u32>(1);
+        drop(rx);
+        let mut sender = EventSender::new(tx);
+        sender.send(1);
+        assert_eq!(sender.dropped_total, 0);
     }
 }
