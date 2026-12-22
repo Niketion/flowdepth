@@ -1,0 +1,525 @@
+use super::state_io::MigrationReport;
+use crate::config::state::{CURRENT_SAVED_STATE_VERSION, State};
+use crate::layout::Layout;
+
+pub(super) fn migrate_saved_state_value(value: &mut serde_json::Value) -> MigrationReport {
+    let from_version = value
+        .get("saved_state_version")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|version| u32::try_from(version).ok())
+        .unwrap_or(0);
+    let mut report = MigrationReport::new(from_version);
+
+    if !value.is_object() {
+        report
+            .warnings
+            .push("saved state root was not an object; using defaults".to_string());
+        *value = serde_json::json!({});
+    }
+
+    let root = value
+        .as_object_mut()
+        .expect("root object after normalization");
+    root.insert(
+        "saved_state_version".to_string(),
+        serde_json::json!(CURRENT_SAVED_STATE_VERSION),
+    );
+
+    if let Some(layout_manager) = root.get_mut("layout_manager") {
+        sanitize_layout_manager(layout_manager, &mut report.warnings);
+    }
+
+    if let Some(sidebar) = root.get_mut("sidebar") {
+        sanitize_sidebar_value(sidebar, &mut report.warnings);
+    }
+
+    report
+}
+
+pub(super) fn sanitize_state(state: &mut State, warnings: &mut Vec<String>) {
+    if state.layout_manager.layouts.is_empty() {
+        warnings.push("saved state contained no layouts; added default layout".to_string());
+        state.layout_manager.layouts.push(Layout::default());
+        state.layout_manager.active_layout = Some("Default".to_string());
+    }
+
+    if let Some(active) = &state.layout_manager.active_layout
+        && !state
+            .layout_manager
+            .layouts
+            .iter()
+            .any(|layout| layout.name == *active)
+    {
+        warnings.push(format!(
+            "active layout '{active}' was missing; selected first available layout"
+        ));
+        state.layout_manager.active_layout = state
+            .layout_manager
+            .layouts
+            .first()
+            .map(|layout| layout.name.clone());
+    }
+
+    sanitize_main_window(state, warnings);
+}
+
+fn sanitize_main_window(state: &mut State, warnings: &mut Vec<String>) {
+    const MAX_REASONABLE_WINDOW_COORD: f32 = 20_000.0;
+
+    let Some(window) = state.main_window else {
+        return;
+    };
+
+    let invalid_size = !window.width.is_finite()
+        || !window.height.is_finite()
+        || window.width <= 0.0
+        || window.height <= 0.0;
+    let invalid_position = !window.pos_x.is_finite()
+        || !window.pos_y.is_finite()
+        || window.pos_x.abs() > MAX_REASONABLE_WINDOW_COORD
+        || window.pos_y.abs() > MAX_REASONABLE_WINDOW_COORD;
+
+    if invalid_size || invalid_position {
+        state.main_window = None;
+        warnings
+            .push("main window position was invalid or off-screen; opening centered".to_string());
+    }
+}
+
+fn sanitize_layout_manager(value: &mut serde_json::Value, warnings: &mut Vec<String>) {
+    let Some(layout_manager) = value.as_object_mut() else {
+        warnings.push("layout manager was invalid; using default layout".to_string());
+        *value =
+            serde_json::json!({ "layouts": [default_layout_value()], "active_layout": "Default" });
+        return;
+    };
+
+    match layout_manager
+        .get_mut("layouts")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        Some(layouts) => {
+            for layout in layouts {
+                sanitize_layout(layout, warnings);
+            }
+        }
+        None => {
+            warnings.push("layouts list was missing; added default layout".to_string());
+            layout_manager.insert(
+                "layouts".to_string(),
+                serde_json::json!([default_layout_value()]),
+            );
+        }
+    }
+}
+
+fn sanitize_layout(value: &mut serde_json::Value, warnings: &mut Vec<String>) {
+    let Some(layout) = value.as_object_mut() else {
+        warnings.push("layout entry was invalid; replaced with default layout".to_string());
+        *value = default_layout_value();
+        return;
+    };
+
+    if !layout.get("name").is_some_and(serde_json::Value::is_string) {
+        layout.insert("name".to_string(), serde_json::json!("Recovered"));
+    }
+
+    let dashboard = layout
+        .entry("dashboard")
+        .or_insert_with(|| serde_json::json!({}));
+    sanitize_dashboard(dashboard, warnings);
+}
+
+fn sanitize_dashboard(value: &mut serde_json::Value, warnings: &mut Vec<String>) {
+    let Some(dashboard) = value.as_object_mut() else {
+        warnings.push("dashboard was invalid; replaced with starter pane".to_string());
+        *value = serde_json::json!({ "pane": default_pane_value(), "popout": [] });
+        return;
+    };
+
+    sanitize_pane(
+        dashboard.entry("pane").or_insert_with(default_pane_value),
+        warnings,
+    );
+
+    match dashboard
+        .get_mut("popout")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        Some(popouts) => {
+            popouts.retain_mut(|entry| {
+                let Some(pair) = entry.as_array_mut() else {
+                    warnings.push("dropped invalid popout entry".to_string());
+                    return false;
+                };
+                if pair.len() != 2 {
+                    warnings.push("dropped invalid popout tuple".to_string());
+                    return false;
+                }
+                sanitize_pane(&mut pair[0], warnings);
+                true
+            });
+        }
+        None => {
+            dashboard.insert("popout".to_string(), serde_json::json!([]));
+        }
+    }
+}
+
+pub(super) fn sanitize_pane(value: &mut serde_json::Value, warnings: &mut Vec<String>) {
+    let Some(object) = value.as_object_mut() else {
+        warnings.push("pane was invalid; replaced with starter pane".to_string());
+        *value = default_pane_value();
+        return;
+    };
+
+    if object.len() != 1 {
+        warnings.push("pane had invalid tagged form; replaced with starter pane".to_string());
+        *value = default_pane_value();
+        return;
+    }
+
+    let tag = object.keys().next().cloned().unwrap_or_default();
+    match tag.as_str() {
+        "Split" => {
+            let Some(split) = object
+                .get_mut("Split")
+                .and_then(serde_json::Value::as_object_mut)
+            else {
+                warnings.push("split pane was invalid; replaced with starter pane".to_string());
+                *value = default_pane_value();
+                return;
+            };
+            if !matches!(
+                split.get("axis").and_then(serde_json::Value::as_str),
+                Some("Horizontal" | "Vertical")
+            ) {
+                split.insert("axis".to_string(), serde_json::json!("Horizontal"));
+                warnings.push("split pane axis was invalid; defaulted to horizontal".to_string());
+            }
+            let ratio = split
+                .get("ratio")
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(0.5)
+                .clamp(0.05, 0.95);
+            split.insert("ratio".to_string(), serde_json::json!(ratio));
+            sanitize_pane(
+                split.entry("a").or_insert_with(default_pane_value),
+                warnings,
+            );
+            sanitize_pane(
+                split.entry("b").or_insert_with(default_pane_value),
+                warnings,
+            );
+        }
+        "Starter" => {}
+        "NewsTracker" => {
+            if let Some(pane) = object
+                .get_mut("NewsTracker")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                let config = pane
+                    .entry("config")
+                    .or_insert_with(|| serde_json::json!({}));
+                if serde_json::from_value::<crate::news::Config>(config.clone()).is_err() {
+                    *config = serde_json::json!({});
+                    warnings.push("invalid News Tracker filters; reset to defaults".into());
+                }
+            }
+        }
+        "HeatmapChart" | "ShaderHeatmap" => {
+            if let Some(pane) = object
+                .get_mut(&tag)
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                sanitize_vec_tagged_enum(
+                    pane.get_mut("indicators"),
+                    &["Volume"],
+                    warnings,
+                    "heatmap indicator",
+                );
+                sanitize_streams(pane.get_mut("stream_type"), warnings);
+                sanitize_settings(
+                    pane.entry("settings")
+                        .or_insert_with(|| serde_json::json!({})),
+                    warnings,
+                );
+            }
+        }
+        "KlineChart" => {
+            if let Some(pane) = object
+                .get_mut("KlineChart")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                sanitize_deserializable_vec::<crate::chart::indicator::KlineIndicator>(
+                    pane.get_mut("indicators"),
+                    warnings,
+                    "unknown kline indicator",
+                );
+                sanitize_streams(pane.get_mut("stream_type"), warnings);
+                sanitize_kline_kind(
+                    pane.entry("kind")
+                        .or_insert_with(|| serde_json::json!("Candles")),
+                    warnings,
+                );
+                sanitize_settings(
+                    pane.entry("settings")
+                        .or_insert_with(|| serde_json::json!({})),
+                    warnings,
+                );
+            }
+        }
+        "GexChart" => {
+            if let Some(pane) = object
+                .get_mut("GexChart")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                if let Some(reference) = pane.get_mut("liquidity_reference")
+                    && !reference.is_null()
+                    && serde_json::from_value::<exchange::TickerInfo>(reference.clone()).is_err()
+                {
+                    *reference = serde_json::Value::Null;
+                    warnings.push("dropped unsupported GEX liquidity reference".to_string());
+                }
+                sanitize_settings(
+                    pane.entry("settings")
+                        .or_insert_with(|| serde_json::json!({})),
+                    warnings,
+                );
+            }
+        }
+        "ComparisonChart" | "TimeAndSales" | "Ladder" => {
+            if let Some(pane) = object
+                .get_mut(&tag)
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                sanitize_streams(pane.get_mut("stream_type"), warnings);
+                sanitize_settings(
+                    pane.entry("settings")
+                        .or_insert_with(|| serde_json::json!({})),
+                    warnings,
+                );
+            }
+        }
+        _ => {
+            warnings.push(format!(
+                "unknown pane type '{tag}' replaced with starter pane"
+            ));
+            *value = default_pane_value();
+        }
+    }
+}
+
+fn sanitize_settings(value: &mut serde_json::Value, warnings: &mut Vec<String>) {
+    let Some(settings) = value.as_object_mut() else {
+        warnings.push("pane settings were invalid; reset to defaults".to_string());
+        *value = serde_json::json!({});
+        return;
+    };
+
+    if let Some(visual_config) = settings.get_mut("visual_config")
+        && !visual_config.is_null()
+        && !is_known_tagged_enum(
+            visual_config,
+            &[
+                "Heatmap",
+                "TimeAndSales",
+                "Kline",
+                "Ladder",
+                "Comparison",
+                "Gex",
+            ],
+        )
+    {
+        settings.remove("visual_config");
+        warnings.push("unknown visual config dropped".to_string());
+    }
+
+    if let Some(kline) = settings
+        .get_mut("visual_config")
+        .and_then(serde_json::Value::as_object_mut)
+        .and_then(|config| config.get_mut("Kline"))
+        .and_then(serde_json::Value::as_object_mut)
+        && let Some(legacy) = kline.remove("gex_levels")
+    {
+        let indicator_configs = kline
+            .entry("indicator_configs")
+            .or_insert_with(|| serde_json::json!({}));
+        if let Some(indicator_configs) = indicator_configs.as_object_mut() {
+            indicator_configs.entry("gex_levels").or_insert(legacy);
+            warnings
+                .push("legacy Kline gex_levels settings migrated to indicator_configs".to_string());
+        }
+    }
+}
+
+fn sanitize_kline_kind(value: &mut serde_json::Value, warnings: &mut Vec<String>) {
+    if value.as_str() == Some("Candles") || is_known_tagged_enum(value, &["Footprint"]) {
+        return;
+    }
+
+    *value = serde_json::json!("Candles");
+    warnings.push("unknown kline chart kind defaulted to Candles".to_string());
+}
+
+fn sanitize_sidebar_value(value: &mut serde_json::Value, warnings: &mut Vec<String>) {
+    let Some(sidebar) = value.as_object_mut() else {
+        *value = serde_json::to_value(crate::Sidebar::default())
+            .expect("default sidebar should serialize");
+        warnings.push("sidebar was invalid; reset to defaults".to_string());
+        return;
+    };
+
+    if !matches!(
+        sidebar.get("position").and_then(serde_json::Value::as_str),
+        Some("Left" | "Right")
+    ) {
+        sidebar.insert("position".to_string(), serde_json::json!("Left"));
+        warnings.push("unknown sidebar position defaulted to left".to_string());
+    }
+
+    let Some(table_value) = sidebar.get_mut("tickers_table") else {
+        return;
+    };
+    if table_value.is_null() {
+        return;
+    }
+
+    let Some(table) = table_value.as_object_mut() else {
+        *table_value = serde_json::Value::Null;
+        warnings.push("ticker table settings were invalid; reset to defaults".to_string());
+        return;
+    };
+
+    let defaults = serde_json::to_value(crate::tickers_table::Settings::default())
+        .expect("default ticker table settings should serialize");
+    for (key, default) in defaults
+        .as_object()
+        .expect("ticker table settings should serialize as an object")
+    {
+        table.entry(key.clone()).or_insert_with(|| default.clone());
+    }
+
+    sanitize_deserializable_vec::<exchange::Ticker>(
+        table.get_mut("favorited_tickers"),
+        warnings,
+        "unsupported favorite ticker",
+    );
+    sanitize_deserializable_vec::<exchange::adapter::Venue>(
+        table.get_mut("selected_exchanges"),
+        warnings,
+        "unsupported exchange",
+    );
+    sanitize_deserializable_vec::<exchange::adapter::MarketKind>(
+        table.get_mut("selected_markets"),
+        warnings,
+        "unsupported market kind",
+    );
+
+    if serde_json::from_value::<crate::tickers_table::Settings>(table_value.clone()).is_err() {
+        *table_value = serde_json::to_value(crate::tickers_table::Settings::default())
+            .expect("default ticker table settings should serialize");
+        warnings.push("ticker table settings were incompatible; reset to defaults".to_string());
+    }
+}
+
+fn sanitize_streams(value: Option<&mut serde_json::Value>, warnings: &mut Vec<String>) {
+    let Some(value) = value else {
+        return;
+    };
+    let Some(streams) = value.as_array_mut() else {
+        *value = serde_json::json!([]);
+        warnings.push("stream list was invalid; reset to empty".to_string());
+        return;
+    };
+
+    streams.retain(|entry| {
+        let known_tag =
+            is_known_tagged_enum(entry, &["Kline", "Depth", "Trades", "DepthAndTrades"]);
+        let supported = known_tag
+            && serde_json::from_value::<crate::stream::PersistStreamKind>(entry.clone()).is_ok();
+        if !supported {
+            warnings.push("dropped unsupported stream".to_string());
+        }
+        supported
+    });
+}
+
+fn sanitize_deserializable_vec<T>(
+    value: Option<&mut serde_json::Value>,
+    warnings: &mut Vec<String>,
+    warning: &str,
+) where
+    T: serde::de::DeserializeOwned,
+{
+    let Some(value) = value else {
+        return;
+    };
+    let Some(entries) = value.as_array_mut() else {
+        *value = serde_json::json!([]);
+        warnings.push(format!("{warning} list was invalid; reset to empty"));
+        return;
+    };
+
+    entries.retain(|entry| {
+        let supported = serde_json::from_value::<T>(entry.clone()).is_ok();
+        if !supported {
+            warnings.push(format!("dropped {warning}"));
+        }
+        supported
+    });
+}
+
+fn sanitize_vec_tagged_enum(
+    value: Option<&mut serde_json::Value>,
+    allowed: &[&str],
+    warnings: &mut Vec<String>,
+    label: &str,
+) {
+    let Some(value) = value else {
+        return;
+    };
+    let Some(values) = value.as_array_mut() else {
+        *value = serde_json::json!([]);
+        warnings.push(format!("{label} list was invalid; reset to empty"));
+        return;
+    };
+
+    values.retain(|entry| {
+        let keep = entry.as_str().is_some_and(|tag| allowed.contains(&tag))
+            || is_known_tagged_enum(entry, allowed);
+        if !keep {
+            warnings.push(format!("dropped unknown {label}"));
+        }
+        keep
+    });
+}
+
+fn is_known_tagged_enum(value: &serde_json::Value, allowed: &[&str]) -> bool {
+    if let Some(tag) = value.as_str() {
+        return allowed.contains(&tag);
+    }
+
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    object.len() == 1
+        && object
+            .keys()
+            .next()
+            .is_some_and(|tag| allowed.contains(&tag.as_str()))
+}
+
+fn default_layout_value() -> serde_json::Value {
+    serde_json::json!({
+        "name": "Default",
+        "dashboard": {
+            "pane": default_pane_value(),
+            "popout": []
+        }
+    })
+}
+
+fn default_pane_value() -> serde_json::Value {
+    serde_json::json!({ "Starter": { "link_group": null } })
+}
