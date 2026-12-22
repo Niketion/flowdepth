@@ -10,7 +10,7 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARK
 
 | ID | Milestone | Main deliverables | Exit criteria | Status |
 | --- | --- | --- | --- | --- |
-| M1 | Branch setup, architecture documentation, characterization tests and release performance baseline | Docs, integration tests, doctests, zero-dependency release benchmarks | Full quality gate passes, benchmarks recorded, branch history clean | In progress |
+| M1 | Branch setup, architecture documentation, characterization tests and release performance baseline | Docs, integration tests, doctests, zero-dependency release benchmarks | Full quality gate passes, benchmarks recorded, branch history clean | Done |
 | M2 | Domain boundary and venue generalization | Venue capability traits, shared depth/trade stream helpers, split `data` persistence and GEX modules, remove UI types from `data` | Unit tests + characterization tests pass; no behavior change; clippy/fmt clean | Planned |
 | M3 | Chart and overlay decomposition | Split `src/chart/kline.rs`; overlay trait for GEX/VWAP/profile; separate indicator runtime/editor modules | Chart behavior unchanged; benchmark deltas recorded; docs updated | Planned |
 | M4 | Application loop and routing decomposition | Message-family handlers in `src/app/`, dashboard ingest/streams/backfill/tick modules, stream-to-pane routing index, event-driven ticks | Tick and event benchmarks improve; integration tests pass; no UI regressions | Planned |
@@ -31,7 +31,7 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARK
 - [x] Add `exchange/benches/market_data.rs` and `data/benches/domain_hotpaths.rs` with
       `harness = false`, deterministic workloads, warmup, median/p95/p99 and throughput.
 - [x] Run release benchmarks and record baseline in `docs/architecture/BENCHMARKS.md`.
-- [ ] Run the full quality gate and record results in the milestone report.
+- [x] Run the full quality gate and record results in the milestone report.
 
 ## Decisions
 
@@ -57,3 +57,5 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARK
 ## Change log
 
 - 2026-12-22 — M1 started: branch created, architecture and roadmap documents added.
+- 2026-12-22 — M1 done: characterization tests and doctests (`130cd69`, `0302187`, `a365795`),
+  zero-dependency release benchmarks (`e92bd50`), baseline recorded in [BENCHMARKS.md](BENCHMARKS.md).
