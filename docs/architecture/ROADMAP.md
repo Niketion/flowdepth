@@ -11,7 +11,7 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARK
 | ID | Milestone | Main deliverables | Exit criteria | Status |
 | --- | --- | --- | --- | --- |
 | M1 | Branch setup, architecture documentation, characterization tests and release performance baseline | Docs, integration tests, doctests, zero-dependency release benchmarks | Full quality gate passes, benchmarks recorded, branch history clean | Done |
-| M2 | Domain boundary and venue generalization | Venue capability traits, shared depth/trade stream helpers, split `data` persistence and GEX modules, remove UI types from `data` | Unit tests + characterization tests pass; no behavior change; clippy/fmt clean | Planned |
+| M2 | Exchange layer generalization and hot-path optimization | Shared `DepthSyncMachine` with venue policies, deduplicated interval parsing and `AdapterHandles` dispatch, bounded-channel drop telemetry, measured `depth`/`DeOrder` hot-path optimization | Unit tests + characterization tests pass in both feature configs; clippy/fmt clean; before/after benchmarks recorded | Done |
 | M3 | Chart and overlay decomposition | Split `src/chart/kline.rs`; overlay trait for GEX/VWAP/profile; separate indicator runtime/editor modules | Chart behavior unchanged; benchmark deltas recorded; docs updated | Planned |
 | M4 | Application loop and routing decomposition | Message-family handlers in `src/app/`, dashboard ingest/streams/backfill/tick modules, stream-to-pane routing index, event-driven ticks | Tick and event benchmarks improve; integration tests pass; no UI regressions | Planned |
 | M5 | Data pipeline, cache and persistence hardening | Off-UI-thread redb/GEX persistence, explicit channel backpressure policy, debounced GEX writes, cache invalidation tests | Persistence tests pass; UI-thread blocking removed; throughput benchmarks recorded | Planned |
@@ -33,6 +33,25 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARK
 - [x] Run release benchmarks and record baseline in `docs/architecture/BENCHMARKS.md`.
 - [x] Run the full quality gate and record results in the milestone report.
 
+## Milestone 2 — detailed checklist
+
+- [x] Extract `DepthSyncMachine` + `DepthSyncPolicy` to `exchange/src/adapter/depth_sync.rs`;
+      migrate Binance and MEXC; add unit tests for buffering, gap detection, duplicate/stale
+      discard and resync (`ce384f3`).
+- [x] Deduplicate `string_to_timeframe` into `exchange/src/adapter/timeframe_parse.rs`
+      with Bybit/MEXC alias tables and unit tests (`ce384f3`).
+- [x] Simplify five-venue dispatch in `AdapterHandles` with internal macros, keeping all
+      public signatures and error behavior unchanged (`6daf4ca`).
+- [x] Count bounded-channel event drops and log at most once per 5 s in
+      `exchange/src/adapter/ws.rs`; keep the `unbounded-channel` path unchanged, with
+      tests for both configs (`1fb7636`).
+- [x] Add `depth_payload_parse` workload (`23801a2`) and optimize `DeOrder` parsing,
+      tick-step hoisting, `qty_norm` branch specialisation, shared snapshot builder and
+      exact price/qty scale factors (`4d2d684`).
+- [x] Record M2 before/after measurements in [BENCHMARKS.md](BENCHMARKS.md).
+- [x] Run the quality gate in both default and `--all-features` configurations and check
+      the downstream `flowsurface-data` crate.
+
 ## Decisions
 
 | ID | Date | Decision | Rationale |
@@ -46,6 +65,10 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARK
 | D7 | 2026-12-22 | Doctests document real public contracts for `exchange` and `data` | `cargo test --doc` exercises executable examples |
 | D8 | 2026-12-22 | Benchmark output columns: units per call, median, p95, p99, throughput; environment recorded in `BENCHMARKS.md` | Comparable regression baseline |
 | D9 | 2026-12-22 | Bench targets exit early when run by `cargo test` (`--test` argument) | Keeps the quality gate fast while `cargo bench` runs measured workloads |
+| D10 | 2026-12-22 | `depth_sync.rs` owns the snapshot/buffer/resync skeleton behind a `DepthSyncPolicy` trait; venue wire diff types, sequence checks and replay ordering stay in policies | Removes duplicated machines without leaking exchange-specific sequencing into the shared code |
+| D11 | 2026-12-22 | Kline interval aliases live in explicit per-venue tables in `timeframe_parse.rs` | One parser, exact preservation of Bybit/MEXC wire aliases |
+| D12 | 2026-12-22 | Bounded event-channel drops are counted and warned on a 5 s interval; disconnected sends are ignored; unbounded path unchanged | Makes backpressure loss observable without log flooding |
+| D13 | 2026-12-22 | `DeOrder` uses a streaming `Visitor` (no `serde_json::Value` per order) and keeps array/object plus numeric/string acceptance and error precedence | Largest measured hot-path win with no public API change |
 
 ## Open questions and follow-ups
 
@@ -59,3 +82,7 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARK
 - 2026-12-22 — M1 started: branch created, architecture and roadmap documents added.
 - 2026-12-22 — M1 done: characterization tests and doctests (`130cd69`, `0302187`, `a365795`),
   zero-dependency release benchmarks (`e92bd50`), baseline recorded in [BENCHMARKS.md](BENCHMARKS.md).
+- 2026-12-22 — M2 done: shared depth sync machine and interval parsing (`ce384f3`), macro-based
+  venue dispatch (`6daf4ca`), bounded-channel drop telemetry (`1fb7636`), parse benchmark
+  workload (`23801a2`), depth/order-parsing optimizations (`4d2d684`), and M2 benchmark
+  comparison in [BENCHMARKS.md](BENCHMARKS.md).

@@ -46,6 +46,7 @@ Power management, background load and CPU frequency scaling were not pinned. See
 | --- | --- |
 | `depth_snapshot_replace` | Clone a prebuilt `DepthPayload` (levels per side) and apply it with `LocalDepthCache::update(DepthUpdate::Snapshot(..))` on a 0.01 tick size. |
 | `depth_incremental_diff` | Apply alternating `DepthUpdate::Diff` payloads to a pre-filled book. Each 10-order diff has 6 updates, 2 fresh inserts and 2 zero-quantity deletes; each 100-order diff has 50 updates, 25 inserts and 25 zero-quantity deletes. The two payloads alternate the fresh price sets so the book size stays stable. Throughput counts diff orders. |
+| `depth_payload_parse` | Parse a JSON depth payload (`bids`/`asks` arrays of `["price","qty"]` string pairs) into `Vec<DeOrder>` with `sonic_rs::from_str`. Throughput counts parsed orders. Added in M2 (`23801a2`). |
 | `depth_clone_and_mid_price` | Deep-clone `Depth` (levels per side), compute `mid_price()` and sum `Qty.units` over all levels. |
 | `trade_buffer_batching` | Extend a preallocated `Vec<Trade>` with 1,000 trades, fold `Volume::add_trade_qty`, then drain the buffer into a `Box<[Trade]>` (ingest + flush). Throughput counts trades. |
 | `gex_snapshot_compute` | `calculate_gex_at` with `Config::default()` (512 scenario samples, 7-day expiry filter, `CallPutOiProxy` sign model) on a synthetic Deribit BTC chain: spot 100,000, expiry now + 3 days, IV 55%, derived gamma, strike grid step 100 around spot (200 and 1,000 strikes). |
@@ -81,6 +82,47 @@ Command: `cargo bench --locked -p flowsurface-data --bench domain_hotpaths`
 | `gex_snapshot_compute` | 1000 strikes | 40.13 ms | 59.54 ms | 104.40 ms | 24.92 ops/s |
 | `time_series_trade_ingest` | 5000 trades / 50 candles (5% dup) | 327.77 us | 583.75 us | 683.36 us | 15.25 M trades/s |
 | `tick_aggr_ingest` | 5000 trades / 100-trade ticks | 103.21 us | 193.70 us | 197.84 us | 48.44 M trades/s |
+
+## Milestone 2 optimization comparison
+
+Branch `refactor/enterprise-reengineering`. Same machine and toolchain as the baseline
+above. Command: `cargo bench --locked -p flowsurface-exchange --bench market_data`.
+
+- **Before**: baseline `market_data` plus the new `depth_payload_parse` case, recorded
+  before the hot-path commits (`23801a2`, working tree without `4d2d684`).
+- **After**: commit `4d2d684` (`perf(exchange): optimize depth updates and order deserialization`).
+
+| Benchmark | Case | Before median | After median | Delta | After p95 | After p99 | After throughput |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `depth_snapshot_replace` | 50 levels/side | 1.68 us | 1.50 us | -10.7% | 3.18 us | 3.68 us | 664.63 K ops/s |
+| `depth_snapshot_replace` | 500 levels/side | 18.93 us | 14.13 us | -25.4% | 15.98 us | 18.53 us | 70.75 K ops/s |
+| `depth_snapshot_replace` | 2000 levels/side | 130.34 us | 62.26 us | -52.2% | 118.77 us | 124.91 us | 16.06 K ops/s |
+| `depth_incremental_diff` | 10-order diff / 500-level book | 500.5 ns | 347.3 ns | -30.6% | 490.5 ns | 510.9 ns | 28.80 M orders/s |
+| `depth_incremental_diff` | 100-order diff / 500-level book | 3.75 us | 2.49 us | -33.6% | 2.89 us | 4.45 us | 40.09 M orders/s |
+| `depth_incremental_diff` | 10-order diff / 2000-level book | 561.9 ns | 421.9 ns | -24.9% | 545.7 ns | 691.4 ns | 23.70 M orders/s |
+| `depth_incremental_diff` | 100-order diff / 2000-level book | 4.17 us | 3.32 us | -20.4% | 4.26 us | 4.95 us | 30.16 M orders/s |
+| `depth_payload_parse` | 100 levels/side (200 orders) | 53.85 us | 19.01 us | -64.7% | 23.93 us | 27.29 us | 10.52 M orders/s |
+| `depth_payload_parse` | 500 levels/side (1000 orders) | not measured | 91.52 us | - | 142.70 us | 143.44 us | 10.93 M orders/s |
+| `depth_payload_parse` | 2000 levels/side (4000 orders) | not measured | 491.45 us | - | 574.71 us | 583.21 us | 8.14 M orders/s |
+| `depth_clone_and_mid_price` | 500 levels/side | 11.53 us | 13.39 us | +16.1% | 15.68 us | 16.24 us | 74.69 K ops/s |
+| `depth_clone_and_mid_price` | 2000 levels/side | 75.43 us | 54.85 us | -27.3% | 62.76 us | 70.55 us | 18.23 K ops/s |
+| `trade_buffer_batching` | 1000 trades per ingest+flush batch | 15.46 us | 7.69 us | -50.3% | 14.28 us | 14.46 us | 130.00 M trades/s |
+
+Interpretation and caveats:
+
+- The before run executed while other builds were running on the same laptop, so
+  untouched cases (`depth_clone_and_mid_price`, `trade_buffer_batching`) also moved by
+  16-50%. Treat the snapshot/diff deltas as indicative, not as isolated speedups; the
+  earlier M1 baseline recorded 98.65 us for the 2000-level snapshot and 2.87 us for the
+  100-order diff on a 2000-level book.
+- The `depth_payload_parse` change directly matches the code change: `DeOrder` now uses
+  a streaming footprint visitor instead of allocating a `serde_json::Value` per order,
+  which cut the 100-level parse from 53.85 us to 19.01 us (2.8x) and also scaled to the
+  larger 500/2000-level cases added in the benchmark.
+- `depth_snapshot_replace` and `depth_incremental_diff` benefit from hoisting
+  `Price::min_tick_units` out of the per-order loop (`round_to_step`),
+  specialising the `qty_norm` branches, sharing the snapshot-side builder, and using
+  exact `1e11`/`1e8` scale factors in `Price`/`Qty` conversions.
 
 ## How to reproduce
 
