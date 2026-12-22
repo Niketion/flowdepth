@@ -168,6 +168,38 @@ pub fn load_saved_state_file() -> StateLoadOutcome {
     load_saved_state_from_path(&path)
 }
 
+/// Loads the saved application state from `path`.
+///
+/// A missing file returns [`StateLoadOutcome::MissingDefault`]. A corrupt or
+/// incompatible file is copied to a backup next to the original before
+/// [`StateLoadOutcome::Corrupt`] is returned.
+///
+/// # Examples
+///
+/// ```
+/// use flowsurface_data::{StateLoadOutcome, load_saved_state_from_path};
+///
+/// let dir = std::env::temp_dir().join(format!(
+///     "flowsurface-doctest-state-{}",
+///     std::process::id()
+/// ));
+/// let _ = std::fs::remove_dir_all(&dir);
+/// std::fs::create_dir_all(&dir).unwrap();
+///
+/// let path = dir.join("saved-state.json");
+/// assert!(matches!(
+///     load_saved_state_from_path(&path),
+///     StateLoadOutcome::MissingDefault(_)
+/// ));
+///
+/// std::fs::write(&path, "{ not json").unwrap();
+/// assert!(matches!(
+///     load_saved_state_from_path(&path),
+///     StateLoadOutcome::Corrupt { .. }
+/// ));
+///
+/// std::fs::remove_dir_all(&dir).unwrap();
+/// ```
 pub fn load_saved_state_from_path(path: &Path) -> StateLoadOutcome {
     info!("SAVED_STATE LoadStart | path={}", path.display());
 

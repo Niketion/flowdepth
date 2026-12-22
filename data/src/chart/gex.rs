@@ -432,6 +432,19 @@ pub struct GexLiquidityMetrics {
     pub depth_range_bps: f64,
 }
 
+/// Classifies the gamma-to-liquidity impact ratio into a regime.
+///
+/// # Examples
+///
+/// ```
+/// use flowsurface_data::chart::gex::{GammaLiquidityRegime, gamma_liquidity_regime};
+///
+/// assert_eq!(gamma_liquidity_regime(f64::NAN), GammaLiquidityRegime::Unavailable);
+/// assert_eq!(gamma_liquidity_regime(0.10), GammaLiquidityRegime::LowImpact);
+/// assert_eq!(gamma_liquidity_regime(0.50), GammaLiquidityRegime::Moderate);
+/// assert_eq!(gamma_liquidity_regime(1.00), GammaLiquidityRegime::Elevated);
+/// assert_eq!(gamma_liquidity_regime(2.00), GammaLiquidityRegime::HighImpact);
+/// ```
 pub fn gamma_liquidity_regime(ratio: f64) -> GammaLiquidityRegime {
     if !ratio.is_finite() || ratio < 0.0 {
         GammaLiquidityRegime::Unavailable
@@ -1655,6 +1668,16 @@ fn current_contract_gex(
 }
 
 /// Absolute gamma exposure of one contract for a one-percent spot move.
+///
+/// # Examples
+///
+/// ```
+/// use flowsurface_data::chart::gex::absolute_gamma_per_contract_1pct;
+///
+/// let gex = absolute_gamma_per_contract_1pct(0.01, 1.0, 100.0).unwrap();
+/// assert!((gex - 1.0).abs() < 1e-12);
+/// assert_eq!(absolute_gamma_per_contract_1pct(0.01, 0.0, 100.0), None);
+/// ```
 pub fn absolute_gamma_per_contract_1pct(gamma: f64, contract_size: f64, spot: f64) -> Option<f64> {
     if ![gamma, contract_size, spot]
         .iter()
