@@ -12,7 +12,7 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARK
 | --- | --- | --- | --- | --- |
 | M1 | Branch setup, architecture documentation, characterization tests and release performance baseline | Docs, integration tests, doctests, zero-dependency release benchmarks | Full quality gate passes, benchmarks recorded, branch history clean | Done |
 | M2 | Exchange layer generalization and hot-path optimization | Shared `DepthSyncMachine` with venue policies, deduplicated interval parsing and `AdapterHandles` dispatch, bounded-channel drop telemetry, measured `depth`/`DeOrder` hot-path optimization | Unit tests + characterization tests pass in both feature configs; clippy/fmt clean; before/after benchmarks recorded | Done |
-| M3 | Chart and overlay decomposition | Split `src/chart/kline.rs`; overlay trait for GEX/VWAP/profile; separate indicator runtime/editor modules | Chart behavior unchanged; benchmark deltas recorded; docs updated | Planned |
+| M3 | Data crate decomposition and GEX hot-path optimization | Split `data/src/chart/gex.rs` into `chart/gex/` modules; extract saved-state persistence, migration/sanitization and cleanup into `persistence/`; optimize the GEX scenario hot path with measured results | Public `data` exports/import paths preserved; saved-state v1/backup semantics unchanged; fmt/clippy/tests/doctests clean; before/after benchmarks recorded and docs updated | Done |
 | M4 | Application loop and routing decomposition | Message-family handlers in `src/app/`, dashboard ingest/streams/backfill/tick modules, stream-to-pane routing index, event-driven ticks | Tick and event benchmarks improve; integration tests pass; no UI regressions | Planned |
 | M5 | Data pipeline, cache and persistence hardening | Off-UI-thread redb/GEX persistence, explicit channel backpressure policy, debounced GEX writes, cache invalidation tests | Persistence tests pass; UI-thread blocking removed; throughput benchmarks recorded | Planned |
 | M6 | Upstream compatibility and merge automation | Upstream seam inventory, conflict playbook, port of outstanding upstream features, compatibility fixture tests | Documented merge procedure; upstream sync dry-run succeeds; compatible saved state and cache | Planned |
@@ -52,6 +52,26 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARK
 - [x] Run the quality gate in both default and `--all-features` configurations and check
       the downstream `flowsurface-data` crate.
 
+## Milestone 3 — detailed checklist
+
+- [x] Split `data/src/chart/gex.rs` (4,481 LOC) into cohesive submodules under
+      `data/src/chart/gex/` (`mod.rs`, `types.rs`, `config.rs`, `calc.rs`, `metrics.rs`,
+      `flows.rs`, `proxy.rs`, `zones.rs`, `tests.rs`) and re-export 100% of existing public
+      items from `data::chart::gex` (`09627a9`, `7116c20`).
+- [x] Extract saved-state persistence, atomic file writes, rolling/timestamped backups,
+      migration/sanitization and `cleanup_old_market_data` from `data/src/lib.rs` into
+      `data/src/persistence/` (`mod.rs`, `state_io.rs`, `migration.rs`, `cleanup.rs`,
+      `tests.rs`), preserving all `data::*` public exports and saved-state v1/backup
+      semantics (`f45bdcb`).
+- [x] Optimize GEX scenario grid evaluation: precompute static per-contract Black-Scholes
+      terms once per snapshot, compute `ln(price)` once per scenario point, reuse prepared
+      contracts for gamma-flip bisection, skip bisection for models without `gamma_flip`,
+      and fuse gamma/vega into one Black-Scholes pass (`8ec2af5`).
+- [x] Record M3 before/after measurements and caveats in [BENCHMARKS.md](BENCHMARKS.md).
+- [x] Run the quality gate: `cargo fmt --all -- --check`, clippy and tests with
+      `--all-features` and `-D warnings`, doctests with `TEMP`/`TMP=target/tmp`, and the
+      `domain_hotpaths` release benchmark.
+
 ## Decisions
 
 | ID | Date | Decision | Rationale |
@@ -69,6 +89,9 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARK
 | D11 | 2026-12-22 | Kline interval aliases live in explicit per-venue tables in `timeframe_parse.rs` | One parser, exact preservation of Bybit/MEXC wire aliases |
 | D12 | 2026-12-22 | Bounded event-channel drops are counted and warned on a 5 s interval; disconnected sends are ignored; unbounded path unchanged | Makes backpressure loss observable without log flooding |
 | D13 | 2026-12-22 | `DeOrder` uses a streaming `Visitor` (no `serde_json::Value` per order) and keeps array/object plus numeric/string acceptance and error precedence | Largest measured hot-path win with no public API change |
+| D14 | 2026-12-22 | GEX is split by concern (`types`, `config`, `calc`, `metrics`, `flows`, `proxy`, `zones`) with `mod.rs` re-exporting every former public item | Keeps the single-file `gex.rs` split reviewable without changing any downstream import path |
+| D15 | 2026-12-22 | Saved-state IO, migrations/sanitization, backups and cleanup live in a private `persistence` module with root `data::*` re-exports; tests stay alongside persistence | Separates storage concerns from the crate root while preserving `saved-state.json` v1 and backup behavior |
+| D16 | 2026-12-22 | GEX scenario evaluation prepares per-contract Black-Scholes terms once and evaluates each grid price with a single `ln(price)`; gamma/vega share one Black-Scholes pass | Removes O(points x contracts) repeated `sqrt`/`ln`/validation work (~1M calls for 1000 strikes x 512 samples) while keeping validation and numerical results within existing tolerances |
 
 ## Open questions and follow-ups
 
@@ -86,3 +109,7 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARK
   venue dispatch (`6daf4ca`), bounded-channel drop telemetry (`1fb7636`), parse benchmark
   workload (`23801a2`), depth/order-parsing optimizations (`4d2d684`), and M2 benchmark
   comparison in [BENCHMARKS.md](BENCHMARKS.md).
+- 2026-12-22 — M3 done: GEX domain split into cohesive submodules (`09627a9`, `7116c20`),
+  saved-state persistence/migration/cleanup extracted to `data/src/persistence/` (`f45bdcb`),
+  GEX scenario/Black-Scholes hot-path optimization (`8ec2af5`, about 2.2x faster on
+  `gex_snapshot_compute`), and M3 benchmark comparison in [BENCHMARKS.md](BENCHMARKS.md).

@@ -124,6 +124,52 @@ Interpretation and caveats:
   specialising the `qty_norm` branches, sharing the snapshot-side builder, and using
   exact `1e11`/`1e8` scale factors in `Price`/`Qty` conversions.
 
+## Milestone 3 optimization comparison
+
+Branch `refactor/enterprise-reengineering`. Command:
+`cargo bench --locked -p flowsurface-data --bench domain_hotpaths`.
+
+- **Before**: baseline `domain_hotpaths` run on the pre-optimization tree at `f45bdcb`
+  (after the GEX and persistence refactors, before the GEX hot-path commit).
+- **After**: commit `8ec2af5` (`perf(data): precompute GEX scenario terms and fuse Black-Scholes gamma/vega`).
+
+| Benchmark | Case | M1 baseline | M3 before | M3 after | Delta vs before | Delta vs baseline | After p95 | After p99 | After throughput |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `gex_snapshot_compute` | 200 strikes | 7.52 ms | 13.56 ms | 5.53 ms | -59.2% | -26.5% | 8.19 ms | 9.74 ms | 180.85 ops/s |
+| `gex_snapshot_compute` | 1000 strikes | 40.13 ms | 65.28 ms | 18.61 ms | -71.5% | -53.6% | 35.31 ms | 43.84 ms | 53.75 ops/s |
+
+Untouched data benchmarks in the same post-optimization run:
+
+| Benchmark | Case | Median | p95 | p99 | Throughput |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `time_series_trade_ingest` | 5000 trades / 50 candles (5% dup) | 310.62 us | 389.26 us | 435.54 us | 16.10 M trades/s |
+| `tick_aggr_ingest` | 5000 trades / 100-trade ticks | 162.05 us | 212.81 us | 219.21 us | 30.85 M trades/s |
+
+Interpretation and caveats:
+
+- The host was noisy during M3 measurements (a background process consumed CPU). In the
+  before run, untouched ingestion cases were 560.54 us (`time_series_trade_ingest`) and
+  403.29 us (`tick_aggr_ingest`), compared with 310.62 us and 162.05 us in the after run,
+  even though no ingestion code changed. Treat the raw before/after deltas as indicative
+  and compare the relative GEX improvement rather than isolated absolute values.
+- To remove build-time differences, before (`f45bdcb`) and after (`8ec2af5`) bench
+  binaries were run alternately under heavier host load. Results were stable:
+  - 200 strikes: before 31.55 ms / 34.79 ms, after 14.62 ms / 13.48 ms (about 2.2-2.3x faster).
+  - 1000 strikes: before 171.23 ms / 180.42 ms, after 80.52 ms / 76.37 ms (about 2.2x faster).
+- The optimization removes repeated per-grid-point option math: static per-contract
+  Black-Scholes terms (`ln(strike)`, drift, volatility x sqrt(time), OI/size weight) are
+  prepared once per snapshot, each scenario price computes `ln(price)` once, and the grid
+  loop evaluates `d1`, the normal PDF and GEX without re-validating or recomputing the
+  static terms. `gamma_flip_from_curve` reuses the prepared contracts, and bisection is
+  skipped for sign models that do not expose `gamma_flip`. `calculate_gamma_vega` now
+  computes gamma/vega in a single Black-Scholes pass via `contract_gamma_and_vega`.
+- Numerical behavior is unchanged within existing tolerances: the snapshot determinism
+  test (`calculate_gex_at` called twice gives equal snapshots) passes, gamma-flip tests
+  pass (`find_gamma_flip` and snapshot flip agree within 1e-6), and scenario curves keep
+  the same validation, point count, ordering and sign semantics. The d1 computation uses
+  `ln(price) - ln(strike)` instead of `ln(price / strike)`, which can differ in the last
+  floating-point bits but stays well inside test tolerances.
+
 ## How to reproduce
 
 Run from the repository root on a machine with the same toolchain:
