@@ -163,6 +163,32 @@ fn book_snapshot(levels: usize) -> DepthPayload {
     }
 }
 
+#[derive(serde::Deserialize)]
+struct ParsedDepth {
+    bids: Vec<DeOrder>,
+    asks: Vec<DeOrder>,
+}
+
+/// Builds a depth payload JSON document with string-encoded `[price, qty]` levels,
+/// matching the wire shape sent by exchanges.
+fn depth_json_workload(levels: usize) -> String {
+    let mut bids = Vec::with_capacity(levels);
+    let mut asks = Vec::with_capacity(levels);
+    for index in 0..levels {
+        let bid_price = 100.0 - index as f64 * 0.01;
+        let ask_price = 100.01 + index as f64 * 0.01;
+        let bid_qty = 1.0 + (index % 17) as f64 * 0.25;
+        let ask_qty = 1.0 + (index % 13) as f64 * 0.25;
+        bids.push(format!("[\"{bid_price:.2}\",\"{bid_qty:.2}\"]"));
+        asks.push(format!("[\"{ask_price:.2}\",\"{ask_qty:.2}\"]"));
+    }
+    format!(
+        "{{\"lastUpdateId\":1,\"bids\":[{}],\"asks\":[{}]}}",
+        bids.join(","),
+        asks.join(",")
+    )
+}
+
 fn clone_payload(source: &DepthPayload) -> DepthPayload {
     DepthPayload {
         last_update_id: source.last_update_id,
@@ -292,6 +318,28 @@ fn bench_depth_incremental_diff() {
     }
 }
 
+fn bench_depth_payload_parse() {
+    for levels in [100usize, 500, 2_000] {
+        let payload = depth_json_workload(levels);
+        let case = format!("{levels} levels/side ({} orders)", levels * 2);
+        report(
+            "depth_payload_parse",
+            &case,
+            (levels * 2) as f64,
+            "orders/s",
+            || {
+                let parsed: ParsedDepth =
+                    sonic_rs::from_str(&payload).expect("benchmark payload is valid JSON");
+                black_box((
+                    parsed.bids.len(),
+                    parsed.asks.len(),
+                    parsed.bids.first().map(|order| (order.price, order.qty)),
+                ));
+            },
+        );
+    }
+}
+
 fn bench_depth_clone_and_mid_price() {
     let tick = tick_size();
     for levels in [500usize, 2_000] {
@@ -340,6 +388,7 @@ fn main() {
     print_header("flowsurface-exchange market data release microbenchmarks");
     bench_depth_snapshot_replace();
     bench_depth_incremental_diff();
+    bench_depth_payload_parse();
     bench_depth_clone_and_mid_price();
     bench_trade_buffer_batching();
 }
