@@ -2,7 +2,9 @@ use crate::{
     Event, Kline, Price, PushFrequency, Ticker, TickerInfo, Timeframe, Trade, Volume,
     adapter::{
         MarketKind, StreamKind, StreamTicksize,
+        depth_sync::{DepthDiffOutcome, DepthSyncMachine, DepthSyncPolicy, SnapshotPoll},
         hub::{HeartbeatPolicy, TradeBuffer, WsAdapter, WsSession, WsTransport},
+        timeframe_parse::mexc_interval,
     },
     depth::{DeOrder, DepthPayload, DepthUpdate, LocalDepthCache},
     unit::qty::{QtyNormalization, SizeUnit, volume_size_unit},
@@ -18,12 +20,8 @@ use futures::Stream;
 use rustc_hash::FxHashMap;
 use serde_json::json;
 use sonic_rs::{Deserialize, JsonValueTrait, to_object_iter_unchecked};
-use std::{
-    collections::{HashMap, VecDeque},
-    sync::Arc,
-    time::Duration,
-};
-use tokio::sync::oneshot::{self, error::TryRecvError};
+use std::{collections::HashMap, sync::Arc, time::Duration};
+use tokio::sync::oneshot;
 
 const PING_PAYLOAD: &[u8] = br#"{"method":"ping"}"#;
 const MEXC_HEARTBEAT: HeartbeatPolicy = HeartbeatPolicy::periodic_text(
@@ -215,19 +213,6 @@ fn feed_de(
     Err(AdapterError::ParseError("Unknown data".to_string()))
 }
 
-fn string_to_timeframe(interval: &str) -> Option<Timeframe> {
-    match interval {
-        "Min1" => Some(Timeframe::M1),
-        "Min5" => Some(Timeframe::M5),
-        "Min15" => Some(Timeframe::M15),
-        "Min30" => Some(Timeframe::M30),
-        "Min60" => Some(Timeframe::H1),
-        "Hour4" => Some(Timeframe::H4),
-        "Day1" => Some(Timeframe::D1),
-        _ => None,
-    }
-}
-
 async fn connect_websocket(
     domain: &str,
     path: &str,
@@ -375,7 +360,7 @@ struct DepthAdapter {
     stream: StreamKind,
     proxy_cfg: Option<crate::proxy::Proxy>,
     qty_norm: QtyNormalization,
-    sync_machine: DepthSyncMachine,
+    sync_machine: DepthSyncMachine<MexcDepthPolicy>,
 }
 
 impl WsAdapter for DepthAdapter {
@@ -406,7 +391,10 @@ impl WsAdapter for DepthAdapter {
             .await
             .map_err(|_| "Failed to send depth subscription frame".to_string())?;
 
-        self.sync_machine = DepthSyncMachine::new(self.handle.clone(), self.ticker_info.ticker);
+        self.sync_machine = DepthSyncMachine::new(MexcDepthPolicy::new(
+            self.handle.clone(),
+            self.ticker_info.ticker,
+        ));
         Ok(websocket)
     }
 
@@ -417,15 +405,23 @@ impl WsAdapter for DepthAdapter {
 
     async fn on_text(&mut self, payload: &[u8]) -> Result<Vec<Event>, String> {
         let mut events = Vec::new();
-        if let Some(snapshot_time) = self
-            .sync_machine
-            .poll_snapshot_if_ready(self.ticker_info, self.qty_norm)?
-        {
-            events.push(Event::DepthReceived(
-                self.stream,
-                snapshot_time.into(),
-                self.sync_machine.current.depth.clone(),
-            ));
+        match self.sync_machine.poll_snapshot_if_ready(
+            self.ticker_info,
+            self.qty_norm,
+            crate::UnixMs::now(),
+        )? {
+            SnapshotPoll::Installed {
+                snapshot_time,
+                last_applied,
+            } => {
+                let snapshot_time = last_applied.unwrap_or_else(|| snapshot_time.as_u64());
+                events.push(Event::DepthReceived(
+                    self.stream,
+                    snapshot_time.into(),
+                    self.sync_machine.current.depth.clone(),
+                ));
+            }
+            SnapshotPoll::Pending | SnapshotPoll::Resync => {}
         }
 
         let ticker = self.ticker_info.ticker;
@@ -454,10 +450,12 @@ impl WsAdapter for DepthAdapter {
                     .collect(),
             };
 
-            if let Some(update_time) =
-                self.sync_machine
-                    .handle_depth_update(diff, self.ticker_info, self.qty_norm)?
-            {
+            if let Some(update_time) = self.sync_machine.handle_depth_update(
+                diff,
+                self.ticker_info,
+                self.qty_norm,
+                crate::UnixMs::now(),
+            )? {
                 events.push(Event::DepthReceived(
                     self.stream,
                     update_time.into(),
@@ -474,16 +472,23 @@ impl WsAdapter for DepthAdapter {
     }
 
     async fn on_tick(&mut self) -> Vec<Event> {
-        match self
-            .sync_machine
-            .poll_snapshot_if_ready(self.ticker_info, self.qty_norm)
-        {
-            Ok(Some(snapshot_time)) => vec![Event::DepthReceived(
-                self.stream,
-                snapshot_time.into(),
-                self.sync_machine.current.depth.clone(),
-            )],
-            Ok(None) => Vec::new(),
+        match self.sync_machine.poll_snapshot_if_ready(
+            self.ticker_info,
+            self.qty_norm,
+            crate::UnixMs::now(),
+        ) {
+            Ok(SnapshotPoll::Installed {
+                snapshot_time,
+                last_applied,
+            }) => {
+                let snapshot_time = last_applied.unwrap_or_else(|| snapshot_time.as_u64());
+                vec![Event::DepthReceived(
+                    self.stream,
+                    snapshot_time.into(),
+                    self.sync_machine.current.depth.clone(),
+                )]
+            }
+            Ok(SnapshotPoll::Pending | SnapshotPoll::Resync) => Vec::new(),
             Err(error) => {
                 log::warn!("MEXC depth snapshot synchronization failed: {error}");
                 Vec::new()
@@ -500,171 +505,78 @@ struct DepthDiff {
     asks: Vec<DeOrder>,
 }
 
-enum DepthSyncState {
-    /// Fetching the initial snapshot; diffs received in the meantime are buffered.
-    WaitingSnapshot(oneshot::Receiver<Result<DepthPayload, AdapterError>>),
-    /// Fully synced - applying live diffs and emitting orderbook updates.
-    Live,
-}
-
-struct DepthSyncMachine {
+struct MexcDepthPolicy {
     handle: MexcHandle,
     ticker: Ticker,
-    state: DepthSyncState,
     local_last_version: u64,
-    pending: VecDeque<DepthDiff>,
-    current: LocalDepthCache,
 }
 
-impl DepthSyncMachine {
-    const MAX_PENDING_DEPTH_EVENTS: usize = 512;
-
+impl MexcDepthPolicy {
     fn new(handle: MexcHandle, ticker: Ticker) -> Self {
         Self {
-            state: DepthSyncState::Live,
             handle,
             ticker,
             local_last_version: 0,
-            current: LocalDepthCache::default(),
-            pending: VecDeque::new(),
         }
     }
+}
 
-    fn begin_resync(&mut self) {
-        let fetch_snapshot = {
-            let handle = self.handle.clone();
-            let ticker = self.ticker;
-            let (tx, rx) = oneshot::channel();
+impl DepthSyncPolicy for MexcDepthPolicy {
+    type Diff = DepthDiff;
+    type Applied = u64;
 
-            tokio::spawn(async move {
-                let result = handle.fetch_depth_snapshot(ticker).await;
-                let _ = tx.send(result);
-            });
+    fn fetch_snapshot(&mut self) -> oneshot::Receiver<Result<DepthPayload, AdapterError>> {
+        let handle = self.handle.clone();
+        let ticker = self.ticker;
+        let (tx, rx) = oneshot::channel();
 
-            rx
-        };
+        tokio::spawn(async move {
+            let result = handle.fetch_depth_snapshot(ticker).await;
+            let _ = tx.send(result);
+        });
 
+        rx
+    }
+
+    fn on_resync(&mut self) {
         self.local_last_version = 0;
-        self.state = DepthSyncState::WaitingSnapshot(fetch_snapshot);
     }
 
-    fn handle_snapshot_result(
-        &mut self,
-        snapshot_result: Result<DepthPayload, AdapterError>,
-        ticker_info: TickerInfo,
-        qty_norm: QtyNormalization,
-    ) -> Result<Option<u64>, String> {
-        let snapshot = match snapshot_result {
-            Ok(snapshot) => snapshot,
-            Err(e) => return Err(format!("Depth fetch failed: {e}")),
-        };
-
-        let mut latest_time = snapshot.time.as_u64();
-        self.current.update_with_qty_norm(
-            DepthUpdate::Snapshot(snapshot),
-            ticker_info.min_ticksize,
-            Some(qty_norm),
-        );
-        self.local_last_version = self.current.last_update_id;
-
-        let mut pending: Vec<DepthDiff> = self.pending.drain(..).collect();
-        pending.sort_unstable_by_key(|d| d.version);
-
-        for diff in pending {
-            if diff.version <= self.local_last_version {
-                continue;
-            }
-
-            let depth = DepthPayload {
-                last_update_id: diff.version,
-                time: diff.time.into(),
-                bids: diff.bids,
-                asks: diff.asks,
-            };
-
-            self.current.update_with_qty_norm(
-                DepthUpdate::Diff(depth),
-                ticker_info.min_ticksize,
-                Some(qty_norm),
-            );
-            self.local_last_version = diff.version;
-            latest_time = diff.time;
-        }
-
-        self.state = DepthSyncState::Live;
-        Ok(Some(latest_time))
+    fn on_snapshot(&mut self, snapshot_last_update_id: u64) {
+        self.local_last_version = snapshot_last_update_id;
     }
 
-    fn on_live_diff(
+    fn prepare_pending(&mut self, pending: &mut Vec<DepthDiff>) {
+        pending.sort_unstable_by_key(|diff| diff.version);
+    }
+
+    fn apply_diff(
         &mut self,
         diff: DepthDiff,
+        cache: &mut LocalDepthCache,
         ticker_info: TickerInfo,
         qty_norm: QtyNormalization,
-    ) -> Result<Option<u64>, String> {
+        _receive_time: crate::UnixMs,
+    ) -> DepthDiffOutcome<u64, DepthDiff> {
         if diff.version <= self.local_last_version {
-            return Ok(None);
+            return DepthDiffOutcome::Skipped;
         }
+
+        let version = diff.version;
+        let time = diff.time;
         let depth = DepthPayload {
-            last_update_id: diff.version,
-            time: diff.time.into(),
+            last_update_id: version,
+            time: time.into(),
             bids: diff.bids,
             asks: diff.asks,
         };
-
-        self.current.update_with_qty_norm(
+        cache.update_with_qty_norm(
             DepthUpdate::Diff(depth),
             ticker_info.min_ticksize,
             Some(qty_norm),
         );
-        self.local_last_version = diff.version;
-        Ok(Some(diff.time))
-    }
-
-    fn queue_pending_diff(&mut self, diff: DepthDiff) {
-        if self.pending.len() == Self::MAX_PENDING_DEPTH_EVENTS {
-            self.pending.pop_front();
-        }
-        self.pending.push_back(diff);
-    }
-
-    fn poll_snapshot_if_ready(
-        &mut self,
-        ticker_info: TickerInfo,
-        qty_norm: QtyNormalization,
-    ) -> Result<Option<u64>, String> {
-        let snapshot_result = {
-            let DepthSyncState::WaitingSnapshot(snapshot_rx) = &mut self.state else {
-                return Ok(None);
-            };
-
-            match snapshot_rx.try_recv() {
-                Ok(snapshot_result) => Some(snapshot_result),
-                Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Closed) => {
-                    return Err("Depth fetch channel closed".to_string());
-                }
-            }
-        };
-
-        if let Some(snapshot_result) = snapshot_result {
-            return self.handle_snapshot_result(snapshot_result, ticker_info, qty_norm);
-        }
-
-        Ok(None)
-    }
-
-    fn handle_depth_update(
-        &mut self,
-        diff: DepthDiff,
-        ticker_info: TickerInfo,
-        qty_norm: QtyNormalization,
-    ) -> Result<Option<u64>, String> {
-        if matches!(self.state, DepthSyncState::WaitingSnapshot(_)) {
-            self.queue_pending_diff(diff);
-            Ok(None)
-        } else {
-            self.on_live_diff(diff, ticker_info, qty_norm)
-        }
+        self.local_last_version = version;
+        DepthDiffOutcome::Applied(time)
     }
 }
 
@@ -698,7 +610,7 @@ pub fn connect_depth_stream(
         stream,
         proxy_cfg,
         qty_norm,
-        sync_machine: DepthSyncMachine::new(handle, ticker),
+        sync_machine: DepthSyncMachine::new(MexcDepthPolicy::new(handle, ticker)),
     };
 
     WsSession::new(stream_scope).run(adapter)
@@ -777,7 +689,7 @@ impl WsAdapter for KlineAdapter {
         {
             let mut events = Vec::new();
             for de_kline in &de_kline_vec {
-                let Some(timeframe) = string_to_timeframe(&de_kline.interval) else {
+                let Some(timeframe) = mexc_interval(&de_kline.interval) else {
                     log::error!(
                         "Failed to find timeframe: {}, {:?}",
                         &de_kline.interval,

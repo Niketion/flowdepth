@@ -6,6 +6,7 @@ use crate::{
     Event, Kline, Price, PushFrequency, Ticker, TickerInfo, Trade, Volume,
     adapter::{
         MarketKind, StreamKind, StreamTicksize,
+        depth_sync::{DepthDiffOutcome, DepthSyncMachine, DepthSyncPolicy, SnapshotPoll},
         hub::{HeartbeatPolicy, TradeBuffer, WsAdapter, WsSession, WsTransport},
     },
     depth::{DeOrder, DepthPayload, DepthUpdate, LocalDepthCache},
@@ -18,14 +19,8 @@ use crate::adapter::hub::AdapterError;
 use futures::Stream;
 use serde::Deserialize;
 use sonic_rs::{JsonValueTrait, to_object_iter_unchecked};
-use std::{
-    collections::{HashMap, VecDeque},
-    sync::Arc,
-    time::Duration,
-};
-use tokio::sync::oneshot::{self, error::TryRecvError};
-
-const MAX_PENDING_DEPTH_EVENTS: usize = 512;
+use std::{collections::HashMap, sync::Arc, time::Duration};
+use tokio::sync::oneshot;
 
 fn binance_heartbeat_policy(market: MarketKind) -> HeartbeatPolicy {
     let silence_timeout = match market {
@@ -713,7 +708,65 @@ struct DepthAdapter {
     stream: StreamKind,
     ws_stream: String,
     proxy_cfg: Option<crate::proxy::Proxy>,
-    sync_machine: DepthSyncMachine,
+    sync_machine: DepthSyncMachine<BinanceDepthPolicy>,
+}
+
+impl DepthAdapter {
+    fn poll_snapshot_events(&mut self, receive_time: crate::UnixMs) -> Result<Vec<Event>, String> {
+        match self.sync_machine.poll_snapshot_if_ready(
+            self.ticker_info,
+            self.qty_norm,
+            receive_time,
+        )? {
+            SnapshotPoll::Installed { .. } => {
+                let boundary = BookDeltaEvent {
+                    ticker_info: self.ticker_info,
+                    exchange_time: self.sync_machine.current.time,
+                    transaction_time: None,
+                    receive_time,
+                    first_update_id: self.sync_machine.current.last_update_id,
+                    final_update_id: self.sync_machine.current.last_update_id,
+                    previous_final_update_id: None,
+                    bids: self
+                        .sync_machine
+                        .current
+                        .depth
+                        .bids
+                        .iter()
+                        .map(|(price, qty)| BookLevelDelta {
+                            price: *price,
+                            previous_qty: crate::unit::Qty::ZERO,
+                            current_qty: *qty,
+                        })
+                        .collect::<Vec<_>>()
+                        .into_boxed_slice(),
+                    asks: self
+                        .sync_machine
+                        .current
+                        .depth
+                        .asks
+                        .iter()
+                        .map(|(price, qty)| BookLevelDelta {
+                            price: *price,
+                            previous_qty: crate::unit::Qty::ZERO,
+                            current_qty: *qty,
+                        })
+                        .collect::<Vec<_>>()
+                        .into_boxed_slice(),
+                    continuity: BookContinuity::SnapshotBoundary,
+                };
+                Ok(vec![
+                    Event::OrderFlow(OrderFlowEvent::BookDelta(boundary)),
+                    Event::OrderFlow(OrderFlowEvent::Quality {
+                        ticker_info: self.ticker_info,
+                        at: receive_time,
+                        quality: OrderFlowDataQuality::Healthy,
+                    }),
+                ])
+            }
+            SnapshotPoll::Pending | SnapshotPoll::Resync => Ok(Vec::new()),
+        }
+    }
 }
 
 impl WsAdapter for DepthAdapter {
@@ -730,7 +783,10 @@ impl WsAdapter for DepthAdapter {
         )
         .await?;
 
-        self.sync_machine = DepthSyncMachine::new(self.handle.clone(), self.ticker_info.ticker);
+        self.sync_machine = DepthSyncMachine::new(BinanceDepthPolicy::new(
+            self.handle.clone(),
+            self.ticker_info.ticker,
+        ));
         Ok(websocket)
     }
 
@@ -749,11 +805,7 @@ impl WsAdapter for DepthAdapter {
 
     async fn on_text(&mut self, payload: &[u8]) -> Result<Vec<Event>, String> {
         let receive_time = crate::UnixMs::now();
-        let mut events = self.sync_machine.poll_snapshot_if_ready(
-            self.ticker_info,
-            self.qty_norm,
-            receive_time,
-        )?;
+        let mut events = self.poll_snapshot_events(receive_time)?;
 
         if let Ok(StreamData::Depth(depth_type)) = feed_de(payload, self.market) {
             if let Some((time, delta)) = self.sync_machine.handle_depth_update(
@@ -801,224 +853,65 @@ enum ApplyDepthResult {
     NeedsResync(String),
 }
 
-enum DepthSyncState {
-    /// Unsynced state where we need snapshots to correctly apply diff. updates.
-    /// Buffers incoming diff. updates until snapshot is applied, then replays them.
-    /// Never emits local orderbook to the caller in this state.
-    WaitingSnapshot(oneshot::Receiver<Result<DepthPayload, AdapterError>>),
-    /// Synced and applying live diff. updates, without needing snapshots.
-    /// Emits local orderbook to the caller only as live diff. updates are applied.
-    Live,
-}
-
-struct DepthSyncMachine {
+struct BinanceDepthPolicy {
     handle: BinanceHandle,
     ticker: Ticker,
-    state: DepthSyncState,
     prev_id: u64,
-    pending: VecDeque<SonicDepth>,
-    current: LocalDepthCache,
-    gap_detected: bool,
 }
 
-impl DepthSyncMachine {
+impl BinanceDepthPolicy {
     fn new(handle: BinanceHandle, ticker: Ticker) -> Self {
         Self {
-            state: DepthSyncState::Live,
             handle,
             ticker,
             prev_id: 0,
-            current: LocalDepthCache::default(),
-            gap_detected: false,
-            pending: VecDeque::new(),
         }
     }
+}
 
-    fn begin_resync(&mut self) {
-        let fetch_snapshot = {
-            let handle = self.handle.clone();
-            let ticker = self.ticker;
-            let (tx, rx) = oneshot::channel();
+impl DepthSyncPolicy for BinanceDepthPolicy {
+    type Diff = SonicDepth;
+    type Applied = (u64, BookDeltaEvent);
 
-            tokio::spawn(async move {
-                let result = handle.fetch_depth_snapshot(ticker).await;
-                let _ = tx.send(result);
-            });
+    fn fetch_snapshot(&mut self) -> oneshot::Receiver<Result<DepthPayload, AdapterError>> {
+        let handle = self.handle.clone();
+        let ticker = self.ticker;
+        let (tx, rx) = oneshot::channel();
 
-            rx
-        };
+        tokio::spawn(async move {
+            let result = handle.fetch_depth_snapshot(ticker).await;
+            let _ = tx.send(result);
+        });
 
-        self.state = DepthSyncState::WaitingSnapshot(fetch_snapshot);
+        rx
     }
 
-    fn take_gap(&mut self) -> bool {
-        std::mem::take(&mut self.gap_detected)
-    }
-
-    fn handle_snapshot_result(
-        &mut self,
-        snapshot_result: Result<DepthPayload, AdapterError>,
-        ticker_info: TickerInfo,
-        qty_norm: QtyNormalization,
-        receive_time: crate::UnixMs,
-    ) -> Result<Option<BookDeltaEvent>, String> {
-        let snapshot = match snapshot_result {
-            Ok(snapshot) => snapshot,
-            Err(e) => return Err(format!("Depth fetch failed: {e}")),
-        };
-
-        self.current.update_with_qty_norm(
-            DepthUpdate::Snapshot(snapshot),
-            ticker_info.min_ticksize,
-            Some(qty_norm),
-        );
+    fn on_resync(&mut self) {
         self.prev_id = 0;
-
-        while let Some(depth_type) = self.pending.pop_front() {
-            match depth_type.apply_depth_diff(
-                &mut self.current,
-                ticker_info,
-                qty_norm,
-                &mut self.prev_id,
-                receive_time,
-            ) {
-                ApplyDepthResult::Applied(_, _) => {}
-                ApplyDepthResult::Skipped => {}
-                ApplyDepthResult::NeedsResync(reason) => {
-                    log::warn!("{}", reason);
-                    self.gap_detected = true;
-                    self.begin_resync();
-                    return Ok(None);
-                }
-            }
-        }
-
-        // Publish one coherent boundary after every buffered diff has been replayed. The
-        // detector never observes the stale REST image followed by silently consumed deltas.
-        let boundary = BookDeltaEvent {
-            ticker_info,
-            exchange_time: self.current.time,
-            transaction_time: None,
-            receive_time,
-            first_update_id: self.current.last_update_id,
-            final_update_id: self.current.last_update_id,
-            previous_final_update_id: None,
-            bids: self
-                .current
-                .depth
-                .bids
-                .iter()
-                .map(|(price, qty)| BookLevelDelta {
-                    price: *price,
-                    previous_qty: crate::unit::Qty::ZERO,
-                    current_qty: *qty,
-                })
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
-            asks: self
-                .current
-                .depth
-                .asks
-                .iter()
-                .map(|(price, qty)| BookLevelDelta {
-                    price: *price,
-                    previous_qty: crate::unit::Qty::ZERO,
-                    current_qty: *qty,
-                })
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
-            continuity: BookContinuity::SnapshotBoundary,
-        };
-
-        self.state = DepthSyncState::Live;
-        Ok(Some(boundary))
     }
 
-    fn on_live_diff(
+    fn on_snapshot(&mut self, _snapshot_last_update_id: u64) {
+        self.prev_id = 0;
+    }
+
+    fn apply_diff(
         &mut self,
-        diff_update: SonicDepth,
+        diff: SonicDepth,
+        cache: &mut LocalDepthCache,
         ticker_info: TickerInfo,
         qty_norm: QtyNormalization,
         receive_time: crate::UnixMs,
-    ) -> Result<Option<(u64, BookDeltaEvent)>, String> {
-        match diff_update.apply_depth_diff(
-            &mut self.current,
+    ) -> DepthDiffOutcome<(u64, BookDeltaEvent), SonicDepth> {
+        match diff.apply_depth_diff(
+            cache,
             ticker_info,
             qty_norm,
             &mut self.prev_id,
             receive_time,
         ) {
-            ApplyDepthResult::Applied(time, delta) => Ok(Some((time, delta))),
-            ApplyDepthResult::Skipped => Ok(None),
-            ApplyDepthResult::NeedsResync(reason) => {
-                log::warn!("{}", reason);
-                self.gap_detected = true;
-                self.pending.clear();
-                self.pending.push_back(diff_update);
-                self.prev_id = 0;
-                self.begin_resync();
-                Ok(None)
-            }
-        }
-    }
-
-    fn queue_pending_diff(&mut self, diff_update: SonicDepth) {
-        if self.pending.len() == MAX_PENDING_DEPTH_EVENTS {
-            self.pending.pop_front();
-        }
-
-        self.pending.push_back(diff_update);
-    }
-
-    fn poll_snapshot_if_ready(
-        &mut self,
-        ticker_info: TickerInfo,
-        qty_norm: QtyNormalization,
-        receive_time: crate::UnixMs,
-    ) -> Result<Vec<Event>, String> {
-        let snapshot_result = {
-            let DepthSyncState::WaitingSnapshot(snapshot_rx) = &mut self.state else {
-                return Ok(Vec::new());
-            };
-
-            match snapshot_rx.try_recv() {
-                Ok(snapshot_result) => Some(snapshot_result),
-                Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Closed) => {
-                    return Err("Depth fetch channel error: channel closed".to_string());
-                }
-            }
-        };
-
-        if let Some(snapshot_result) = snapshot_result
-            && let Some(boundary) =
-                self.handle_snapshot_result(snapshot_result, ticker_info, qty_norm, receive_time)?
-        {
-            return Ok(vec![
-                Event::OrderFlow(OrderFlowEvent::BookDelta(boundary)),
-                Event::OrderFlow(OrderFlowEvent::Quality {
-                    ticker_info,
-                    at: receive_time,
-                    quality: OrderFlowDataQuality::Healthy,
-                }),
-            ]);
-        }
-
-        Ok(Vec::new())
-    }
-
-    fn handle_depth_update(
-        &mut self,
-        diff_update: SonicDepth,
-        ticker_info: TickerInfo,
-        qty_norm: QtyNormalization,
-        receive_time: crate::UnixMs,
-    ) -> Result<Option<(u64, BookDeltaEvent)>, String> {
-        if matches!(self.state, DepthSyncState::WaitingSnapshot(_)) {
-            self.queue_pending_diff(diff_update);
-            Ok(None)
-        } else {
-            self.on_live_diff(diff_update, ticker_info, qty_norm, receive_time)
+            ApplyDepthResult::Applied(time, delta) => DepthDiffOutcome::Applied((time, delta)),
+            ApplyDepthResult::Skipped => DepthDiffOutcome::Skipped,
+            ApplyDepthResult::NeedsResync(reason) => DepthDiffOutcome::NeedsResync { reason, diff },
         }
     }
 }
@@ -1055,7 +948,7 @@ pub fn connect_depth_stream(
         stream,
         ws_stream: ws_stream.clone(),
         proxy_cfg,
-        sync_machine: DepthSyncMachine::new(handle, ticker),
+        sync_machine: DepthSyncMachine::new(BinanceDepthPolicy::new(handle, ticker)),
     };
 
     WsSession::new(stream_scope.clone()).run(adapter)

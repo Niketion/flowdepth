@@ -1,8 +1,10 @@
 mod client;
+mod depth_sync;
 mod http;
 mod hub;
 mod limiter;
 pub mod proxy;
+mod timeframe_parse;
 mod ws;
 
 use super::Timeframe;

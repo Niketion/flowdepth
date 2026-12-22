@@ -11,6 +11,7 @@ use crate::{
 
 use super::{WS_DOMAIN, exchange_from_market_type, raw_qty_unit_from_market_type};
 use crate::adapter::hub::AdapterError;
+use crate::adapter::timeframe_parse::bybit_interval;
 use fastwebsockets::Frame;
 use futures::Stream;
 use rustc_hash::FxHashMap;
@@ -512,21 +513,6 @@ pub fn connect_depth_stream(
     WsSession::new(stream_scope).run(adapter)
 }
 
-fn string_to_timeframe(interval: &str) -> Option<Timeframe> {
-    Timeframe::KLINE
-        .iter()
-        .find(|&tf| {
-            tf.to_minutes().to_string() == interval || {
-                if tf == &Timeframe::D1 {
-                    interval == "D"
-                } else {
-                    false
-                }
-            }
-        })
-        .copied()
-}
-
 struct KlineAdapter {
     market_type: MarketKind,
     ticker_info_map: HashMap<Ticker, (TickerInfo, QtyNormalization)>,
@@ -559,7 +545,7 @@ impl WsAdapter for KlineAdapter {
         {
             let mut events = Vec::new();
             for de_kline in &de_kline_vec {
-                if let Some(timeframe) = string_to_timeframe(&de_kline.interval) {
+                if let Some(timeframe) = bybit_interval(&de_kline.interval) {
                     if let Some((ticker_info, qty_norm)) = self.ticker_info_map.get(&ticker) {
                         let ticker_info = *ticker_info;
                         let volume = qty_norm.normalize_qty(de_kline.volume, de_kline.close);
