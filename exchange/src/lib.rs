@@ -68,6 +68,20 @@ impl std::fmt::Display for Timeframe {
     }
 }
 
+/// Chart timeframe expressed in milliseconds.
+///
+/// # Examples
+///
+/// ```
+/// use flowsurface_exchange::Timeframe;
+///
+/// let timeframe = Timeframe::try_from(60_000).unwrap();
+/// assert_eq!(timeframe, Timeframe::M1);
+/// assert_eq!(timeframe.to_milliseconds(), 60_000);
+/// assert_eq!(Timeframe::H4.to_milliseconds(), 14_400_000);
+///
+/// assert!(Timeframe::try_from(123).is_err());
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize, PartialOrd, Ord)]
 pub enum Timeframe {
     MS100,
@@ -599,6 +613,25 @@ impl Kline {
     }
 }
 
+/// Aggregated trade volume, either total-only or split into buy and sell.
+///
+/// # Examples
+///
+/// ```
+/// use flowsurface_exchange::Volume;
+/// use flowsurface_exchange::unit::Qty;
+///
+/// let volume = Volume::empty_buy_sell()
+///     .add_trade_qty(false, Qty::from_f64(2.0))
+///     .add_trade_qty(true, Qty::from_f64(0.5));
+/// assert_eq!(volume.buy_qty(), Some(Qty::from_f64(2.0)));
+/// assert_eq!(volume.total(), Qty::from_f64(2.5));
+/// assert_eq!(volume.delta(), Qty::from_f64(1.5));
+///
+/// let total = Volume::TotalOnly(Qty::from_f64(3.0));
+/// assert!(!total.is_directional());
+/// assert_eq!(total.delta(), Qty::ZERO);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub enum Volume {
     TotalOnly(Qty),

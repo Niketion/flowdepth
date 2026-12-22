@@ -145,6 +145,44 @@ impl Depth {
     }
 }
 
+/// Local order-book cache fed by exchange depth snapshots and diffs.
+///
+/// # Examples
+///
+/// ```
+/// use flowsurface_exchange::UnixMs;
+/// use flowsurface_exchange::depth::{DeOrder, DepthPayload, DepthUpdate, LocalDepthCache};
+/// use flowsurface_exchange::unit::{MinTicksize, Price};
+///
+/// let tick = MinTicksize::new(-2); // 0.01
+/// let order = |price: f64, qty: f64| DeOrder { price, qty };
+/// let mut cache = LocalDepthCache::default();
+///
+/// cache.update(
+///     DepthUpdate::Snapshot(DepthPayload {
+///         last_update_id: 1,
+///         time: UnixMs::new(1_000),
+///         bids: vec![order(100.0, 2.0), order(99.5, 1.0)],
+///         asks: vec![order(100.5, 3.0)],
+///     }),
+///     tick,
+/// );
+/// assert_eq!(cache.depth.mid_price(), Some(Price::from_f64(100.25)));
+///
+/// // A diff with zero quantity removes the level from the book.
+/// cache.update(
+///     DepthUpdate::Diff(DepthPayload {
+///         last_update_id: 2,
+///         time: UnixMs::new(1_100),
+///         bids: vec![order(100.0, 0.0)],
+///         asks: vec![order(100.5, 4.0)],
+///     }),
+///     tick,
+/// );
+/// assert!(!cache.depth.bids.contains_key(&Price::from_f64(100.0)));
+/// assert_eq!(cache.depth.asks.len(), 1);
+/// assert_eq!(cache.depth.bids.len(), 1);
+/// ```
 #[derive(Default)]
 pub struct LocalDepthCache {
     pub last_update_id: u64,
