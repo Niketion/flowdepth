@@ -72,16 +72,16 @@ impl Price {
         Self::from_f64(v as f64)
     }
 
+    const ATOMIC_SCALE_FACTOR: f64 = 1e11;
+
     /// Convert price to f64.  f64 has ~15 significant digits.
     pub fn to_f64(self) -> f64 {
-        let scale = 10f64.powi(Self::ATOMIC_SCALE);
-        (self.units as f64) / scale
+        (self.units as f64) / Self::ATOMIC_SCALE_FACTOR
     }
 
     /// Create Price from f64 (rounds to nearest atomic unit).
     pub fn from_f64(v: f64) -> Self {
-        let scale = 10f64.powi(Self::ATOMIC_SCALE);
-        let u = (v * scale).round() as i64;
+        let u = (v * Self::ATOMIC_SCALE_FACTOR).round() as i64;
         Self { units: u }
     }
 

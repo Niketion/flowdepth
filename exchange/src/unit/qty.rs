@@ -53,15 +53,15 @@ impl Qty {
         self.to_f64() as f32
     }
 
+    const QTY_SCALE_FACTOR: f64 = 1e8;
+
     pub fn to_f64(self) -> f64 {
-        let scale = 10f64.powi(Self::QTY_SCALE);
-        (self.units as f64) / scale
+        (self.units as f64) / Self::QTY_SCALE_FACTOR
     }
 
     /// Create Qty from f64 (rounds to nearest atomic unit).
     pub fn from_f64(v: f64) -> Self {
-        let scale = 10f64.powi(Self::QTY_SCALE);
-        let units = (v * scale).round() as i64;
+        let units = (v * Self::QTY_SCALE_FACTOR).round() as i64;
         Self { units }
     }
 
