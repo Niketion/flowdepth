@@ -151,97 +151,6 @@ pub fn quantwheel_snapshot(
     }
 }
 
-#[cfg(test)]
-mod proxy_mapping_tests {
-    use super::super::types::{GexExpiryStrike, GexScenarioPoint};
-    use super::*;
-    use exchange::options::{OptionsProvider, OptionsUnderlying};
-
-    fn snapshot() -> GexSnapshot {
-        GexSnapshot {
-            provider: OptionsProvider::QuantWheel,
-            underlying: OptionsUnderlying::Gld,
-            model: GexSignModel::CallPutOiProxy,
-            expiry_filter: GexExpiryFilter::All,
-            gamma_source: GexGammaSource::ProviderNativePreferred,
-            gamma_provenance: GexGammaProvenance::Native,
-            source_spot: 400.0,
-            observed_at: UnixMs::new(1),
-            calculated_at: UnixMs::new(1),
-            net_gex_1pct: Some(9_689.0),
-            absolute_gex_1pct: 10_000.0,
-            call_wall: Some(410.0),
-            put_wall: Some(390.0),
-            gamma_flip: Some(402.0),
-            intrinsic_stress: Default::default(),
-            gamma_vega: Default::default(),
-            strikes: Arc::from([GexStrike {
-                strike: 405.0,
-                call_gex_1pct: 11_413.0,
-                put_gex_1pct: -1_724.0,
-                net_gex_1pct: 9_689.0,
-                absolute_gamma_1pct: 13_137.0,
-                call_open_interest: 2_075.0,
-                put_open_interest: 254.0,
-                expiration_count: 1,
-                gamma_provenance: GexGammaProvenance::Native,
-            }]),
-            expiry_strikes: Arc::from([GexExpiryStrike {
-                expiration: UnixMs::new(2),
-                strike: 405.0,
-                call_gex_1pct: 10.0,
-                put_gex_1pct: -2.0,
-                net_gex_1pct: 8.0,
-                absolute_gamma_1pct: 12.0,
-                call_open_interest: 20.0,
-                put_open_interest: 4.0,
-                gamma_provenance: GexGammaProvenance::Native,
-            }]),
-            scenario_curve: Arc::from([GexScenarioPoint {
-                price: 405.0,
-                net_gex_1pct: 8.0,
-                absolute_gex_1pct: 12.0,
-            }]),
-            scale_p95: 9_689.0,
-            proxy: None,
-        }
-    }
-
-    #[test]
-    fn maps_gld_price_coordinates_and_preserves_gex_magnitudes() {
-        assert_eq!(map_proxy_price(405.0, 400.0, 4_000.0), Some(4_050.0));
-        let mapped =
-            map_proxy_snapshot(&snapshot(), "GLD", "XAUTUSDT", 4_000.0).expect("valid mapping");
-        assert_eq!(mapped.strikes[0].strike, 4_050.0);
-        assert_eq!(mapped.proxy.as_ref().unwrap().strike_mappings.len(), 1);
-        assert_eq!(
-            mapped.proxy.as_ref().unwrap().strike_mappings[0].source_strike,
-            405.0
-        );
-        assert_eq!(
-            mapped.proxy.as_ref().unwrap().strike_mappings[0].mapped_strike,
-            4_050.0
-        );
-        assert_eq!(mapped.call_wall, Some(4_100.0));
-        assert_eq!(mapped.put_wall, Some(3_900.0));
-        assert_eq!(mapped.gamma_flip, Some(4_020.0));
-        assert_eq!(mapped.expiry_strikes[0].strike, 4_050.0);
-        assert_eq!(mapped.scenario_curve[0].price, 4_050.0);
-        assert_eq!(mapped.strikes[0].net_gex_1pct, 9_689.0);
-        assert_eq!(mapped.net_gex_1pct, Some(9_689.0));
-        assert_eq!(mapped.proxy.as_ref().unwrap().source_spot, 400.0);
-    }
-
-    #[test]
-    fn rejects_zero_or_invalid_source_spot() {
-        assert_eq!(map_proxy_price(405.0, 0.0, 4_000.0), None);
-        assert_eq!(map_proxy_price(405.0, f64::NAN, 4_000.0), None);
-        let mut invalid = snapshot();
-        invalid.source_spot = 0.0;
-        assert!(map_proxy_snapshot(&invalid, "GLD", "XAUTUSDT", 4_000.0).is_none());
-    }
-}
-
 pub(super) fn gex_proxy_zones_for_point(
     point: &GexProxyHistoryPoint,
     p95: f64,
@@ -384,4 +293,95 @@ pub fn build_gex_proxy_zone_frames(
         }
     }
     frames
+}
+
+#[cfg(test)]
+mod proxy_mapping_tests {
+    use super::super::types::{GexExpiryStrike, GexScenarioPoint};
+    use super::*;
+    use exchange::options::{OptionsProvider, OptionsUnderlying};
+
+    fn snapshot() -> GexSnapshot {
+        GexSnapshot {
+            provider: OptionsProvider::QuantWheel,
+            underlying: OptionsUnderlying::Gld,
+            model: GexSignModel::CallPutOiProxy,
+            expiry_filter: GexExpiryFilter::All,
+            gamma_source: GexGammaSource::ProviderNativePreferred,
+            gamma_provenance: GexGammaProvenance::Native,
+            source_spot: 400.0,
+            observed_at: UnixMs::new(1),
+            calculated_at: UnixMs::new(1),
+            net_gex_1pct: Some(9_689.0),
+            absolute_gex_1pct: 10_000.0,
+            call_wall: Some(410.0),
+            put_wall: Some(390.0),
+            gamma_flip: Some(402.0),
+            intrinsic_stress: Default::default(),
+            gamma_vega: Default::default(),
+            strikes: Arc::from([GexStrike {
+                strike: 405.0,
+                call_gex_1pct: 11_413.0,
+                put_gex_1pct: -1_724.0,
+                net_gex_1pct: 9_689.0,
+                absolute_gamma_1pct: 13_137.0,
+                call_open_interest: 2_075.0,
+                put_open_interest: 254.0,
+                expiration_count: 1,
+                gamma_provenance: GexGammaProvenance::Native,
+            }]),
+            expiry_strikes: Arc::from([GexExpiryStrike {
+                expiration: UnixMs::new(2),
+                strike: 405.0,
+                call_gex_1pct: 10.0,
+                put_gex_1pct: -2.0,
+                net_gex_1pct: 8.0,
+                absolute_gamma_1pct: 12.0,
+                call_open_interest: 20.0,
+                put_open_interest: 4.0,
+                gamma_provenance: GexGammaProvenance::Native,
+            }]),
+            scenario_curve: Arc::from([GexScenarioPoint {
+                price: 405.0,
+                net_gex_1pct: 8.0,
+                absolute_gex_1pct: 12.0,
+            }]),
+            scale_p95: 9_689.0,
+            proxy: None,
+        }
+    }
+
+    #[test]
+    fn maps_gld_price_coordinates_and_preserves_gex_magnitudes() {
+        assert_eq!(map_proxy_price(405.0, 400.0, 4_000.0), Some(4_050.0));
+        let mapped =
+            map_proxy_snapshot(&snapshot(), "GLD", "XAUTUSDT", 4_000.0).expect("valid mapping");
+        assert_eq!(mapped.strikes[0].strike, 4_050.0);
+        assert_eq!(mapped.proxy.as_ref().unwrap().strike_mappings.len(), 1);
+        assert_eq!(
+            mapped.proxy.as_ref().unwrap().strike_mappings[0].source_strike,
+            405.0
+        );
+        assert_eq!(
+            mapped.proxy.as_ref().unwrap().strike_mappings[0].mapped_strike,
+            4_050.0
+        );
+        assert_eq!(mapped.call_wall, Some(4_100.0));
+        assert_eq!(mapped.put_wall, Some(3_900.0));
+        assert_eq!(mapped.gamma_flip, Some(4_020.0));
+        assert_eq!(mapped.expiry_strikes[0].strike, 4_050.0);
+        assert_eq!(mapped.scenario_curve[0].price, 4_050.0);
+        assert_eq!(mapped.strikes[0].net_gex_1pct, 9_689.0);
+        assert_eq!(mapped.net_gex_1pct, Some(9_689.0));
+        assert_eq!(mapped.proxy.as_ref().unwrap().source_spot, 400.0);
+    }
+
+    #[test]
+    fn rejects_zero_or_invalid_source_spot() {
+        assert_eq!(map_proxy_price(405.0, 0.0, 4_000.0), None);
+        assert_eq!(map_proxy_price(405.0, f64::NAN, 4_000.0), None);
+        let mut invalid = snapshot();
+        invalid.source_spot = 0.0;
+        assert!(map_proxy_snapshot(&invalid, "GLD", "XAUTUSDT", 4_000.0).is_none());
+    }
 }
