@@ -54,6 +54,9 @@ pub(crate) fn handle_ws_event(app: &mut Flowsurface, event: exchange::Event) -> 
         let requirements = app.active_dashboard().iceberg_requirements(main_window_id);
         app.iceberg_detectors
             .sync_requirements(requirements, exchange::UnixMs::now());
+        if !app.iceberg_detectors.has_active_detectors() {
+            return Task::none();
+        }
         let visible_updates = app.iceberg_detectors.ingest(orderflow.clone());
         if !visible_updates.is_empty() {
             app.active_dashboard_mut()
@@ -70,6 +73,9 @@ pub(crate) fn handle_ws_event(app: &mut Flowsurface, event: exchange::Event) -> 
         let requirements = app.active_dashboard().iceberg_requirements(main_window_id);
         app.iceberg_detectors
             .sync_requirements(requirements, exchange::UnixMs::now());
+        if !app.iceberg_detectors.has_active_detectors() {
+            return Task::none();
+        }
         let visible_updates = trades
             .iter()
             .flat_map(|trade| {

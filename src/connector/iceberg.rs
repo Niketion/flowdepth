@@ -72,6 +72,10 @@ impl IcebergDetectorRegistry {
         }
     }
 
+    pub fn has_active_detectors(&self) -> bool {
+        self.detectors.values().any(|shared| shared.consumers > 0)
+    }
+
     pub fn ingest(&mut self, event: OrderFlowEvent) -> Vec<IcebergEvent> {
         let ticker_info = event.ticker_info();
         self.detectors
@@ -120,6 +124,22 @@ mod tests {
             ticker_info,
             tick_size: ticker_info.min_ticksize.into(),
         }
+    }
+
+    #[test]
+    fn active_flag_tracks_consumers_and_clears_on_release() {
+        let mut registry = IcebergDetectorRegistry::default();
+        let config = IcebergDetectorConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        assert!(!registry.has_active_detectors());
+
+        registry.sync_requirements(vec![(key(), config)], UnixMs::new(1_000));
+        assert!(registry.has_active_detectors());
+
+        registry.sync_requirements(Vec::new(), UnixMs::new(7_000));
+        assert!(!registry.has_active_detectors());
     }
 
     #[test]
