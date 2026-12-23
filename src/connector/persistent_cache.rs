@@ -23,7 +23,7 @@ use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{OnceLock, mpsc};
 
 // v3 invalidates v2 coverage records that could mark future/empty trade ranges
 // and discontinuous kline ranges as complete. Those records can suppress the
@@ -36,6 +36,7 @@ const TRADE_BUCKET_MS: u64 = 60 * 1_000;
 const MAX_BLOB_BYTES: usize = 512 * 1024 * 1024;
 const MAX_RECORDS_PER_BUCKET: usize = 5_000_000;
 const SCHEMA_KEY: &str = "market-data-cache-schema";
+const CACHE_WORKER_QUEUE_CAPACITY: usize = 256;
 
 const META_TABLE: TableDefinition<&str, u64> = TableDefinition::new("cache_meta_v1");
 const COVERAGE_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("cache_coverage_v1");
@@ -379,21 +380,90 @@ pub fn market_cache() -> Option<&'static MarketDataCache> {
         .as_ref()
 }
 
-/// Runs synchronous redb cache work on a worker thread and awaits its result.
+type CacheJob = Box<dyn FnOnce() + Send + 'static>;
+
+struct CacheWorker {
+    sender: mpsc::SyncSender<CacheJob>,
+}
+
+impl CacheWorker {
+    fn spawn(queue_capacity: usize, thread_name: &'static str) -> Result<Self, String> {
+        let (sender, receiver) = mpsc::sync_channel::<CacheJob>(queue_capacity);
+        std::thread::Builder::new()
+            .name(thread_name.to_string())
+            .spawn(move || {
+                while let Ok(job) = receiver.recv() {
+                    job();
+                }
+            })
+            .map(|_| Self { sender })
+            .map_err(|error| {
+                log::error!("CACHE WorkerSpawnFailed | error={error}");
+                error.to_string()
+            })
+    }
+
+    fn try_enqueue(&self, job: CacheJob) -> Result<(), mpsc::TrySendError<CacheJob>> {
+        self.sender.try_send(job)
+    }
+}
+
+static CACHE_WORKER: OnceLock<Result<CacheWorker, String>> = OnceLock::new();
+
+fn cache_worker() -> Result<&'static CacheWorker, &'static str> {
+    CACHE_WORKER
+        .get_or_init(|| CacheWorker::spawn(CACHE_WORKER_QUEUE_CAPACITY, "flowsurface-cache-worker"))
+        .as_ref()
+        .map_err(String::as_str)
+}
+
+async fn enqueue_cache_job(
+    worker: &'static CacheWorker,
+    operation: &'static str,
+    job: CacheJob,
+) -> bool {
+    let mut job = job;
+    let mut backpressure_logged = false;
+    loop {
+        match worker.try_enqueue(job) {
+            Ok(()) => return true,
+            Err(mpsc::TrySendError::Full(returned)) => {
+                if !backpressure_logged {
+                    log::warn!(
+                        "CACHE WorkerQueueFull | operation={operation} capacity={CACHE_WORKER_QUEUE_CAPACITY} action=await_capacity"
+                    );
+                    backpressure_logged = true;
+                }
+                job = returned;
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                log::error!("CACHE WorkerDisconnected | operation={operation}");
+                return false;
+            }
+        }
+    }
+}
+
+/// Runs synchronous redb cache work on the dedicated bounded FIFO worker.
 pub(crate) async fn run_market_cache_blocking<T, F>(operation: &'static str, f: F) -> Option<T>
 where
     T: Send + 'static,
     F: FnOnce(&'static MarketDataCache) -> T + Send + 'static,
 {
+    let worker = match cache_worker() {
+        Ok(worker) => worker,
+        Err(error) => {
+            log::error!("CACHE WorkerUnavailable | operation={operation} error={error}");
+            return None;
+        }
+    };
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let spawned = std::thread::Builder::new()
-        .name(format!("flowsurface-cache-{operation}"))
-        .spawn(move || {
-            let result = market_cache().map(f);
-            let _ = tx.send(result);
-        });
-    if let Err(error) = spawned {
-        log::error!("CACHE WorkerSpawnFailed | operation={operation} error={error}");
+    let job: CacheJob = Box::new(move || {
+        let result = market_cache().map(f);
+        let _ = tx.send(result);
+    });
+    if !enqueue_cache_job(worker, operation, job).await {
         return None;
     }
     match rx.await {
@@ -2094,5 +2164,142 @@ mod tests {
         );
         drop(reopened);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn worker_preserves_write_clear_read_fifo_order() {
+        use std::sync::{Arc, Condvar, Mutex};
+
+        let path = std::env::temp_dir().join(format!(
+            "flowsurface-cache-fifo-{}-{}.redb",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let db = open_initialized_database(&path).unwrap();
+        let cache = Arc::new(Mutex::new(MarketDataCache {
+            db,
+            path: path.clone(),
+        }));
+        let worker = CacheWorker::spawn(8, "test-cache-worker-fifo").expect("cache worker");
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let (started_tx, started_rx) = mpsc::sync_channel(1);
+        let blocker_gate = Arc::clone(&gate);
+        worker
+            .try_enqueue(Box::new(move || {
+                let _ = started_tx.send(());
+                let (lock, condvar) = &*blocker_gate;
+                let mut released = lock.lock().unwrap();
+                while !*released {
+                    released = condvar.wait(released).unwrap();
+                }
+            }))
+            .expect("blocker enqueue");
+        started_rx.recv().expect("worker started blocker");
+
+        let order = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+        let write_cache = Arc::clone(&cache);
+        let write_order = Arc::clone(&order);
+        worker
+            .try_enqueue(Box::new(move || {
+                let cache = write_cache.lock().unwrap();
+                let write = cache.db.begin_write().unwrap();
+                {
+                    let mut table = write.open_table(KLINE_TABLE).unwrap();
+                    table.insert("fifo-test", b"cached".as_slice()).unwrap();
+                }
+                write.commit().unwrap();
+                write_order.lock().unwrap().push("write");
+            }))
+            .expect("write enqueue");
+
+        let clear_cache = Arc::clone(&cache);
+        let clear_order = Arc::clone(&order);
+        worker
+            .try_enqueue(Box::new(move || {
+                clear_cache.lock().unwrap().clear_all().unwrap();
+                clear_order.lock().unwrap().push("clear");
+            }))
+            .expect("clear enqueue");
+
+        let (read_tx, read_rx) = mpsc::sync_channel(1);
+        let read_cache = Arc::clone(&cache);
+        let read_order = Arc::clone(&order);
+        worker
+            .try_enqueue(Box::new(move || {
+                let remaining = read_cache
+                    .lock()
+                    .unwrap()
+                    .read_value(KLINE_TABLE, "fifo-test")
+                    .unwrap();
+                read_order.lock().unwrap().push("read");
+                let _ = read_tx.send(remaining.is_some());
+            }))
+            .expect("read enqueue");
+
+        {
+            let (lock, condvar) = &*gate;
+            *lock.lock().unwrap() = true;
+            condvar.notify_all();
+        }
+        let read_saw_data = read_rx.recv().expect("read result");
+        assert_eq!(
+            *order.lock().unwrap(),
+            vec!["write", "clear", "read"],
+            "worker must preserve FIFO operation order"
+        );
+        assert!(!read_saw_data, "clear must run after write and before read");
+
+        let (done_tx, done_rx) = mpsc::sync_channel(1);
+        worker
+            .try_enqueue(Box::new(move || {
+                let _ = done_tx.send(());
+            }))
+            .expect("done enqueue");
+        done_rx.recv().expect("worker drained");
+        drop(cache);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn worker_queue_is_bounded_and_reports_full() {
+        use std::sync::{Arc, Condvar, Mutex};
+
+        let worker = CacheWorker::spawn(2, "test-cache-worker-bounded").expect("cache worker");
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let (started_tx, started_rx) = mpsc::sync_channel(1);
+        let blocker_gate = Arc::clone(&gate);
+        worker
+            .try_enqueue(Box::new(move || {
+                let _ = started_tx.send(());
+                let (lock, condvar) = &*blocker_gate;
+                let mut released = lock.lock().unwrap();
+                while !*released {
+                    released = condvar.wait(released).unwrap();
+                }
+            }))
+            .expect("blocker enqueue");
+        started_rx.recv().expect("blocker started");
+
+        let (fill_tx, fill_rx) = mpsc::sync_channel(2);
+        for index in 0..2 {
+            let tx = fill_tx.clone();
+            worker
+                .try_enqueue(Box::new(move || {
+                    let _ = tx.send(index);
+                }))
+                .expect("queue accepts up to capacity");
+        }
+        let rejected = worker.try_enqueue(Box::new(|| {}));
+        assert!(
+            matches!(rejected, Err(std::sync::mpsc::TrySendError::Full(_))),
+            "full queue must report backpressure instead of growing without bound"
+        );
+        {
+            let (lock, condvar) = &*gate;
+            *lock.lock().unwrap() = true;
+            condvar.notify_all();
+        }
+        assert_eq!(fill_rx.recv().unwrap(), 0);
+        assert_eq!(fill_rx.recv().unwrap(), 1);
     }
 }
