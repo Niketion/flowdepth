@@ -1,0 +1,1020 @@
+use super::*;
+use data::chart::gex::{
+    Config, GexExpiryFilter, GexFreshness, GexGammaSource, GexScenarioResolution, GexSignModel,
+    GexSnapshot, calculate_gex_at,
+};
+use exchange::{
+    Ticker, UnixMs,
+    adapter::Exchange,
+    options::{
+        GexSource, OptionInstrument, OptionMarketPoint, OptionRight, OptionsProvider,
+        OptionsUnderlying, RawOptionChainSnapshot, RawOptionContractSnapshot,
+        derive::DeriveOptionInstrument,
+        gex_monitor::{GexProxyHistoryPoint, GexProxyHistoryResponse},
+        quantwheel::{QuantWheelGexSnapshot, QuantWheelQuota},
+    },
+};
+use std::sync::Arc;
+
+fn coordinator() -> GexDataCoordinator {
+    GexDataCoordinator::new(std::env::temp_dir().join(format!(
+        "flowsurface-gex-test-{}.json",
+        uuid::Uuid::new_v4()
+    )))
+}
+
+fn instrument() -> OptionInstrument {
+    OptionInstrument {
+        instrument_name: "BTC-TEST".into(),
+        underlying: OptionsUnderlying::Btc,
+        expiration_timestamp: UnixMs::new(2_000_000_000_000),
+        strike: 100_000.0,
+        right: OptionRight::Call,
+        contract_size: 1.0,
+    }
+}
+
+fn snapshot(observed_at: UnixMs) -> RawOptionChainSnapshot {
+    let instrument = instrument();
+    RawOptionChainSnapshot {
+        provider: OptionsProvider::Deribit,
+        underlying: OptionsUnderlying::Btc,
+        source_spot: 100_000.0,
+        contracts: vec![RawOptionContractSnapshot {
+            market: OptionMarketPoint {
+                instrument_name: instrument.instrument_name.clone(),
+                open_interest_underlying: 10.0,
+                mark_iv_percent: 50.0,
+                underlying_price: 100_000.0,
+                interest_rate: 0.0,
+                observed_at,
+                native_gamma: None,
+                native_gamma_observed_at: None,
+            },
+            instrument,
+        }]
+        .into(),
+        observed_at,
+    }
+}
+
+fn seed_instruments(coordinator: &mut GexDataCoordinator, now: UnixMs) {
+    let key = OptionsChainKey::deribit(OptionsUnderlying::Btc);
+    coordinator.complete(
+        GexFetchResult::Instruments {
+            key,
+            result: Ok(vec![instrument()]),
+        },
+        now,
+    );
+}
+
+#[test]
+fn consumers_and_inflight_deduplicate_fetches() {
+    let now = UnixMs::new(1_800_000_000_000);
+    let mut value = coordinator();
+    assert!(value.due_fetches(now, true).is_empty());
+    value.set_consumers([OptionsUnderlying::Btc, OptionsUnderlying::Btc]);
+    assert_eq!(value.subscriber_count(OptionsUnderlying::Btc), 2);
+    assert_eq!(value.due_fetches(now, true).len(), 1);
+    assert!(value.due_fetches(now, true).is_empty());
+    value.set_consumers([] as [OptionsUnderlying; 0]);
+    assert!(
+        value
+            .due_fetches(now.saturating_add(INSTRUMENT_TTL_MS), true)
+            .is_empty()
+    );
+}
+
+#[test]
+fn btc_and_eth_are_separate_and_offline_stops_polling() {
+    let now = UnixMs::new(1_800_000_000_000);
+    let mut value = coordinator();
+    value.set_consumers([OptionsUnderlying::Btc, OptionsUnderlying::Eth]);
+    assert!(value.due_fetches(now, false).is_empty());
+    let due = value.due_fetches(now, true);
+    assert_eq!(due.len(), 2);
+    assert_ne!(due[0].key(), due[1].key());
+}
+
+#[test]
+fn unsupported_market_never_creates_a_proxy_request() {
+    let ticker = exchange::Ticker::new("XRPUSDT", exchange::adapter::Exchange::BinanceLinear);
+    let mut value = coordinator();
+    value.set_consumers(exchange::options::resolve_options_underlying(ticker));
+    assert!(
+        value
+            .due_proxy_fetches(UnixMs::new(1_800_000_000_000), true)
+            .is_empty()
+    );
+}
+
+#[test]
+fn sol_market_requests_its_own_chain_and_auxiliary_feeds() {
+    let ticker = exchange::Ticker::new("SOLUSDT", exchange::adapter::Exchange::BinanceLinear);
+    let mut value = coordinator();
+    let now = UnixMs::new(1_800_000_000_000);
+    value.set_consumers(exchange::options::resolve_options_underlying(ticker));
+    assert_eq!(value.subscriber_count(OptionsUnderlying::Sol), 1);
+    assert_eq!(value.subscriber_count(OptionsUnderlying::Btc), 0);
+    let due = value.due_fetches(now, true);
+    assert!(!due.is_empty());
+    assert!(
+        due.iter()
+            .all(|request| request.key() == OptionsChainKey::deribit(OptionsUnderlying::Sol))
+    );
+    assert_eq!(
+        value.due_proxy_fetches(now, true),
+        vec![OptionsUnderlying::Sol]
+    );
+    assert_eq!(
+        value.due_derive_instrument_fetches(now, true),
+        vec![OptionsUnderlying::Sol]
+    );
+}
+
+fn quantwheel_source(now: UnixMs) -> QuantWheelGexSnapshot {
+    quantwheel_source_at(now, 400.0)
+}
+
+fn xaut_ticker() -> Ticker {
+    Ticker::new("XAUTUSDT", Exchange::MexcLinear)
+}
+
+fn nq_ticker() -> Ticker {
+    Ticker::new("NQZ26", Exchange::BybitLinear)
+}
+
+fn nas100_ticker() -> Ticker {
+    Ticker::new("NAS100_USDT", Exchange::MexcLinear)
+}
+
+fn ndx_source_at(now: UnixMs, stock_price: f64) -> QuantWheelGexSnapshot {
+    let mut source = quantwheel_source_at(now, stock_price);
+    source.underlying = OptionsUnderlying::Ndx;
+    source
+}
+
+fn quantwheel_source_at(now: UnixMs, stock_price: f64) -> QuantWheelGexSnapshot {
+    QuantWheelGexSnapshot {
+        provider: OptionsProvider::QuantWheel,
+        underlying: OptionsUnderlying::Gld,
+        stock_price,
+        total_gex: 9_689.0,
+        call_wall: Some(exchange::options::quantwheel::QuantWheelWall {
+            strike: 410.0,
+            gex: 1_000.0,
+        }),
+        put_wall: Some(exchange::options::quantwheel::QuantWheelWall {
+            strike: 390.0,
+            gex: -1_000.0,
+        }),
+        gamma_inflection: Some(402.0),
+        levels: vec![exchange::options::quantwheel::QuantWheelGexLevel {
+            strike: 405.0,
+            call_gex: 11_413.0,
+            put_gex: 1_724.0,
+            net_gex: 9_689.0,
+            call_open_interest: 2_075.0,
+            put_open_interest: 254.0,
+            cumulative_gex: 14_047.0,
+        }],
+        observed_at: now,
+    }
+}
+
+#[test]
+fn target_price_movement_does_not_remap_accepted_quantwheel_snapshot() {
+    let now = UnixMs::new(1_800_000_000_000);
+    let mut value = coordinator();
+    value.set_consumers([GexSource::xaut_gld()]);
+    assert!(!value.due_quantwheel_fetches(now, true).is_empty());
+    value.complete_quantwheel(OptionsUnderlying::Gld, Ok(quantwheel_source(now)), now);
+
+    let first = value
+        .mapped_quantwheel(
+            OptionsUnderlying::Gld,
+            GexExpiryFilter::SevenDays,
+            xaut_ticker(),
+            4_000.0,
+        )
+        .expect("mapped snapshot");
+    let moved = value
+        .mapped_quantwheel(
+            OptionsUnderlying::Gld,
+            GexExpiryFilter::SevenDays,
+            xaut_ticker(),
+            4_100.0,
+        )
+        .expect("cached mapped snapshot");
+    assert_eq!(first.strikes[0].strike, 4_050.0);
+    assert_eq!(moved.strikes[0].strike, 4_050.0);
+    assert_eq!(moved.call_wall, Some(4_100.0));
+    assert_eq!(moved.put_wall, Some(3_900.0));
+    assert_eq!(moved.gamma_flip, Some(4_020.0));
+    assert_eq!(moved.proxy.as_ref().unwrap().target_spot, 4_000.0);
+    assert!(Arc::ptr_eq(&first, &moved));
+    assert_eq!(first.strikes[0].net_gex_1pct, moved.strikes[0].net_gex_1pct);
+    assert!(
+        value
+            .due_quantwheel_fetches(now.saturating_add(1), true)
+            .is_empty()
+    );
+    assert!(
+        !value
+            .due_quantwheel_fetches(now.saturating_add(QUANTWHEEL_REFRESH_MS), true)
+            .is_empty()
+    );
+}
+
+#[test]
+fn gld_and_ndx_quantwheel_state_are_independent() {
+    let now = UnixMs::new(1_800_000_000_000);
+    let mut value = coordinator();
+    value.set_consumers([GexSource::xaut_gld(), GexSource::nq_ndx()]);
+    let due = value.due_quantwheel_fetches(now, true);
+    assert_eq!(due.len(), 2);
+
+    let mut ndx = quantwheel_source_at(now, 20_000.0);
+    ndx.underlying = OptionsUnderlying::Ndx;
+    value.complete_quantwheel(OptionsUnderlying::Ndx, Ok(ndx), now);
+    assert!(
+        value
+            .mapped_quantwheel(
+                OptionsUnderlying::Ndx,
+                GexExpiryFilter::SevenDays,
+                nq_ticker(),
+                21_000.0
+            )
+            .is_some()
+    );
+    assert!(
+        value
+            .mapped_quantwheel(
+                OptionsUnderlying::Gld,
+                GexExpiryFilter::SevenDays,
+                xaut_ticker(),
+                4_000.0
+            )
+            .is_none()
+    );
+}
+
+#[test]
+fn new_quantwheel_snapshot_creates_a_new_mapping_anchor() {
+    let t1 = UnixMs::new(1_800_000_000_000);
+    let t2 = t1.saturating_add(QUANTWHEEL_REFRESH_MS);
+    let mut value = coordinator();
+    value.set_consumers([GexSource::xaut_gld()]);
+    value.complete_quantwheel(
+        OptionsUnderlying::Gld,
+        Ok(quantwheel_source_at(t1, 400.0)),
+        t1,
+    );
+    let first = value
+        .mapped_quantwheel(
+            OptionsUnderlying::Gld,
+            GexExpiryFilter::SevenDays,
+            xaut_ticker(),
+            4_000.0,
+        )
+        .expect("first mapping");
+
+    value.complete_quantwheel(
+        OptionsUnderlying::Gld,
+        Ok(quantwheel_source_at(t2, 401.0)),
+        t2,
+    );
+    let second = value
+        .mapped_quantwheel(
+            OptionsUnderlying::Gld,
+            GexExpiryFilter::SevenDays,
+            xaut_ticker(),
+            4_100.0,
+        )
+        .expect("second mapping");
+
+    assert_eq!(first.strikes[0].strike, 4_050.0);
+    assert!((second.strikes[0].strike - (405.0 * 4_100.0 / 401.0)).abs() < 1e-9);
+    assert_eq!(second.proxy.as_ref().unwrap().source_spot, 401.0);
+    assert_eq!(second.proxy.as_ref().unwrap().target_spot, 4_100.0);
+}
+
+#[test]
+fn historical_proxy_snapshots_keep_their_original_mapping() {
+    let t1 = UnixMs::new(1_800_000_000_000);
+    let t2 = t1.saturating_add(QUANTWHEEL_REFRESH_MS);
+    let mut value = coordinator();
+    value.set_consumers([GexSource::xaut_gld()]);
+    value.complete_quantwheel(
+        OptionsUnderlying::Gld,
+        Ok(quantwheel_source_at(t1, 400.0)),
+        t1,
+    );
+    value
+        .mapped_quantwheel(
+            OptionsUnderlying::Gld,
+            GexExpiryFilter::SevenDays,
+            xaut_ticker(),
+            4_000.0,
+        )
+        .expect("first mapping");
+    value
+        .mapped_quantwheel(
+            OptionsUnderlying::Gld,
+            GexExpiryFilter::SevenDays,
+            xaut_ticker(),
+            4_100.0,
+        )
+        .expect("same mapping after realtime move");
+
+    value.complete_quantwheel(
+        OptionsUnderlying::Gld,
+        Ok(quantwheel_source_at(t2, 401.0)),
+        t2,
+    );
+    value
+        .mapped_quantwheel(
+            OptionsUnderlying::Gld,
+            GexExpiryFilter::SevenDays,
+            xaut_ticker(),
+            4_100.0,
+        )
+        .expect("second mapping");
+    let history = value.mapped_quantwheel_history(
+        OptionsUnderlying::Gld,
+        GexExpiryFilter::SevenDays,
+        xaut_ticker(),
+        24 * 60,
+        t2,
+    );
+
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].strikes[0].strike, 4_050.0);
+    assert_eq!(history[0].proxy.as_ref().unwrap().target_spot, 4_000.0);
+    assert!((history[1].strikes[0].strike - (405.0 * 4_100.0 / 401.0)).abs() < 1e-9);
+}
+
+#[test]
+fn quantwheel_target_mapping_is_ticker_specific_and_consumer_order_independent() {
+    fn map_in_order(targets: [(Ticker, f64); 2]) -> (f64, f64) {
+        let now = UnixMs::new(1_800_000_000_000);
+        let mut value = coordinator();
+        value.set_consumers([GexSource::nq_ndx()]);
+        value.complete_quantwheel(
+            OptionsUnderlying::Ndx,
+            Ok(ndx_source_at(now, 30_000.0)),
+            now,
+        );
+        for (ticker, anchor) in targets {
+            value
+                .mapped_quantwheel(
+                    OptionsUnderlying::Ndx,
+                    GexExpiryFilter::SevenDays,
+                    ticker,
+                    anchor,
+                )
+                .expect("target mapping");
+        }
+        let nas100 = value.mapped_quantwheel_history(
+            OptionsUnderlying::Ndx,
+            GexExpiryFilter::SevenDays,
+            nas100_ticker(),
+            24 * 60,
+            now,
+        )[0]
+        .strikes[0]
+            .strike;
+        let nq = value.mapped_quantwheel_history(
+            OptionsUnderlying::Ndx,
+            GexExpiryFilter::SevenDays,
+            nq_ticker(),
+            24 * 60,
+            now,
+        )[0]
+        .strikes[0]
+            .strike;
+        (nas100, nq)
+    }
+
+    let nas_first = map_in_order([(nas100_ticker(), 29_700.0), (nq_ticker(), 30_150.0)]);
+    let nq_first = map_in_order([(nq_ticker(), 30_150.0), (nas100_ticker(), 29_700.0)]);
+    assert_eq!(nas_first, nq_first);
+    assert_ne!(nas_first.0, nas_first.1);
+    assert!((nas_first.0 - 400.95).abs() < 1.0e-9);
+    assert!((nas_first.1 - 407.025).abs() < 1.0e-9);
+}
+
+#[test]
+fn quantwheel_expiry_histories_are_isolated() {
+    let t1 = UnixMs::new(1_800_000_000_000);
+    let t2 = t1.saturating_add(QUANTWHEEL_REFRESH_MS);
+    let mut value = coordinator();
+    value.set_consumers([(GexSource::nq_ndx(), GexExpiryFilter::SevenDays)]);
+    value.complete_quantwheel(OptionsUnderlying::Ndx, Ok(ndx_source_at(t1, 30_000.0)), t1);
+    value
+        .mapped_quantwheel(
+            OptionsUnderlying::Ndx,
+            GexExpiryFilter::SevenDays,
+            nas100_ticker(),
+            29_700.0,
+        )
+        .unwrap();
+
+    value.set_consumers([(GexSource::nq_ndx(), GexExpiryFilter::ThirtyDays)]);
+    value.complete_quantwheel(OptionsUnderlying::Ndx, Ok(ndx_source_at(t2, 30_100.0)), t2);
+    value
+        .mapped_quantwheel(
+            OptionsUnderlying::Ndx,
+            GexExpiryFilter::ThirtyDays,
+            nas100_ticker(),
+            29_800.0,
+        )
+        .unwrap();
+
+    let seven = value.mapped_quantwheel_history(
+        OptionsUnderlying::Ndx,
+        GexExpiryFilter::SevenDays,
+        nas100_ticker(),
+        24 * 60,
+        t2,
+    );
+    let thirty = value.mapped_quantwheel_history(
+        OptionsUnderlying::Ndx,
+        GexExpiryFilter::ThirtyDays,
+        nas100_ticker(),
+        24 * 60,
+        t2,
+    );
+    assert_eq!(seven.len(), 1);
+    assert_eq!(thirty.len(), 1);
+    assert_eq!(seven[0].expiry_filter, GexExpiryFilter::SevenDays);
+    assert_eq!(thirty[0].expiry_filter, GexExpiryFilter::ThirtyDays);
+}
+
+#[test]
+fn identical_quantwheel_payloads_at_distinct_times_remain_observations() {
+    let t1 = UnixMs::new(1_800_000_000_000);
+    let mut value = coordinator();
+    value.set_consumers([GexSource::nq_ndx()]);
+    for offset in [0, QUANTWHEEL_REFRESH_MS, 2 * QUANTWHEEL_REFRESH_MS] {
+        let observed_at = t1.saturating_add(offset);
+        value.complete_quantwheel(
+            OptionsUnderlying::Ndx,
+            Ok(ndx_source_at(observed_at, 30_000.0)),
+            observed_at,
+        );
+    }
+    value
+        .mapped_quantwheel(
+            OptionsUnderlying::Ndx,
+            GexExpiryFilter::SevenDays,
+            nas100_ticker(),
+            29_700.0,
+        )
+        .unwrap();
+    let history = value.mapped_quantwheel_history(
+        OptionsUnderlying::Ndx,
+        GexExpiryFilter::SevenDays,
+        nas100_ticker(),
+        24 * 60,
+        t1.saturating_add(2 * QUANTWHEEL_REFRESH_MS),
+    );
+    assert_eq!(history.len(), 3);
+    assert_eq!(history[0].observed_at, t1);
+    assert_eq!(
+        history[2].observed_at,
+        t1.saturating_add(2 * QUANTWHEEL_REFRESH_MS)
+    );
+}
+
+#[test]
+fn quantwheel_failure_keeps_last_valid_snapshot() {
+    let now = UnixMs::new(1_800_000_000_000);
+    let mut value = coordinator();
+    value.set_consumers([GexSource::xaut_gld()]);
+    assert!(!value.due_quantwheel_fetches(now, true).is_empty());
+    value.complete_quantwheel(OptionsUnderlying::Gld, Ok(quantwheel_source(now)), now);
+    assert!(
+        !value
+            .due_quantwheel_fetches(now.saturating_add(QUANTWHEEL_REFRESH_MS), true)
+            .is_empty()
+    );
+    value.complete_quantwheel(
+        OptionsUnderlying::Gld,
+        Err("remote unavailable".into()),
+        now.saturating_add(QUANTWHEEL_REFRESH_MS),
+    );
+    assert!(
+        value
+            .mapped_quantwheel(
+                OptionsUnderlying::Gld,
+                GexExpiryFilter::SevenDays,
+                xaut_ticker(),
+                4_000.0
+            )
+            .is_some()
+    );
+    assert_eq!(
+        value.quantwheel_freshness(
+            OptionsUnderlying::Gld,
+            now.saturating_add(QUANTWHEEL_REFRESH_MS)
+        ),
+        GexFreshness::Error
+    );
+}
+
+#[test]
+fn anonymous_quota_blocks_retries_until_the_daily_reset() {
+    let now = UnixMs::new(1_800_000_000_000);
+    let reset_at = now.saturating_add(6 * 60 * 60 * 1_000);
+    let mut value = coordinator();
+    value.set_consumers([GexSource::xaut_gld()]);
+    assert!(!value.due_quantwheel_fetches(now, true).is_empty());
+    value.complete_quantwheel_fetch(
+        QuantWheelFetchCompletion {
+            underlying: OptionsUnderlying::Gld,
+            expiry_filter: GexExpiryFilter::SevenDays,
+            expiration_count: 0,
+            resolved_expirations: Arc::from([]),
+            result: Err("daily limit reached".into()),
+            quota: Some(QuantWheelQuota {
+                limit: 5,
+                limit_is_estimate: false,
+                remaining: Some(0),
+                reset_at,
+                reset_is_estimate: true,
+                authenticated: false,
+            }),
+            rate_limited: true,
+        },
+        now,
+    );
+
+    assert_eq!(value.quantwheel_quota().unwrap().used(), Some(5));
+    assert!(
+        value
+            .due_quantwheel_fetches(now.saturating_add(5 * 60 * 60 * 1_000), true)
+            .is_empty()
+    );
+    assert!(!value.due_quantwheel_fetches(reset_at, true).is_empty());
+}
+
+#[test]
+fn failures_backoff_and_keep_last_valid_snapshot() {
+    let now = UnixMs::new(1_800_000_000_000);
+    let key = OptionsChainKey::deribit(OptionsUnderlying::Btc);
+    let mut value = coordinator();
+    value.set_consumers([OptionsUnderlying::Btc]);
+    seed_instruments(&mut value, now);
+    value.complete(
+        GexFetchResult::Snapshot {
+            key,
+            result: Ok(snapshot(now)),
+        },
+        now,
+    );
+    assert!(
+        value
+            .derived(OptionsUnderlying::Btc, &Config::default(), now)
+            .is_some()
+    );
+    value.complete(
+        GexFetchResult::Snapshot {
+            key,
+            result: Err("network".into()),
+        },
+        now.saturating_add(MARKET_SNAPSHOT_TTL_MS),
+    );
+    assert!(
+        value
+            .derived(OptionsUnderlying::Btc, &Config::default(), now)
+            .is_some()
+    );
+    assert!(
+        value
+            .due_fetches(now.saturating_add(MARKET_SNAPSHOT_TTL_MS + 1), true)
+            .is_empty()
+    );
+}
+
+#[test]
+fn config_only_changes_derived_cache_and_raw_revision_invalidates_it() {
+    let now = UnixMs::new(1_800_000_000_000);
+    let key = OptionsChainKey::deribit(OptionsUnderlying::Btc);
+    let mut value = coordinator();
+    value.set_consumers([OptionsUnderlying::Btc]);
+    seed_instruments(&mut value, now);
+    value.complete(
+        GexFetchResult::Snapshot {
+            key,
+            result: Ok(snapshot(now)),
+        },
+        now,
+    );
+    let first = value
+        .derived(OptionsUnderlying::Btc, &Config::default(), now)
+        .expect("derived");
+    let absolute = value
+        .derived(
+            OptionsUnderlying::Btc,
+            &Config {
+                sign_model: GexSignModel::AbsoluteGamma,
+                ..Config::default()
+            },
+            now,
+        )
+        .expect("derived");
+    assert_ne!(first.model, absolute.model);
+    assert!(value.due_fetches(now, true).is_empty());
+    value.complete(
+        GexFetchResult::Snapshot {
+            key,
+            result: Ok(snapshot(now.saturating_add(1))),
+        },
+        now.saturating_add(1),
+    );
+    let second = value
+        .derived(OptionsUnderlying::Btc, &Config::default(), now)
+        .expect("derived");
+    assert!(!Arc::ptr_eq(&first, &second));
+}
+
+#[test]
+fn reconnect_forces_refresh_and_freshness_transitions() {
+    let now = UnixMs::new(1_800_000_000_000);
+    let key = OptionsChainKey::deribit(OptionsUnderlying::Btc);
+    let mut value = coordinator();
+    value.set_consumers([OptionsUnderlying::Btc]);
+    seed_instruments(&mut value, now);
+    value.complete(
+        GexFetchResult::Snapshot {
+            key,
+            result: Ok(snapshot(now)),
+        },
+        now,
+    );
+    assert_eq!(
+        value.freshness(OptionsUnderlying::Btc, now),
+        GexFreshness::Fresh
+    );
+    assert_eq!(
+        value.freshness(
+            OptionsUnderlying::Btc,
+            now.saturating_add(FRESH_THRESHOLD_MS + 1)
+        ),
+        GexFreshness::Stale
+    );
+    assert_eq!(
+        value.freshness(
+            OptionsUnderlying::Btc,
+            now.saturating_add(EXPIRED_THRESHOLD_MS + 1)
+        ),
+        GexFreshness::Expired
+    );
+    value.reconnect();
+    assert_eq!(value.due_fetches(now.saturating_add(1), true).len(), 1);
+}
+
+#[test]
+fn corrupt_persistent_snapshot_is_ignored() {
+    let path = std::env::temp_dir().join(format!(
+        "flowsurface-gex-corrupt-{}.json",
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::write(&path, b"not-json").expect("fixture");
+    let value = GexDataCoordinator::new(path.clone());
+    assert!(value.raw_snapshots.is_empty());
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn persistent_snapshot_loads_stale_and_refreshes_with_consumer() {
+    let path = std::env::temp_dir().join(format!(
+        "flowsurface-gex-persisted-{}.json",
+        uuid::Uuid::new_v4()
+    ));
+    let now = UnixMs::new(1_800_000_000_000);
+    let key = OptionsChainKey::deribit(OptionsUnderlying::Btc);
+    let mut first = GexDataCoordinator::new(path.clone());
+    first.complete(
+        GexFetchResult::Snapshot {
+            key,
+            result: Ok(snapshot(now)),
+        },
+        now,
+    );
+    let mut restored = GexDataCoordinator::new(path.clone());
+    assert_eq!(
+        restored.freshness(OptionsUnderlying::Btc, now),
+        GexFreshness::Stale
+    );
+    restored.set_consumers([OptionsUnderlying::Btc]);
+    assert!(matches!(
+        restored.due_fetches(now, true).as_slice(),
+        [GexFetchKind::Instruments(_)]
+    ));
+    let _ = std::fs::remove_file(path);
+}
+
+fn proxy_point(observed_at: i64, total_gex: f64) -> GexProxyHistoryPoint {
+    GexProxyHistoryPoint {
+        observed_at,
+        source_spot: 100_000.0,
+        total_gex,
+        flip_level: Some(100_000.0),
+        call_wall: Some(102_000.0),
+        put_wall: Some(98_000.0),
+        positive_level_1: Some(101_000.0),
+        positive_level_2: None,
+        negative_level_1: Some(99_000.0),
+        negative_level_2: None,
+    }
+}
+
+#[test]
+fn proxy_scheduler_is_independent_offline_bounded_and_reconnectable() {
+    let now = UnixMs::new(1_800_000_000_000);
+    let mut value = coordinator();
+    assert!(value.due_proxy_fetches(now, true).is_empty());
+    value.set_consumers([OptionsUnderlying::Btc]);
+    assert!(value.due_proxy_fetches(now, false).is_empty());
+    assert_eq!(value.due_proxy_fetches(now, true), [OptionsUnderlying::Btc]);
+    assert!(value.due_proxy_fetches(now, true).is_empty());
+    value.complete_proxy(
+        OptionsUnderlying::Btc,
+        Ok(GexProxyHistoryResponse {
+            points: vec![proxy_point(now.as_u64() as i64, 1.0)],
+            stale: false,
+        }),
+        now,
+    );
+    assert!(
+        value
+            .due_proxy_fetches(now.saturating_add(PROXY_REFRESH_MS - 1), true)
+            .is_empty()
+    );
+    assert_eq!(
+        value.due_proxy_fetches(now.saturating_add(PROXY_REFRESH_MS), true),
+        [OptionsUnderlying::Btc]
+    );
+    value.complete_proxy(
+        OptionsUnderlying::Btc,
+        Ok(GexProxyHistoryResponse {
+            points: vec![proxy_point(now.as_u64() as i64, 1.0)],
+            stale: false,
+        }),
+        now.saturating_add(PROXY_REFRESH_MS),
+    );
+    value.reconnect();
+    assert_eq!(
+        value.due_proxy_fetches(now.saturating_add(PROXY_REFRESH_MS + 1), true),
+        [OptionsUnderlying::Btc]
+    );
+}
+
+#[test]
+fn proxy_error_does_not_change_deribit_freshness_or_error() {
+    let now = UnixMs::new(1_800_000_000_000);
+    let key = OptionsChainKey::deribit(OptionsUnderlying::Btc);
+    let mut value = coordinator();
+    value.set_consumers([OptionsUnderlying::Btc]);
+    value.complete(
+        GexFetchResult::Snapshot {
+            key,
+            result: Ok(snapshot(now)),
+        },
+        now,
+    );
+    let _ = value.due_proxy_fetches(now, true);
+    value.complete_proxy(
+        OptionsUnderlying::Btc,
+        Err("remote unavailable".into()),
+        now,
+    );
+    assert_eq!(
+        value.freshness(OptionsUnderlying::Btc, now),
+        GexFreshness::Fresh
+    );
+    assert!(value.last_error(OptionsUnderlying::Btc).is_none());
+    assert_eq!(
+        value.proxy_freshness(OptionsUnderlying::Btc, now),
+        GexFreshness::Error
+    );
+}
+
+#[test]
+fn stale_proxy_response_never_replaces_valid_cache() {
+    let now = UnixMs::new(1_800_000_000_000);
+    let mut value = coordinator();
+    value.complete_proxy(
+        OptionsUnderlying::Btc,
+        Ok(GexProxyHistoryResponse {
+            points: vec![proxy_point(now.as_u64() as i64, 10.0)],
+            stale: false,
+        }),
+        now,
+    );
+    value.complete_proxy(
+        OptionsUnderlying::Btc,
+        Ok(GexProxyHistoryResponse {
+            points: vec![proxy_point(now.as_u64() as i64 + 1, 999.0)],
+            stale: true,
+        }),
+        now.saturating_add(1),
+    );
+    let history = value.proxy_history(OptionsUnderlying::Btc, now.saturating_add(1));
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].total_gex, 10.0);
+    assert_eq!(
+        value.proxy_freshness(OptionsUnderlying::Btc, now),
+        GexFreshness::Stale
+    );
+}
+
+fn heatmap_snapshot(observed_at: UnixMs, model: GexSignModel) -> Arc<GexSnapshot> {
+    Arc::new(calculate_gex_at(
+        &snapshot(observed_at),
+        &Config {
+            sign_model: model,
+            ..Config::default()
+        },
+        observed_at,
+    ))
+}
+
+#[test]
+fn history_is_ordered_deduplicated_and_pruned() {
+    let now = UnixMs::new(1_800_100_000_000);
+    let mut value = coordinator();
+    let key = DerivedGexSeriesKey {
+        chain: OptionsChainKey::deribit(OptionsUnderlying::Btc),
+        model: GexSignModel::CallPutOiProxy,
+        gamma_source: GexGammaSource::ProviderNativePreferred,
+        expiry: GexExpiryFilter::SevenDays,
+        scenario_resolution: GexScenarioResolution::Samples512,
+        min_oi_bits: 0.0f64.to_bits(),
+        min_gex_bits: 0.0f64.to_bits(),
+    };
+    let newer = now.saturating_sub(1_000);
+    let older = now.saturating_sub(2_000);
+    value.append_history(key, 2, heatmap_snapshot(newer, key.model), now);
+    value.append_history(key, 1, heatmap_snapshot(older, key.model), now);
+    value.append_history(key, 3, heatmap_snapshot(newer, key.model), now);
+    assert_eq!(value.derived_history[&key].len(), 2);
+    assert_eq!(value.derived_history[&key][0].value.observed_at, older);
+    let expired = now.saturating_sub(24 * 60 * 60 * 1_000 + 1);
+    value.append_history(key, 4, heatmap_snapshot(expired, key.model), now);
+    assert!(
+        value.derived_history[&key]
+            .iter()
+            .all(|entry| entry.value.observed_at != expired)
+    );
+}
+
+#[test]
+fn histories_are_separated_by_dataset_configuration() {
+    let now = UnixMs::new(1_800_100_000_000);
+    let mut value = coordinator();
+    let base = DerivedGexSeriesKey {
+        chain: OptionsChainKey::deribit(OptionsUnderlying::Btc),
+        model: GexSignModel::CallPutOiProxy,
+        gamma_source: GexGammaSource::ProviderNativePreferred,
+        expiry: GexExpiryFilter::SevenDays,
+        scenario_resolution: GexScenarioResolution::Samples512,
+        min_oi_bits: 0.0f64.to_bits(),
+        min_gex_bits: 0.0f64.to_bits(),
+    };
+    let absolute = DerivedGexSeriesKey {
+        model: GexSignModel::AbsoluteGamma,
+        ..base
+    };
+    value.append_history(base, 1, heatmap_snapshot(now, base.model), now);
+    value.append_history(absolute, 1, heatmap_snapshot(now, absolute.model), now);
+    assert_eq!(value.derived_history.len(), 2);
+    assert!(!Arc::ptr_eq(
+        &value.derived_history[&base][0].value,
+        &value.derived_history[&absolute][0].value
+    ));
+}
+
+#[test]
+fn history_has_an_absolute_snapshot_cap() {
+    let now = UnixMs::new(1_800_100_000_000);
+    let mut value = coordinator();
+    let key = DerivedGexSeriesKey {
+        chain: OptionsChainKey::deribit(OptionsUnderlying::Btc),
+        model: GexSignModel::CallPutOiProxy,
+        gamma_source: GexGammaSource::ProviderNativePreferred,
+        expiry: GexExpiryFilter::SevenDays,
+        scenario_resolution: GexScenarioResolution::Samples512,
+        min_oi_bits: 0.0f64.to_bits(),
+        min_gex_bits: 0.0f64.to_bits(),
+    };
+    let template = heatmap_snapshot(now, key.model);
+    for revision in 0..5_761u64 {
+        let mut snapshot = (*template).clone();
+        snapshot.observed_at = now.saturating_sub(5_761 - revision);
+        value.append_history(key, revision + 1, Arc::new(snapshot), now);
+    }
+    assert_eq!(value.derived_history[&key].len(), 5_760);
+}
+
+#[test]
+fn derive_scheduling_is_offline_safe_overlapping_and_reconnect_forced() {
+    let now = UnixMs::new(1_800_000_000_000);
+    let mut value = coordinator();
+    value.set_consumers([OptionsUnderlying::Btc]);
+    assert!(value.due_derive_instrument_fetches(now, false).is_empty());
+    assert!(value.due_derive_trade_fetches(now, false).is_empty());
+    assert_eq!(
+        value.due_derive_instrument_fetches(now, true),
+        [OptionsUnderlying::Btc]
+    );
+    let contract = instrument();
+    value.complete_derive_instruments(
+        DeriveInstrumentsFetchResult {
+            underlying: OptionsUnderlying::Btc,
+            result: Ok(vec![DeriveOptionInstrument {
+                instrument_name: contract.instrument_name,
+                key: exchange::options::OptionContractMatchKey::new(
+                    contract.underlying,
+                    contract.expiration_timestamp,
+                    contract.strike,
+                    contract.right,
+                )
+                .expect("key"),
+                expiration_timestamp: contract.expiration_timestamp,
+            }]),
+        },
+        now,
+    );
+    let request = value
+        .due_derive_trade_fetches(now, true)
+        .into_iter()
+        .next()
+        .expect("initial backfill");
+    assert_eq!(request.from, now.saturating_sub(DERIVE_INITIAL_BACKFILL_MS));
+    value.complete_derive_trades(
+        DeriveTradesFetchResult {
+            underlying: OptionsUnderlying::Btc,
+            result: Ok(Vec::new()),
+        },
+        now,
+    );
+    assert!(
+        value
+            .due_derive_trade_fetches(now.saturating_add(DERIVE_TRADE_REFRESH_MS - 1), true)
+            .is_empty()
+    );
+    value.reconnect();
+    assert_eq!(
+        value
+            .due_derive_instrument_fetches(now.saturating_add(1), true)
+            .len(),
+        1
+    );
+    assert_eq!(
+        value
+            .due_derive_trade_fetches(now.saturating_add(1), true)
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn derive_backoff_and_errors_are_independent_from_deribit() {
+    let now = UnixMs::new(1_800_000_000_000);
+    let key = OptionsChainKey::deribit(OptionsUnderlying::Btc);
+    let mut value = coordinator();
+    value.set_consumers([OptionsUnderlying::Btc]);
+    value.complete(
+        GexFetchResult::Snapshot {
+            key,
+            result: Ok(snapshot(now)),
+        },
+        now,
+    );
+    let _ = value.due_derive_instrument_fetches(now, true);
+    value.complete_derive_instruments(
+        DeriveInstrumentsFetchResult {
+            underlying: OptionsUnderlying::Btc,
+            result: Err("derive unavailable".into()),
+        },
+        now,
+    );
+    assert!(
+        value
+            .due_derive_instrument_fetches(now.saturating_add(1), true)
+            .is_empty()
+    );
+    assert_eq!(
+        value.freshness(OptionsUnderlying::Btc, now),
+        GexFreshness::Fresh
+    );
+    assert!(value.last_error(OptionsUnderlying::Btc).is_none());
+    assert_eq!(
+        value.derive_freshness(OptionsUnderlying::Btc, now),
+        GexFreshness::Error
+    );
+}
