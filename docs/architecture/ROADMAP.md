@@ -14,8 +14,8 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARK
 | M2 | Exchange layer generalization and hot-path optimization | Shared `DepthSyncMachine` with venue policies, deduplicated interval parsing and `AdapterHandles` dispatch, bounded-channel drop telemetry, measured `depth`/`DeOrder` hot-path optimization | Unit tests + characterization tests pass in both feature configs; clippy/fmt clean; before/after benchmarks recorded | Done |
 | M3 | Data crate decomposition and GEX hot-path optimization | Split `data/src/chart/gex.rs` into `chart/gex/` modules; extract saved-state persistence, migration/sanitization and cleanup into `persistence/`; optimize the GEX scenario hot path with measured results | Public `data` exports/import paths preserved; saved-state v1/backup semantics unchanged; fmt/clippy/tests/doctests clean; before/after benchmarks recorded and docs updated | Done |
 | M4 | Kline chart and overlay modularization | Extract FlowDepth GEX, VWAP and Session Profile overlays from `src/chart/kline.rs` (8,104 LOC) into `src/chart/kline/overlay/{mod,gex,vwap,session_profile}.rs` (2,553 LOC); keep `src/chart/kline.rs` at its upstream path; replace raw parameter bags with shared render contexts | Public kline APIs unchanged; existing kline tests pass; fmt/clippy clean; overlay `too_many_arguments` allows removed | Done |
-| M4b | Application loop and routing decomposition | Message-family handlers in `src/app/`, dashboard ingest/streams/backfill/tick modules, stream-to-pane routing index, event-driven ticks | Tick and event benchmarks improve; integration tests pass; no UI regressions | Planned |
-| M5 | Data pipeline, cache and persistence hardening | Off-UI-thread redb/GEX persistence, explicit channel backpressure policy, debounced GEX writes, cache invalidation tests | Persistence tests pass; UI-thread blocking removed; throughput benchmarks recorded | Planned |
+| M5 | Dashboard routing, application shell decomposition and hot-path cleanup | Extract dashboard stream routing/cache modules and `src/app/` handlers from `Flowsurface::update`; box large pane content variants; remove stale `large_enum_variant` allows; skip iceberg orderflow clones when inactive | Public dashboard/pane APIs unchanged; fmt/clippy/tests pass; `src/main.rs` 2,905 → 1,839 LOC; `Flowsurface::update` 1,163 → 101 LOC; no `large_enum_variant` allows remain | Done |
+| M5b | Data pipeline, cache and persistence hardening | Off-UI-thread redb/GEX persistence, explicit channel backpressure policy, debounced GEX writes, cache invalidation tests | Persistence tests pass; UI-thread blocking removed; throughput benchmarks recorded | Planned |
 | M6 | Upstream compatibility and merge automation | Upstream seam inventory, conflict playbook, port of outstanding upstream features, compatibility fixture tests | Documented merge procedure; upstream sync dry-run succeeds; compatible saved state and cache | Planned |
 | M7 | Hardening, observability and release qualification | Performance regression gates, expanded CI (Windows/macOS quality jobs), fuzz/property tests, final docs cleanup | CI green on all platforms; benchmark thresholds enforced; release checklist complete | Planned |
 
@@ -94,6 +94,23 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARK
       --locked -- -D warnings`, and `cargo test --bin flowsurface --all-features --locked kline`
       (53 tests pass).
 
+## Milestone 5 — detailed checklist
+
+- [x] Extract stream-to-pane routing index and dirty-flag stream/GEX consumer cache from
+      `src/screen/dashboard.rs` into `stream_index.rs` and `streams.rs`, and box large
+      `pane::Content` chart variants so `src/screen/dashboard/pane.rs` needs no
+      `large_enum_variant` allow (`1afedbb`, `e998174`, `8dc7c1b`).
+- [x] Extract message-family handlers from `Flowsurface::update` into
+      `src/app/{mod,market_events,tick,layout_window,modals}.rs`; leave `update` as a
+      101-line dispatcher and reduce `src/main.rs` from 2,905 to 1,839 LOC (`8b75807`).
+- [x] Remove the remaining stale `large_enum_variant` allows in `src/main.rs` (`Message`)
+      and `data/src/layout/pane.rs` (`VisualConfig`); workspace count is now zero.
+- [x] Skip `OrderFlowEvent` clone and `OrderFlowTrades` `flat_map(...).collect()` when
+      `IcebergDetectorRegistry::has_active_detectors()` is false; add registry unit test
+      (`2b2fe70`).
+- [x] Run the quality gate: `cargo fmt --all -- --check`, clippy with `--tests --all-features
+      --locked -- -D warnings`, and `cargo test --bin flowsurface --all-features --locked`.
+
 ## Decisions
 
 | ID | Date | Decision | Rationale |
@@ -115,6 +132,7 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARK
 | D15 | 2026-12-22 | Saved-state IO, migrations/sanitization, backups and cleanup live in a private `persistence` module with root `data::*` re-exports; tests stay alongside persistence | Separates storage concerns from the crate root while preserving `saved-state.json` v1 and backup behavior |
 | D16 | 2026-12-22 | GEX scenario evaluation prepares per-contract Black-Scholes terms once and evaluates each grid price with a single `ln(price)`; gamma/vega share one Black-Scholes pass | Removes O(points x contracts) repeated `sqrt`/`ln`/validation work (~1M calls for 1000 strikes x 512 samples) while keeping validation and numerical results within existing tolerances |
 | D17 | 2026-12-23 | Keep `src/chart/kline.rs` at its existing path and add `mod overlay` submodules under `src/chart/kline/overlay/`; FlowDepth overlays take shared viewport/mapping/render context structs | Preserves upstream rename/merge history for `kline.rs` while isolating FlowDepth-specific overlays and removing `too_many_arguments` parameter bags |
+| D18 | 2026-12-23 | `src/app/` handlers are free `pub(crate)` functions taking `&mut Flowsurface`; orderflow market events sync iceberg requirements then return early when no detector is active | Keeps `Flowsurface::update` a readable dispatcher without moving state ownership, and removes per-event clone/collect allocations on the no-iceberg fast path |
 
 ## Open questions and follow-ups
 
@@ -140,3 +158,7 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARK
   `src/chart/kline.rs` (8,104 → 5,680 LOC) into `src/chart/kline/overlay/` (2,553 LOC),
   with shared viewport/mapping/render contexts, relocated overlay tests and 10
   `too_many_arguments` allows removed.
+- 2026-12-23 — M5 done: dashboard `StreamIndex` routing and dirty-flag `StreamCache`
+  (`1afedbb`, `e998174`, `8dc7c1b`), `src/app/` handler extraction (`8b75807`; `src/main.rs`
+  2,905 → 1,839 LOC, `Flowsurface::update` 1,163 → 101 LOC), zero workspace
+  `large_enum_variant` allows, and inactive-iceberg orderflow fast path (`2b2fe70`).
