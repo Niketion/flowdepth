@@ -1,8 +1,9 @@
 # Flowdepth Architecture
 
-Status: Milestone 7 complete (branch `refactor/enterprise-reengineering`, based on
-`931e6bd`). This document describes the implemented architecture, the upstream
-isolation boundary, and the measured size reductions against the baseline.
+Status: Milestone 8 complete (branch `refactor/enterprise-reengineering`, realigned
+with `origin/develop` at `af06eb9` by merge commit `338343f`). This document describes
+the implemented architecture, the upstream isolation boundary, and the measured size
+reductions against the baseline.
 
 Related documents:
 
@@ -32,9 +33,18 @@ flowchart TD
 | Crate | Responsibility | Implemented key modules |
 | --- | --- | --- |
 | `flowsurface-exchange` | Venue-neutral market data types, five venue adapters (REST + WebSocket), options clients, order-flow events | `adapter/{client,http,ws}.rs`, `adapter/depth_sync.rs`, `adapter/timeframe_parse.rs`, `adapter/hub/{binance,bybit,hyperliquid,okex,mexc}/`, `depth.rs`, `unit/`, `options/`, `orderflow.rs` |
-| `flowsurface-data` | Domain state, saved-state persistence and migration, layouts, chart calculations, aggregation, indicator catalog, news, iceberg detector | `lib.rs` (facade), `persistence/{mod,state_io,migration,cleanup}.rs`, `chart/gex/{mod,types,config,calc,metrics,flows,proxy,zones}.rs`, `config/`, `layout/`, `chart/{kline,heatmap,ticks,comparison}.rs`, `aggr/{time,ticks}.rs`, `orderflow/iceberg.rs`, `news.rs` |
+| `flowsurface-data` | Domain state, saved-state persistence and migration, layouts, chart calculations, aggregation, indicator catalog, news, iceberg detector, live market-state store | `lib.rs` (facade), `persistence/{mod,state_io,migration,cleanup}.rs`, `store.rs` (`TickerStore`), `store/{depth,klines,trades,tick_cursor}.rs`, `chart/gex/{mod,types,config,calc,metrics,flows,proxy,zones}.rs`, `config/`, `layout/`, `chart/{kline,heatmap,ticks,comparison}.rs`, `aggr/{time,ticks}.rs`, `orderflow/iceberg.rs`, `news.rs` |
 | `flowsurface-indicator-engine` | `.ind` scripting language: parser, compiler, runtime, intrinsics, limits, CLI | Unchanged upstream-shared crate (`lib.rs`, `runtime.rs`, `parser/`, `compiler/`, `intrinsic.rs`, `bin/flowsurface-indicator.rs`) |
-| `flowsurface` (root) | iced desktop application: message dispatch, dashboard/panes, market-data orchestration, GEX coordination, custom wgpu heatmap, widgets, modals | `main.rs`, `app/{mod,market_events,tick,layout_window,modals}.rs`, `screen/dashboard.rs`, `screen/dashboard/{stream_index,streams}.rs`, `chart/kline.rs`, `chart/kline/overlay/*`, `connector/gex/{coordinator,fetch,persistence}.rs`, `connector/{fetcher,persistent_cache}.rs`, `widget/chart/`, `indicators/` |
+| `flowsurface` (root) | iced desktop application: message dispatch, dashboard/panes, market-data orchestration (`MarketData`), GEX coordination, custom wgpu heatmap, widgets, modals, native popout docking | `main.rs`, `app/{mod,market_events,tick,layout_window,modals}.rs`, `screen/dashboard.rs`, `screen/dashboard/{stream_index,streams}.rs`, `connector/market.rs`, `window/docking.rs`, `window/docking/{peer,overlay}.rs`, `chart/kline.rs`, `chart/kline/overlay/*`, `connector/gex/{coordinator,fetch,persistence}.rs`, `connector/{fetcher,persistent_cache}.rs`, `modal/settings.rs`, `widget/chart/`, `indicators/` |
+
+#### Key market-data components
+
+| Component | Location | Responsibility |
+| --- | --- | --- |
+| `TickerStore` | `data/src/store.rs`, `data/src/store/{depth,klines,trades,tick_cursor}.rs` | Live in-memory market-state store: klines, trades, depth subscriptions with `Live`/`Heatmap` retention, trade coverage and cursors, pinned tickers and memory budgets. Historical and live data persist through the redb cache. |
+| `MarketData` | `src/connector/market.rs` | Application wrapper around `TickerStore`: tracks per-stream connectivity and disconnect gaps (`stream_connected`/`stream_disconnected`), applies `MarketPolicy`, merges live and historical trades through `LiveTradeCursor`, and inserts live klines and depth. |
+| `StreamIndex` | `src/screen/dashboard/stream_index.rs` | Maps every `StreamKind` to subscribed `PaneKey`s and reconciles main-window and popout panes (`PaneKey::main` / `PaneKey::popout`). Live ingest pull-syncs only panes returned by `subscribers(...)`. |
+| `StreamCache` | `src/screen/dashboard/streams.rs` | Dirty-flag cache for metadata-aware `UniqueStreams`, GEX consumers and `MarketPolicy`; invalidated on pane stream/content changes. |
 
 ### 1.2 Runtime and data flows
 
@@ -57,6 +67,8 @@ flowchart LR
         CONN["MarketConnectivity\n+ reconnect backfill"]
         ICE["IcebergDetectorRegistry"]
         INDEX["StreamIndex + StreamCache"]
+        MARKET["MarketData\nconnectivity, retention policy, live state"]
+        TSTORE["TickerStore\nklines, trades, depth, coverage"]
         DASH["Dashboard ingest / tick"]
         PANE["Pane content\ncharts, ladder, T&S, news, GEX"]
         FETCH["connector::fetcher\nRequestHandler + Task::perform"]
@@ -78,6 +90,9 @@ flowchart LR
     UPD --> ICE
     UPD --> INDEX
     UPD --> DASH
+    DASH --> MARKET
+    MARKET --> TSTORE
+    TSTORE -->|\"pull sync via StreamIndex\"| PANE
     DASH --> PANE
     PANE -->|\"Action::RequestFetch\"| FETCH
     FETCH -->|\"worker thread\"| REDB
@@ -104,23 +119,29 @@ Data flow summary:
 3. `Flowsurface::update` is a small dispatcher in `src/main.rs`; handlers in
    `src/app/` process message families. `MarketWsEvent` handling updates
    connectivity, order-flow/iceberg state and dashboard ingest.
-4. `StreamIndex` maps each stream to its subscribed panes, so market events reach
-   only matching panes. `StreamCache` rebuilds stream specs and GEX consumers only
-   after explicit invalidation.
-5. Pane ticks and actions produce fetch requests. `connector::fetcher` reads and
-   writes the redb cache on worker threads, fetches missing ranges from REST or
-   archives, and writes validated buckets back.
-6. The 16 ms tick runs connectivity sync, GEX fetch scheduling, startup checks,
-   iceberg garbage collection and `Dashboard::tick`; unchanged stream/consumer
-   lists come from the dirty-flag cache.
-7. Rendering uses iced widgets, canvas programs with caches, and the custom wgpu
+4. `StreamIndex` maps each stream to its subscribed panes, so live market events
+   reach only matching panes. `StreamCache` rebuilds stream specs, GEX consumers and
+   `MarketPolicy` only after explicit invalidation.
+5. Live depth, trades and klines are written into `MarketData` first, which keeps
+   connectivity and `TickerStore` (depth/trade retention, kline state and coverage)
+   current. `Dashboard` then pull-syncs subscribed panes from the store through
+   `StreamIndex`; trade-history fetches merge through `LiveTradeCursor`.
+6. Pane ticks and actions produce fetch requests. `connector::fetcher` reads and
+   writes the redb cache on worker threads (preserving partial-coverage fetch
+   semantics), fetches missing ranges from REST or archives, and writes validated
+   buckets back.
+7. The 16 ms tick runs connectivity sync, GEX fetch scheduling, startup checks,
+   iceberg garbage collection and `Dashboard::tick` (including cached policy sync);
+   unchanged stream/consumer/policy lists come from the dirty-flag cache.
+8. Rendering uses iced widgets, canvas programs with caches, and the custom wgpu
    pipeline for `HeatmapShader` (WGSL shaders under
    `src/widget/chart/heatmap/shaders/`).
 
 ### 1.3 Concurrency model
 
 - UI state lives in `Flowsurface` and is mutated only in `Flowsurface::update`
-  and its `src/app/` handlers.
+  and its `src/app/` handlers. `MarketData` and `TickerStore` are mutated only on
+  the UI thread during ingest and tick; blocking redb cache I/O stays off that thread.
 - WebSocket sessions run as tokio tasks inside iced subscriptions; each session
   owns a frame-reader task and aborts both when the subscription is dropped.
 - `exchange` HTTP adapters use a per-venue worker task with a bounded command
@@ -145,7 +166,7 @@ directory under `flowsurface/`.
 | --- | --- | --- |
 | `saved-state.json` | JSON `data::State`, `saved_state_version = 1` | Atomic write (temp file + sync + rename), rolling `saved-state.backup.json`, timestamped backups, retention 5, migration and sanitization on load |
 | `*.flowsurface-template.json` | JSON, format `flowsurface-dashboard-template`, version 1 | Limits: 5 MiB, 128 panes, depth 32 |
-| `market_data/cache/market.redb` | redb, schema 3, magic `FSCACHE1` | Bucketed klines/trades/OI/bubbles/GEX history/Derive trades with bincode + CRC32 and semantic validation; corrupt database is quarantined and recreated |
+| `market_data/cache/market.redb` | redb, schema 3, magic `FSCACHE1` | `TickerStore`-backed cache for bucketed klines/trades/OI/bubbles/GEX history/Derive trades with bincode + CRC32 and semantic validation; corrupt database is quarantined and recreated |
 | `gex_option_chain_v1.json` | JSON snapshot cache, schema 1 | Debounced background atomic write, corrupt file is ignored and reported |
 | `metadata-cache.json` | JSON ticker metadata | 24 h refresh |
 | `logs/flowsurface-current.log` | Text log | `FLOWSURFACE_LOG_DIR`, `FLOWSURFACE_LOG_LEVEL` / `RUST_LOG` |
@@ -155,6 +176,8 @@ directory under `flowsurface/`.
 Cross-crate contracts:
 
 - `exchange::Event` is the only market-data event type consumed by the app.
+- Live market state flows through `MarketData` into `TickerStore`; `StreamIndex`
+  routes subscriber updates to main and popout panes without full-pane scans.
 - `exchange::StreamKind` and `StreamConfig` identify subscriptions; stream specs
   keep stable order so subscription identity does not depend on map iteration.
 - `data::chart::indicator::catalog` is the single registration point for
@@ -229,10 +252,11 @@ paths and scope-adjusted deviations:
 | GEX domain | `data/src/chart/gex.rs` (4,458 lines) | `data/src/chart/gex/{mod,types,config,calc,metrics,flows,proxy,zones,tests}.rs` with full public re-exports |
 | Saved-state persistence | Mixed into `data/src/lib.rs` (1,787 lines) | `data/src/persistence/{mod,state_io,migration,cleanup,tests}.rs`; `data/src/lib.rs` is a 29-line facade |
 | Kline overlays | Inside `src/chart/kline.rs` (8,104 lines) | `src/chart/kline/overlay/{mod,gex,vwap,session_profile}.rs` (2,553 lines total); `kline.rs` stays at its upstream path (5,679 lines) and uses shared viewport/mapping/render contexts |
-| Application shell | One large `Flowsurface::update` in `src/main.rs` (2,905 lines) | `src/app/{mod,market_events,tick,layout_window,modals}.rs` (1,304 lines total); `src/main.rs` is 1,850 lines and `update` is about 106 lines |
-| Dashboard routing | Per-event pane scans and per-tick rebuilds | `src/screen/dashboard/stream_index.rs` (296 lines) and `src/screen/dashboard/streams.rs` (339 lines); `dashboard.rs` stays at its upstream path (3,488 lines) |
+| Application shell | One large `Flowsurface::update` in `src/main.rs` (2,905 lines) | `src/app/{mod,market_events,tick,layout_window,modals}.rs` (1,485 lines total); `src/main.rs` is 1,645 lines; `update` remains a thin dispatcher and delegates docking and settings handlers |
+| Dashboard routing | Per-event pane scans and per-tick rebuilds | `src/screen/dashboard/stream_index.rs` (296 lines) and `src/screen/dashboard/streams.rs` (368 lines); `dashboard.rs` stays at its upstream path (4,122 lines) and writes to `MarketData` (`src/connector/market.rs`, 114 lines) backed by `data/src/store.rs` (`TickerStore`) |
+| Market state | Venue events handled directly per pane with fetcher cache only | `MarketData` inserts live depth/trades/klines into `TickerStore` first; `StreamIndex::subscribers` pull-syncs subscribed panes, and `StreamCache` caches metadata-aware streams, GEX consumers and `MarketPolicy` |
 | GEX connector | One `src/connector/gex.rs` (2,854 lines) | `src/connector/gex.rs` re-export facade (27 lines) plus `coordinator.rs` (1,593), `fetch.rs` (249), `persistence.rs` (157) and test-only `tests.rs` (1,084) |
-| Cache I/O | Synchronous redb calls in fetcher futures and UI clear | Worker-thread helpers inside `src/connector/persistent_cache.rs`; no separate `cache_service` crate/module was added, and `src/connector/fetcher.rs` remains a single file |
+| Cache I/O | Synchronous redb calls in fetcher futures and UI clear | Worker-thread helpers inside `src/connector/persistent_cache.rs` plus `run_market_cache_blocking` in `fetcher.rs`; no separate `cache_service` crate/module was added, and `src/connector/fetcher.rs` remains a single file with partial-coverage fetch and `insert_trade_history`/`LiveTradeCursor` support |
 | GEX snapshot persistence | Synchronous write in `update` | Debounced background writer in `src/connector/gex/persistence.rs`; coordinator owns dirty revision and completion message |
 | Charts / heatmap | Deep book clones and unbounded pause buffer | `HeatmapChart` stores bounded `Arc<Depth>` pause entries; other chart consumers borrow `&Depth` |
 
@@ -240,10 +264,10 @@ paths and scope-adjusted deviations:
 
 | File / area | Baseline lines | Current lines | Note |
 | --- | ---: | ---: | --- |
-| `src/main.rs` | 2,905 | 1,850 | Handlers extracted to `src/app/` (1,304 lines); `update` about 106 lines |
-| `src/chart/kline.rs` | 8,104 | 5,679 | Overlay modules add 2,553 lines in separate files |
+| `src/main.rs` | 2,905 | 1,645 | Handlers extracted to `src/app/` (1,485 lines); `update` remains a thin dispatcher |
+| `src/chart/kline.rs` | 8,104 | 5,915 | Overlay modules add 2,553 lines in separate files; upstream unified chart and live-sync paths merged |
 | `src/connector/gex.rs` | 2,854 | 27 facade (+ 2,026 production across submodules) | Module split; tests in `tests.rs` (1,084 lines) |
-| `src/screen/dashboard.rs` | 3,514 | 3,488 | Routing/cache modules add 635 lines in separate files |
+| `src/screen/dashboard.rs` | 3,514 | 4,122 | Routing/cache modules add 664 lines in separate files; upstream `MarketData`/docking hooks integrated |
 | `data/src/chart/gex.rs` | 4,458 | 9 focused files (3,175 production + 1,541 tests) | Public module root re-exports all items |
 | `data/src/lib.rs` | 1,787 | 29 | Persistence module adds 1,069 production + 743 test lines |
 | Targeted `#[allow(...)]` | 18 | 0 | `too_many_arguments` 8→0, `dead_code` 8→0, `unused_assignments` 2→0, `large_enum_variant` 0→0 |
@@ -261,10 +285,12 @@ paths and scope-adjusted deviations:
 
 ### 3.3 Known limitations
 
-- `upstream/main` already conflicts with the `931e6bd` baseline (61 conflicted
-  paths). The refactoring adds one conflict (`data/src/lib.rs`, 62 total) and
-  removes none; no upstream merge is attempted in this branch. See
-  [UPSTREAM.md](UPSTREAM.md).
+- The branch is realigned with `origin/develop` at `af06eb9` (merge commit
+  `338343f`). Future `origin/develop` merges must re-apply the FlowDepth seams
+  documented in [UPSTREAM.md](UPSTREAM.md); refresh the isolated merge-tree
+  comparison after the M8 merge.
+- Upstream `af06eb9` has no `Deferred<T>` settings type; `modal::settings::Settings`
+  stores plain timezone, scale-factor and volume-size fields.
 - Automated benchmark thresholds and fuzz/property-test suites are post-M7
   follow-ups; benchmarks currently provide recorded comparisons.
 - CI checks are defined in the workflow; cross-platform runner results are
