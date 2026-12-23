@@ -1,6 +1,8 @@
 //! FlowDepth overlays rendered on top of the upstream kline chart canvas.
 
 pub(crate) mod gex;
+pub(crate) mod session_profile;
+pub(crate) mod vwap;
 
 use exchange::unit::Price;
 use iced::Rectangle;
@@ -60,11 +62,35 @@ where
     }
 }
 
+/// Aligns a timestamp to the start of its session for a fixed anchor interval.
+pub(crate) fn align_session_start(timestamp: u64, interval_ms: u64) -> u64 {
+    if interval_ms == 7 * 24 * 60 * 60_000 {
+        // Unix epoch was a Thursday; shift by three days so weekly profiles
+        // open on Monday 00:00 UTC.
+        const MONDAY_SHIFT: u64 = 3 * 24 * 60 * 60_000;
+        return (timestamp.saturating_add(MONDAY_SHIFT) / interval_ms * interval_ms)
+            .saturating_sub(MONDAY_SHIFT);
+    }
+    timestamp / interval_ms * interval_ms
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use exchange::unit::Price;
     use iced::{Point, Size};
+
+    #[test]
+    fn align_session_start_opens_weekly_sessions_on_monday() {
+        const DAY: u64 = 24 * 60 * 60_000;
+        const WEEK: u64 = 7 * DAY;
+        // 1970-01-01 was a Thursday; Monday 1970-01-05 is day 4.
+        let monday_noon = 4 * DAY + 12 * 60 * 60_000;
+        let wednesday_noon = 6 * DAY + 12 * 60 * 60_000;
+        assert_eq!(align_session_start(monday_noon, WEEK), 4 * DAY);
+        assert_eq!(align_session_start(wednesday_noon, WEEK), 4 * DAY);
+        assert_eq!(align_session_start(wednesday_noon, DAY), 6 * DAY);
+    }
 
     #[test]
     fn viewport_converts_screen_widths_and_clips_y_to_the_plot() {

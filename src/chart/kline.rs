@@ -10,14 +10,12 @@ use crate::{modal::pane::settings::study, style};
 use data::aggr::ticks::TickAggr;
 use data::aggr::time::TimeSeries;
 use data::chart::indicator::{Indicator, KlineIndicator};
-use data::chart::kline::drawing::FixedRangeVolumeProfileConfig;
 use data::chart::kline::{
     BubbleColorMode, BubbleLabelMode, BubblePriceResponse, BubbleVolumeSummary, ClusterKind,
     ClusterScaling, Config, FootprintStudy, FootprintSummary, KlineDataPoint, KlineTrades, NPoc,
-    PointOfControl, SessionProfileMode, SessionProfilePlacement, SessionVolumeProfileConfig,
-    StabilizedBubbleThreshold, VolumeBubbleCluster, VolumeBubbleConfig, VolumeBubbleSession,
-    VwapConfig, adaptive_bubble_threshold_baselines, apply_volume_bubble_budget, bubble_age_factor,
-    classify_bubble_price_response, cluster_volume_bubble_trades, percentile,
+    PointOfControl, StabilizedBubbleThreshold, VolumeBubbleCluster, VolumeBubbleConfig,
+    VolumeBubbleSession, adaptive_bubble_threshold_baselines, apply_volume_bubble_budget,
+    bubble_age_factor, classify_bubble_price_response, cluster_volume_bubble_trades, percentile,
 };
 use data::chart::{Autoscale, KlineChartKind, ViewConfig};
 
@@ -36,7 +34,7 @@ use enum_map::EnumMap;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::{cell::RefCell, sync::Arc, time::Instant};
 
-use overlay::{ChartMapping, OverlayViewport, gex::GexRenderCache};
+use overlay::{ChartMapping, OverlayViewport, align_session_start, gex::GexRenderCache};
 
 mod drawing;
 mod overlay;
@@ -44,7 +42,7 @@ mod tpo;
 
 /// Maximum number of raw trades to retain in memory.
 /// Older trades are pruned by exchange timestamp when this cap is exceeded.
-/// 50k trades â‰ˆ 1.5-3 MB depending on Trade size.
+/// 50k trades ≈ 1.5-3 MB depending on Trade size.
 const MAX_RAW_TRADES: usize = 50_000;
 const MAX_LIVE_TRADE_BUCKETS: usize = 4_096;
 
@@ -763,7 +761,7 @@ impl KlineChart {
                     historical_trade_target_to(kline_latest, timeframe_ms, now);
                 let vwap_required_from = self.indicator_enabled(KlineIndicator::Vwap).then(|| {
                     let anchor_ms = self.visual_config.vwap.anchor.milliseconds();
-                    vwap_required_from(target_to, visible_earliest_ms, anchor_ms)
+                    overlay::vwap::vwap_required_from(target_to, visible_earliest_ms, anchor_ms)
                 });
                 let bubble_required_range = (self.indicator_enabled(KlineIndicator::VolumeBubbles)
                     && self.visual_config.volume_bubbles.enabled)
@@ -1425,7 +1423,7 @@ impl KlineChart {
         if let Some(FetchRange::Trades(from, to)) = fetch {
             if let Some((tail_from, tail_to)) = outcome.empty_tail {
                 log::info!(
-                    "FETCH EmptyCovered | req={} range={}â†’{} reason=no_progress_near_target",
+                    "FETCH EmptyCovered | req={} range={}→{} reason=no_progress_near_target",
                     fetcher::format_req_id(req_id),
                     fetcher::format_time_short(tail_from),
                     fetcher::format_time_short(tail_to)
@@ -1758,7 +1756,7 @@ impl KlineChart {
 
         if should_refetch_volume_bubbles {
             log::info!(
-                "CHART Settings | bubbles old={:?}â†’{:?} reason=session_changed",
+                "CHART Settings | bubbles old={:?}→{:?} reason=session_changed",
                 old_bubbles.session,
                 new_bubbles.session
             );
@@ -2779,6 +2777,11 @@ impl canvas::Program<Message> for KlineChart {
                         visible_high: visible_high.to_f64(),
                         palette,
                     };
+                    let profile_ctx = overlay::session_profile::SessionProfileRenderContext::new(
+                        mapping,
+                        chart.cell_height,
+                        palette,
+                    );
                     if self.indicator_enabled(KlineIndicator::GexLevels)
                         && (self.gex_snapshot.is_some() || !self.gex_proxy_history.is_empty())
                     {
@@ -2799,59 +2802,46 @@ impl canvas::Program<Message> for KlineChart {
                         );
                     }
                     if self.indicator_enabled(KlineIndicator::SessionVolumeProfile) {
-                        draw_session_volume_profiles(
+                        overlay::session_profile::draw_session_volume_profiles(
                             &self.data_source,
                             frame,
                             earliest,
                             latest,
-                            interval_to_x,
-                            price_to_y,
-                            chart.cell_height,
+                            &profile_ctx,
                             chart.tick_size,
                             &svp,
-                            palette,
                         );
                     }
                     for (from, to, config) in self.fixed_volume_profiles() {
                         if self.fixed_volume_profile_ready(from, to) {
-                            draw_fixed_range_volume_profile(
+                            overlay::session_profile::draw_fixed_range_volume_profile(
                                 &self.data_source,
                                 frame,
                                 from,
                                 to,
-                                interval_to_x,
-                                price_to_y,
-                                chart.cell_height,
+                                &profile_ctx,
                                 chart.tick_size,
                                 &config,
-                                palette,
                             );
-                        } else if let Some(profile) = build_partial_fixed_range_volume_profile(
-                            &self.data_source,
-                            from,
-                            to,
-                            chart.tick_size,
-                            &config,
-                        ) {
-                            draw_volume_profile(
+                        } else {
+                            overlay::session_profile::draw_partial_fixed_range_volume_profile(
+                                &self.data_source,
                                 frame,
-                                profile,
-                                &interval_to_x,
-                                &price_to_y,
-                                chart.cell_height,
-                                (&config).into(),
-                                palette,
+                                from,
+                                to,
+                                &profile_ctx,
+                                chart.tick_size,
+                                &config,
                             );
                         }
                     }
                     if self.indicator_enabled(KlineIndicator::Vwap) {
-                        draw_vwap_overlay(
+                        overlay::vwap::draw_vwap_overlay(
                             &self.data_source,
                             frame,
                             earliest,
                             latest,
-                            interval_to_x,
-                            price_to_y,
+                            &mapping,
                             &self.visual_config.vwap,
                             palette,
                         );
@@ -3043,199 +3033,6 @@ impl canvas::Program<Message> for KlineChart {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct VwapPoint {
-    time: u64,
-    value: Price,
-    upper: Price,
-    lower: Price,
-}
-
-fn build_vwap_sessions(
-    data_source: &PlotData<KlineDataPoint>,
-    earliest: u64,
-    latest: u64,
-    config: &VwapConfig,
-) -> Vec<Vec<VwapPoint>> {
-    let PlotData::TimeBased(timeseries) = data_source else {
-        return Vec::new();
-    };
-    let anchor_ms = config.anchor.milliseconds();
-    let from = align_session_start(earliest, anchor_ms);
-    let mut sessions = Vec::<Vec<VwapPoint>>::new();
-    let mut active_session = None;
-    let mut sum_volume = 0.0;
-    let mut sum_price_volume = 0.0;
-    let mut sum_price_squared_volume = 0.0;
-
-    for (_, dp) in timeseries
-        .datapoints
-        .range(UnixMs::new(from)..=UnixMs::new(latest))
-    {
-        let session = align_session_start(dp.kline.time.as_u64(), anchor_ms);
-        if active_session != Some(session) {
-            active_session = Some(session);
-            sum_volume = 0.0;
-            sum_price_volume = 0.0;
-            sum_price_squared_volume = 0.0;
-            sessions.push(Vec::new());
-        }
-        for (price, trades) in &dp.footprint.trades {
-            let volume = trades.total_qty().to_f64();
-            let price = price.to_f64();
-            sum_volume += volume;
-            sum_price_volume += price * volume;
-            sum_price_squared_volume += price * price * volume;
-        }
-        if sum_volume <= 0.0 {
-            continue;
-        }
-        let vwap = sum_price_volume / sum_volume;
-        let variance = (sum_price_squared_volume / sum_volume - vwap * vwap).max(0.0);
-        let band = variance.sqrt() * f64::from(config.band_multiplier.max(0.0));
-        if let Some(points) = sessions.last_mut() {
-            points.push(VwapPoint {
-                time: dp.kline.time.as_u64(),
-                value: Price::from_f64(vwap),
-                upper: Price::from_f64(vwap + band),
-                lower: Price::from_f64(vwap - band),
-            });
-        }
-    }
-    sessions.retain(|points| !points.is_empty());
-    sessions
-}
-
-fn draw_vwap_overlay(
-    data_source: &PlotData<KlineDataPoint>,
-    frame: &mut canvas::Frame,
-    earliest: u64,
-    latest: u64,
-    interval_to_x: impl Fn(u64) -> f32,
-    price_to_y: impl Fn(Price) -> f32,
-    config: &VwapConfig,
-    palette: &Palette,
-) {
-    let sessions = build_vwap_sessions(data_source, earliest, latest, config);
-    let vwap_color = palette.warning.strong.color.scale_alpha(0.96);
-    let band_color = palette.secondary.strong.color.scale_alpha(0.62);
-    for points in sessions {
-        let draw_series = |frame: &mut canvas::Frame,
-                           select: fn(&VwapPoint) -> Price,
-                           color: Color,
-                           width: f32| {
-            let mut builder = canvas::path::Builder::new();
-            if let Some(first) = points.first() {
-                builder.move_to(Point::new(
-                    interval_to_x(first.time),
-                    price_to_y(select(first)),
-                ));
-                for point in points.iter().skip(1) {
-                    builder.line_to(Point::new(
-                        interval_to_x(point.time),
-                        price_to_y(select(point)),
-                    ));
-                }
-                frame.stroke(
-                    &builder.build(),
-                    Stroke::default().with_color(color).with_width(width),
-                );
-            }
-        };
-        draw_series(
-            frame,
-            |point| point.value,
-            vwap_color,
-            config.line_width.clamp(0.5, 5.0),
-        );
-        if config.show_bands {
-            draw_series(frame, |point| point.upper, band_color, 0.8);
-            draw_series(frame, |point| point.lower, band_color, 0.8);
-        }
-        if config.show_labels
-            && let Some(last) = points.last()
-        {
-            let x = interval_to_x(last.time) + 2.0;
-            draw_cluster_text(
-                frame,
-                "VWAP",
-                Point::new(x, price_to_y(last.value)),
-                7.0,
-                vwap_color,
-                Alignment::Start,
-                Alignment::Center,
-            );
-            if config.show_bands {
-                draw_cluster_text(
-                    frame,
-                    "+Ïƒ",
-                    Point::new(x, price_to_y(last.upper)),
-                    7.0,
-                    band_color,
-                    Alignment::Start,
-                    Alignment::Center,
-                );
-                draw_cluster_text(
-                    frame,
-                    "-Ïƒ",
-                    Point::new(x, price_to_y(last.lower)),
-                    7.0,
-                    band_color,
-                    Alignment::Start,
-                    Alignment::Center,
-                );
-            }
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-struct ProfileBin {
-    buy: f64,
-    sell: f64,
-}
-
-impl ProfileBin {
-    fn volume(self) -> f64 {
-        self.buy + self.sell
-    }
-    fn delta(self) -> f64 {
-        self.buy - self.sell
-    }
-}
-
-#[derive(Debug)]
-struct SessionProfile {
-    start: u64,
-    end: u64,
-    rows: Vec<(Price, ProfileBin)>,
-    poc: Price,
-    vah: Price,
-    val: Price,
-    vwap: Price,
-    high: Price,
-    low: Price,
-}
-
-fn align_session_start(timestamp: u64, interval_ms: u64) -> u64 {
-    if interval_ms == 7 * 24 * 60 * 60_000 {
-        // Unix epoch was a Thursday; shift by three days so weekly profiles
-        // open on Monday 00:00 UTC.
-        const MONDAY_SHIFT: u64 = 3 * 24 * 60 * 60_000;
-        return (timestamp.saturating_add(MONDAY_SHIFT) / interval_ms * interval_ms)
-            .saturating_sub(MONDAY_SHIFT);
-    }
-    timestamp / interval_ms * interval_ms
-}
-
-fn vwap_required_from(target_to: UnixMs, visible_earliest: UnixMs, anchor_ms: u64) -> UnixMs {
-    let last_real_ms = target_to.saturating_sub(1).as_u64();
-    let current_session = align_session_start(last_real_ms, anchor_ms);
-    let visible_session =
-        align_session_start(visible_earliest.as_u64().min(last_real_ms), anchor_ms);
-    UnixMs::new(current_session.min(visible_session))
-}
-
 /// REST backfills stop at the last fully closed candle. Trades for the open
 /// candle arrive through the live stream; chasing `now()` here would otherwise
 /// create one historical request per chart tick and starve older gaps.
@@ -3245,425 +3042,6 @@ fn historical_trade_target_to(kline_latest: UnixMs, timeframe_ms: u64, now: Unix
         kline_latest
     } else {
         latest_candle_end
-    }
-}
-
-fn build_session_profiles(
-    data_source: &PlotData<KlineDataPoint>,
-    earliest: u64,
-    latest: u64,
-    tick_size: PriceStep,
-    config: &SessionVolumeProfileConfig,
-) -> Vec<SessionProfile> {
-    let PlotData::TimeBased(timeseries) = data_source else {
-        return Vec::new();
-    };
-    let session_ms = config.interval.milliseconds();
-    let row_units = tick_size
-        .units
-        .saturating_mul(i64::from(config.row_size_ticks.max(1)))
-        .max(1);
-    let from = align_session_start(earliest, session_ms);
-    let mut grouped: FxHashMap<u64, (FxHashMap<i64, ProfileBin>, Price, Price)> =
-        FxHashMap::default();
-
-    for (_, dp) in timeseries
-        .datapoints
-        .range(UnixMs::new(from)..=UnixMs::new(latest))
-    {
-        if dp.footprint.trades.is_empty() {
-            continue;
-        }
-        let session_start = align_session_start(dp.kline.time.as_u64(), session_ms);
-        let entry = grouped
-            .entry(session_start)
-            .or_insert_with(|| (FxHashMap::default(), dp.kline.high, dp.kline.low));
-        entry.1 = entry.1.max(dp.kline.high);
-        entry.2 = entry.2.min(dp.kline.low);
-        for (price, trades) in &dp.footprint.trades {
-            let bin_units = price.units.div_euclid(row_units).saturating_mul(row_units);
-            let bin = entry.0.entry(bin_units).or_default();
-            bin.buy += trades.buy_qty.to_f64();
-            bin.sell += trades.sell_qty.to_f64();
-        }
-    }
-
-    let mut result = grouped
-        .into_iter()
-        .filter_map(|(start, (bins, high, low))| {
-            let mut rows: Vec<_> = bins
-                .into_iter()
-                .map(|(units, bin)| (Price::from_units(units.saturating_add(row_units / 2)), bin))
-                .filter(|(_, bin)| bin.volume() > 0.0)
-                .collect();
-            rows.sort_by_key(|(price, _)| *price);
-            if rows.is_empty() {
-                return None;
-            }
-
-            let poc_index = rows
-                .iter()
-                .enumerate()
-                .max_by(|(_, a), (_, b)| a.1.volume().total_cmp(&b.1.volume()))
-                .map(|(index, _)| index)?;
-            let total: f64 = rows.iter().map(|(_, bin)| bin.volume()).sum();
-            let target = total * (f64::from(config.value_area_percent.clamp(1.0, 100.0)) / 100.0);
-            let mut included = rows[poc_index].1.volume();
-            let mut low_index = poc_index;
-            let mut high_index = poc_index;
-            while included < target && (low_index > 0 || high_index + 1 < rows.len()) {
-                let below = if low_index > 0 {
-                    rows[low_index - 1].1.volume()
-                } else {
-                    -1.0
-                };
-                let above = if high_index + 1 < rows.len() {
-                    rows[high_index + 1].1.volume()
-                } else {
-                    -1.0
-                };
-                if above >= below {
-                    high_index += 1;
-                    included += rows[high_index].1.volume();
-                } else {
-                    low_index -= 1;
-                    included += rows[low_index].1.volume();
-                }
-            }
-            let weighted: f64 = rows
-                .iter()
-                .map(|(price, bin)| price.to_f64() * bin.volume())
-                .sum();
-            Some(SessionProfile {
-                start,
-                end: start.saturating_add(session_ms),
-                poc: rows[poc_index].0,
-                vah: rows[high_index].0,
-                val: rows[low_index].0,
-                vwap: Price::from_f64(weighted / total.max(f64::EPSILON)),
-                high,
-                low,
-                rows,
-            })
-        })
-        .collect::<Vec<_>>();
-    result.sort_by_key(|profile| profile.start);
-    result
-}
-
-#[derive(Clone, Copy)]
-struct VolumeProfileVisualSettings {
-    placement: SessionProfilePlacement,
-    mode: SessionProfileMode,
-    value_area_percent: f32,
-    width_percent: f32,
-    row_size_ticks: u16,
-    show_poc: bool,
-    show_value_area: bool,
-    show_vwap: bool,
-    show_high_low: bool,
-}
-
-impl From<&SessionVolumeProfileConfig> for VolumeProfileVisualSettings {
-    fn from(config: &SessionVolumeProfileConfig) -> Self {
-        Self {
-            placement: config.placement,
-            mode: config.mode,
-            value_area_percent: config.value_area_percent,
-            width_percent: config.width_percent,
-            row_size_ticks: config.row_size_ticks,
-            show_poc: config.show_poc,
-            show_value_area: config.show_value_area,
-            show_vwap: config.show_vwap,
-            show_high_low: config.show_session_high_low,
-        }
-    }
-}
-
-impl From<&FixedRangeVolumeProfileConfig> for VolumeProfileVisualSettings {
-    fn from(config: &FixedRangeVolumeProfileConfig) -> Self {
-        Self {
-            placement: config.placement,
-            mode: config.mode,
-            value_area_percent: config.value_area_percent,
-            width_percent: config.width_percent,
-            row_size_ticks: config.row_size_ticks,
-            show_poc: config.show_poc,
-            show_value_area: config.show_value_area,
-            show_vwap: config.show_vwap,
-            show_high_low: config.show_range_high_low,
-        }
-    }
-}
-
-fn build_fixed_range_volume_profile(
-    data_source: &PlotData<KlineDataPoint>,
-    from: UnixMs,
-    to: UnixMs,
-    tick_size: PriceStep,
-    config: &FixedRangeVolumeProfileConfig,
-) -> Option<SessionProfile> {
-    build_volume_profile(data_source, from, to, tick_size, config, |_| true)
-}
-
-/// Incremental variant used while a fixed-range volume profile is still
-/// loading: builds the profile from the buckets that already carry raw trade
-/// data (live or fetched), so the drawing fills up chunk by chunk instead of
-/// staying hidden until the whole range is covered.
-fn build_partial_fixed_range_volume_profile(
-    data_source: &PlotData<KlineDataPoint>,
-    from: UnixMs,
-    to: UnixMs,
-    tick_size: PriceStep,
-    config: &FixedRangeVolumeProfileConfig,
-) -> Option<SessionProfile> {
-    build_volume_profile(data_source, from, to, tick_size, config, |dp| {
-        dp.trade_coverage != data::chart::kline::TradeCoverage::Unknown
-    })
-}
-
-fn build_volume_profile(
-    data_source: &PlotData<KlineDataPoint>,
-    from: UnixMs,
-    to: UnixMs,
-    tick_size: PriceStep,
-    config: &FixedRangeVolumeProfileConfig,
-    include: impl Fn(&KlineDataPoint) -> bool,
-) -> Option<SessionProfile> {
-    let PlotData::TimeBased(timeseries) = data_source else {
-        return None;
-    };
-    if to <= from {
-        return None;
-    }
-    let style = VolumeProfileVisualSettings::from(config);
-    let row_units = tick_size
-        .units
-        .saturating_mul(i64::from(style.row_size_ticks.clamp(1, 50)))
-        .max(1);
-    let mut bins: FxHashMap<i64, ProfileBin> = FxHashMap::default();
-    let mut high: Option<Price> = None;
-    let mut low: Option<Price> = None;
-
-    for (_, dp) in timeseries.datapoints.range(from..to) {
-        if !include(dp) {
-            continue;
-        }
-        high = Some(high.map_or(dp.kline.high, |value| value.max(dp.kline.high)));
-        low = Some(low.map_or(dp.kline.low, |value| value.min(dp.kline.low)));
-        for (price, trades) in &dp.footprint.trades {
-            let bin_units = price.units.div_euclid(row_units).saturating_mul(row_units);
-            let bin = bins.entry(bin_units).or_default();
-            bin.buy += trades.buy_qty.to_f64();
-            bin.sell += trades.sell_qty.to_f64();
-        }
-    }
-
-    let high = high?;
-    let low = low?;
-    let mut rows: Vec<_> = bins
-        .into_iter()
-        .map(|(units, bin)| (Price::from_units(units.saturating_add(row_units / 2)), bin))
-        .filter(|(_, bin)| bin.volume() > 0.0)
-        .collect();
-    rows.sort_by_key(|(price, _)| *price);
-    if rows.is_empty() {
-        return None;
-    }
-    let poc_index = rows
-        .iter()
-        .enumerate()
-        .max_by(|(_, a), (_, b)| a.1.volume().total_cmp(&b.1.volume()))
-        .map(|(index, _)| index)?;
-    let total: f64 = rows.iter().map(|(_, bin)| bin.volume()).sum();
-    let target = total * (f64::from(style.value_area_percent.clamp(50.0, 95.0)) / 100.0);
-    let mut included = rows[poc_index].1.volume();
-    let mut low_index = poc_index;
-    let mut high_index = poc_index;
-    while included < target && (low_index > 0 || high_index + 1 < rows.len()) {
-        let below = if low_index > 0 {
-            rows[low_index - 1].1.volume()
-        } else {
-            -1.0
-        };
-        let above = if high_index + 1 < rows.len() {
-            rows[high_index + 1].1.volume()
-        } else {
-            -1.0
-        };
-        if above >= below {
-            high_index += 1;
-            included += rows[high_index].1.volume();
-        } else {
-            low_index -= 1;
-            included += rows[low_index].1.volume();
-        }
-    }
-    let weighted: f64 = rows
-        .iter()
-        .map(|(price, bin)| price.to_f64() * bin.volume())
-        .sum();
-    Some(SessionProfile {
-        start: from.as_u64(),
-        end: to.as_u64(),
-        poc: rows[poc_index].0,
-        vah: rows[high_index].0,
-        val: rows[low_index].0,
-        vwap: Price::from_f64(weighted / total.max(f64::EPSILON)),
-        high,
-        low,
-        rows,
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_session_volume_profiles(
-    data_source: &PlotData<KlineDataPoint>,
-    frame: &mut canvas::Frame,
-    earliest: u64,
-    latest: u64,
-    interval_to_x: impl Fn(u64) -> f32,
-    price_to_y: impl Fn(Price) -> f32,
-    cell_height: f32,
-    tick_size: PriceStep,
-    config: &SessionVolumeProfileConfig,
-    palette: &Palette,
-) {
-    let profiles = build_session_profiles(data_source, earliest, latest, tick_size, config);
-    let style = VolumeProfileVisualSettings::from(config);
-    for profile in profiles {
-        draw_volume_profile(
-            frame,
-            profile,
-            &interval_to_x,
-            &price_to_y,
-            cell_height,
-            style,
-            palette,
-        );
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_fixed_range_volume_profile(
-    data_source: &PlotData<KlineDataPoint>,
-    frame: &mut canvas::Frame,
-    from: UnixMs,
-    to: UnixMs,
-    interval_to_x: impl Fn(u64) -> f32,
-    price_to_y: impl Fn(Price) -> f32,
-    cell_height: f32,
-    tick_size: PriceStep,
-    config: &FixedRangeVolumeProfileConfig,
-    palette: &Palette,
-) {
-    if let Some(profile) =
-        build_fixed_range_volume_profile(data_source, from, to, tick_size, config)
-    {
-        draw_volume_profile(
-            frame,
-            profile,
-            &interval_to_x,
-            &price_to_y,
-            cell_height,
-            config.into(),
-            palette,
-        );
-    }
-}
-
-fn draw_volume_profile(
-    frame: &mut canvas::Frame,
-    profile: SessionProfile,
-    interval_to_x: &impl Fn(u64) -> f32,
-    price_to_y: &impl Fn(Price) -> f32,
-    cell_height: f32,
-    style: VolumeProfileVisualSettings,
-    palette: &Palette,
-) {
-    let row_height = cell_height * f32::from(style.row_size_ticks.max(1)) * 0.86;
-    let session_left = interval_to_x(profile.start);
-    let session_right = interval_to_x(profile.end);
-    let full_width = (session_right - session_left).abs();
-    let max_width = full_width * (style.width_percent.clamp(1.0, 100.0) / 100.0);
-    let max_value = profile
-        .rows
-        .iter()
-        .map(|(_, bin)| match style.mode {
-            SessionProfileMode::Volume => bin.volume(),
-            SessionProfileMode::Delta => bin.delta().abs(),
-        })
-        .fold(0.0f64, f64::max);
-    if max_value <= 0.0 {
-        return;
-    }
-    for (price, bin) in &profile.rows {
-        let value = match style.mode {
-            SessionProfileMode::Volume => bin.volume(),
-            SessionProfileMode::Delta => bin.delta().abs(),
-        };
-        let width = max_width * (value / max_value) as f32;
-        let x = match style.placement {
-            SessionProfilePlacement::Left => session_left,
-            SessionProfilePlacement::Right => session_right - width,
-        };
-        let in_value_area = *price >= profile.val && *price <= profile.vah;
-        let base = match style.mode {
-            SessionProfileMode::Volume => palette.primary.strong.color,
-            SessionProfileMode::Delta if bin.delta() >= 0.0 => palette.success.strong.color,
-            SessionProfileMode::Delta => palette.danger.strong.color,
-        };
-        frame.fill_rectangle(
-            Point::new(x, price_to_y(*price) - row_height / 2.0),
-            Size::new(width.max(0.1), row_height.max(0.1)),
-            base.scale_alpha(if in_value_area { 0.38 } else { 0.18 }),
-        );
-    }
-    let draw_level = |frame: &mut canvas::Frame, price: Price, color: Color, width: f32| {
-        frame.stroke(
-            &Path::line(
-                Point::new(session_left, price_to_y(price)),
-                Point::new(session_right, price_to_y(price)),
-            ),
-            Stroke::default().with_color(color).with_width(width),
-        );
-    };
-    let draw_label = |frame: &mut canvas::Frame, text: &str, price: Price, color: Color| {
-        let (x, alignment) = match style.placement {
-            SessionProfilePlacement::Left => (session_left + 2.0, Alignment::Start),
-            SessionProfilePlacement::Right => (session_right - 2.0, Alignment::End),
-        };
-        draw_cluster_text(
-            frame,
-            text,
-            Point::new(x, price_to_y(price) - 1.0),
-            7.0,
-            color,
-            alignment,
-            Alignment::End,
-        );
-    };
-    if style.show_poc {
-        let color = palette.warning.strong.color.scale_alpha(0.95);
-        draw_level(frame, profile.poc, color, 1.6);
-        draw_label(frame, "POC", profile.poc, color);
-    }
-    if style.show_value_area {
-        let color = palette.primary.strong.color.scale_alpha(0.82);
-        draw_level(frame, profile.vah, color, 1.0);
-        draw_level(frame, profile.val, color, 1.0);
-        draw_label(frame, "VAH", profile.vah, color);
-        draw_label(frame, "VAL", profile.val, color);
-    }
-    if style.show_vwap {
-        let color = palette.success.base.color.scale_alpha(0.85);
-        draw_level(frame, profile.vwap, color, 1.0);
-        draw_label(frame, "VWAP", profile.vwap, color);
-    }
-    if style.show_high_low {
-        let color = palette.background.strong.text.scale_alpha(0.42);
-        draw_level(frame, profile.high, color, 0.7);
-        draw_level(frame, profile.low, color, 0.7);
     }
 }
 
@@ -5145,7 +4523,7 @@ fn draw_clusters(
 
         draw_cluster_text(
             frame,
-            &format!("Î”: {}", abbr_large_numbers(summary.delta.to_f64())),
+            &format!("Δ: {}", abbr_large_numbers(summary.delta.to_f64())),
             Point::new(
                 summary_x,
                 summary_y + summary_layout.text_size + summary_layout.line_gap,
@@ -6002,29 +5380,6 @@ mod tests {
                 "TEST",
             ),
             None
-        );
-    }
-
-    #[test]
-    fn vwap_daily_always_starts_at_current_session_open() {
-        let day = 86_400_000;
-        let target_to = UnixMs::new(2 * day + 12 * 60 * 60_000);
-        assert_eq!(
-            vwap_required_from(target_to, UnixMs::new(2 * day + 10 * 60 * 60_000), day),
-            UnixMs::new(2 * day)
-        );
-    }
-
-    #[test]
-    fn vwap_covers_visible_previous_session_from_its_open() {
-        let day = 86_400_000;
-        assert_eq!(
-            vwap_required_from(
-                UnixMs::new(2 * day + 12 * 60 * 60_000),
-                UnixMs::new(day + 18 * 60 * 60_000),
-                day,
-            ),
-            UnixMs::new(day)
         );
     }
 
