@@ -254,6 +254,8 @@ pub struct HeatmapChart {
     trades: TimeSeries<HeatmapDataPoint>,
     indicators: EnumMap<HeatmapIndicator, Option<IndicatorData>>,
     pause_buffer: VecDeque<(UnixMs, Arc<Depth>)>,
+    pause_overflowed: bool,
+    pause_dropped_snapshots: u64,
     heatmap: HistoricalDepth,
     visual_config: Config,
     study_configurator: study::Configurator<HeatmapStudy>,
@@ -299,6 +301,8 @@ impl HeatmapChart {
             live_trade_cursor: data::store::LiveTradeCursor::default(),
             indicators,
             pause_buffer: VecDeque::new(),
+            pause_overflowed: false,
+            pause_dropped_snapshots: 0,
             heatmap,
             trades: TimeSeries::<HeatmapDataPoint>::new(timeframe, step),
             visual_config: config.unwrap_or_default(),
@@ -352,6 +356,15 @@ impl HeatmapChart {
         if is_paused {
             if self.pause_buffer.len() >= MAX_PAUSE_BUFFER_SNAPSHOTS {
                 self.pause_buffer.pop_front();
+                self.pause_dropped_snapshots = self.pause_dropped_snapshots.saturating_add(1);
+                if !self.pause_overflowed {
+                    self.pause_overflowed = true;
+                    log::warn!(
+                        "HEATMAP PauseBufferOverflow | capacity={} dropped={} action=drop_oldest_reconcile_on_resume",
+                        MAX_PAUSE_BUFFER_SNAPSHOTS,
+                        self.pause_dropped_snapshots
+                    );
+                }
             }
             self.pause_buffer.push_back((rounded_depth_update, depth));
             return;
@@ -361,10 +374,28 @@ impl HeatmapChart {
             let mut paused = std::mem::take(&mut self.pause_buffer);
             paused.make_contiguous().sort_by_key(|(time, _)| *time);
 
+            if self.pause_overflowed {
+                // Oldest snapshots were dropped during the pause, so the
+                // pre-pause heatmap no longer connects cleanly to the buffer.
+                // Clear stale depth history and rebuild from the retained
+                // window to avoid displaying corrupted continuity across the gap.
+                let (_, timeframe) =
+                    data::chart::heatmap::normalize_basis(self.chart.basis, self.chart.ticker_info);
+                self.heatmap = HistoricalDepth::new(
+                    self.chart.ticker_info.min_qty,
+                    self.chart.tick_size,
+                    timeframe,
+                );
+            }
+
             for (time, depth) in paused {
                 self.process_depth_at(time, &depth);
             }
+            self.pause_overflowed = false;
+            self.pause_dropped_snapshots = 0;
         } else {
+            self.pause_overflowed = false;
+            self.pause_dropped_snapshots = 0;
             self.cleanup_old_data();
         }
 
@@ -1505,6 +1536,8 @@ mod tests {
             Some(base.saturating_add(5 * interval_ms))
         );
         assert_eq!(Arc::strong_count(&first), 1);
+        assert!(chart.pause_overflowed);
+        assert_eq!(chart.pause_dropped_snapshots, 5);
 
         chart.chart.translation.x = 0.0;
         let final_t = base.saturating_add((MAX_PAUSE_BUFFER_SNAPSHOTS as u64 + 5) * interval_ms);
@@ -1512,5 +1545,97 @@ mod tests {
         assert!(chart.pause_buffer.is_empty());
         assert!(!chart.heatmap.is_empty());
         assert_eq!(chart.chart.latest_x, final_t.as_u64());
+        assert!(!chart.pause_overflowed);
+        assert_eq!(chart.pause_dropped_snapshots, 0);
+    }
+
+    #[test]
+    fn pause_overflow_reconciles_on_resume_and_clears_stale_history() {
+        let mut chart = test_chart();
+        let base = UnixMs::new(1_800_000_000_000);
+        let interval_ms = 60_000u64;
+
+        // Establish pre-pause history at a price level that never appears in
+        // the retained buffered snapshots.
+        chart.insert_depth(test_depth(50_000.0), base);
+        let stale_low = Price::from_f64(49_990.0);
+        let stale_high = Price::from_f64(50_010.0);
+        assert!(
+            chart
+                .heatmap
+                .iter_time_filtered(UnixMs::new(0), base, stale_high, stale_low)
+                .next()
+                .is_some(),
+            "pre-pause history must be populated"
+        );
+
+        chart.chart.translation.x = 10_000.0;
+        let pause_start = base.saturating_add(interval_ms);
+        for index in 0..(MAX_PAUSE_BUFFER_SNAPSHOTS as u64 + 3) {
+            let update_t = pause_start.saturating_add(index * interval_ms);
+            chart.insert_depth(test_depth(120_000.0 + index as f64), update_t);
+        }
+        assert_eq!(chart.pause_buffer.len(), MAX_PAUSE_BUFFER_SNAPSHOTS);
+        assert!(chart.pause_overflowed);
+        assert_eq!(chart.pause_dropped_snapshots, 3);
+
+        chart.chart.translation.x = 0.0;
+        let final_t =
+            pause_start.saturating_add((MAX_PAUSE_BUFFER_SNAPSHOTS as u64 + 3) * interval_ms);
+        chart.insert_depth(test_depth(130_000.0), final_t);
+
+        assert!(chart.pause_buffer.is_empty());
+        assert!(!chart.pause_overflowed);
+        assert_eq!(chart.pause_dropped_snapshots, 0);
+        assert!(
+            chart
+                .heatmap
+                .iter_time_filtered(UnixMs::new(0), final_t, stale_high, stale_low)
+                .next()
+                .is_none(),
+            "stale pre-pause depth history must be cleared after overflow reconciliation"
+        );
+        assert!(!chart.heatmap.is_empty());
+        assert_eq!(chart.chart.latest_x, final_t.as_u64());
+    }
+
+    #[test]
+    fn pause_overflow_tracking_resets_between_pause_episodes() {
+        let mut chart = test_chart();
+        let base = UnixMs::new(1_800_000_000_000);
+        let interval_ms = 60_000u64;
+
+        chart.chart.translation.x = 10_000.0;
+        for index in 0..(MAX_PAUSE_BUFFER_SNAPSHOTS as u64 + 2) {
+            chart.insert_depth(
+                test_depth(100_000.0),
+                base.saturating_add(index * interval_ms),
+            );
+        }
+        assert!(chart.pause_overflowed);
+        assert_eq!(chart.pause_dropped_snapshots, 2);
+
+        chart.chart.translation.x = 0.0;
+        chart.insert_depth(
+            test_depth(100_000.0),
+            base.saturating_add((MAX_PAUSE_BUFFER_SNAPSHOTS as u64 + 2) * interval_ms),
+        );
+        assert!(!chart.pause_overflowed);
+        assert_eq!(chart.pause_dropped_snapshots, 0);
+
+        chart.chart.translation.x = 10_000.0;
+        let next_episode =
+            base.saturating_add((MAX_PAUSE_BUFFER_SNAPSHOTS as u64 + 5) * interval_ms);
+        for index in 0..(MAX_PAUSE_BUFFER_SNAPSHOTS as u64 + 1) {
+            chart.insert_depth(
+                test_depth(100_000.0),
+                next_episode.saturating_add(index * interval_ms),
+            );
+        }
+        assert!(chart.pause_overflowed);
+        assert_eq!(
+            chart.pause_dropped_snapshots, 1,
+            "dropped count must restart for each pause episode"
+        );
     }
 }
