@@ -379,6 +379,39 @@ pub fn market_cache() -> Option<&'static MarketDataCache> {
         .as_ref()
 }
 
+/// Runs synchronous redb cache work on a worker thread and awaits its result.
+pub(crate) async fn run_market_cache_blocking<T, F>(operation: &'static str, f: F) -> Option<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&'static MarketDataCache) -> T + Send + 'static,
+{
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let spawned = std::thread::Builder::new()
+        .name(format!("flowsurface-cache-{operation}"))
+        .spawn(move || {
+            let result = market_cache().map(f);
+            let _ = tx.send(result);
+        });
+    if let Err(error) = spawned {
+        log::error!("CACHE WorkerSpawnFailed | operation={operation} error={error}");
+        return None;
+    }
+    match rx.await {
+        Ok(result) => result,
+        Err(_) => {
+            log::error!("CACHE WorkerFailed | operation={operation}");
+            None
+        }
+    }
+}
+
+pub async fn clear_market_cache_async() -> Result<(), String> {
+    match run_market_cache_blocking("clear_all", |cache| cache.clear_all()).await {
+        Some(result) => result,
+        None => Err("Market-data cache is unavailable".to_string()),
+    }
+}
+
 fn normalize_gex_proxy_history(
     records: Vec<GexProxyHistoryPoint>,
     now_ms: i64,

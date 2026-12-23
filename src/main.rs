@@ -303,6 +303,7 @@ enum Message {
     ScaleFactorChanged(data::ScaleFactor),
     SetTimezone(data::UserTimezone),
     InvalidateMarketDataCache,
+    InvalidateMarketDataCacheCompleted(Result<(), String>),
     ToggleDebugTerminal(bool),
     DebugTerminal(debug_terminal::Message),
     SetMetadataCaching(bool),
@@ -644,6 +645,9 @@ impl Flowsurface {
             }
             Message::InvalidateMarketDataCache => {
                 app::modals::handle_invalidate_market_data_cache(self)
+            }
+            Message::InvalidateMarketDataCacheCompleted(result) => {
+                app::modals::handle_invalidate_market_data_cache_completed(self, result)
             }
             Message::ToggleDebugTerminal(enabled) => {
                 app::modals::handle_toggle_debug_terminal(self, enabled)

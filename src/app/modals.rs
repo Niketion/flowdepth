@@ -18,15 +18,25 @@ use iced::Task;
 pub(crate) fn handle_invalidate_market_data_cache(app: &mut Flowsurface) -> Task<Message> {
     app.confirm_dialog = None;
 
-    let result = connector::persistent_cache::market_cache()
-        .ok_or_else(|| "Market-data cache is unavailable".to_string())
-        .and_then(|cache| cache.clear_all());
     let gex_result = app
         .gex_coordinator
         .invalidate_persistent()
         .map_err(|error| error.to_string());
+    Task::perform(
+        async move {
+            connector::persistent_cache::clear_market_cache_async()
+                .await
+                .and(gex_result)
+        },
+        Message::InvalidateMarketDataCacheCompleted,
+    )
+}
 
-    match result.and(gex_result) {
+pub(crate) fn handle_invalidate_market_data_cache_completed(
+    app: &mut Flowsurface,
+    result: Result<(), String>,
+) -> Task<Message> {
+    match result {
         Ok(()) => {
             app.layout_manager
                 .iter_dashboards_mut()
