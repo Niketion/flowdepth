@@ -1382,7 +1382,6 @@ fn scale_label_positions(columns: &GexTableColumns) -> (f32, f32, f32) {
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_strike_row(
     frame: &mut canvas::Frame,
     columns: &GexTableColumns,
@@ -1508,7 +1507,6 @@ fn reference_y_for_price(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_references(
     frame: &mut canvas::Frame,
     columns: &GexTableColumns,

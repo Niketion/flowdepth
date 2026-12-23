@@ -475,8 +475,6 @@ impl WsSession {
 pub(crate) enum PingPayload {
     /// An application-level text message.
     Text(&'static [u8]),
-    /// A WebSocket control Ping frame.
-    OpCode(&'static [u8]),
 }
 
 /// Transport-level keepalive strategy for a WebSocket adapter.
@@ -523,21 +521,6 @@ impl HeartbeatPolicy {
     ) -> Self {
         Self::PeriodicClientPing {
             ping: PingPayload::Text(payload),
-            every,
-            silence_timeout,
-        }
-    }
-
-    /// Creates a [`PeriodicClientPing`](HeartbeatPolicy::PeriodicClientPing) policy
-    /// that sends a WebSocket control Ping frame.
-    #[allow(dead_code)]
-    pub(crate) const fn periodic_opcode(
-        payload: &'static [u8],
-        every: Duration,
-        silence_timeout: Duration,
-    ) -> Self {
-        Self::PeriodicClientPing {
-            ping: PingPayload::OpCode(payload),
             every,
             silence_timeout,
         }
@@ -850,12 +833,8 @@ async fn write_heartbeat_ping<W>(
 where
     W: AsyncWrite + Unpin,
 {
-    let frame = match ping_payload {
-        PingPayload::Text(payload) => Frame::text(Payload::Borrowed(payload)),
-        PingPayload::OpCode(payload) => {
-            Frame::new(true, OpCode::Ping, None, Payload::Borrowed(payload))
-        }
-    };
+    let PingPayload::Text(payload) = ping_payload;
+    let frame = Frame::text(Payload::Borrowed(payload));
 
     writer.write_frame(frame).await
 }

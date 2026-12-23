@@ -1617,7 +1617,6 @@ pub fn request_fetch(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn bubble_summary_fetch_task(
     handles: AdapterHandles,
     layout_id: Uuid,
@@ -2529,7 +2528,6 @@ pub fn fetch_trades_batched(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn fetch_bubble_summaries_cached(
     handles: AdapterHandles,
     ticker_info: TickerInfo,

@@ -29,7 +29,6 @@ struct DeOpenInterest {
     pub timestamp: u64,
 }
 
-#[allow(dead_code)]
 #[derive(Deserialize, Debug)]
 struct ApiResponse {
     #[serde(rename = "retCode")]
@@ -39,11 +38,8 @@ struct ApiResponse {
     result: ApiResult,
 }
 
-#[allow(dead_code)]
 #[derive(Deserialize, Debug)]
 struct ApiResult {
-    symbol: String,
-    category: String,
     list: Vec<Vec<Value>>,
 }
 

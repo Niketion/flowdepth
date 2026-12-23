@@ -18,7 +18,6 @@ use iced::{
     widget::canvas::{self, Frame},
 };
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw(
     source: &PlotData<KlineDataPoint>,
     frame: &mut Frame,

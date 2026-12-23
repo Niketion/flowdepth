@@ -14,7 +14,6 @@ use iced::Task;
 pub(crate) fn handle(app: &mut Flowsurface, now: Instant) -> Task<Message> {
     app.iceberg_detectors
         .collect_garbage(exchange::UnixMs::now());
-    // Throttled tick debug logging (once every 2 seconds)
     if DEBUG_WINDOW_DIAGNOSTICS {
         static LAST_TICK_LOG: std::sync::Mutex<Option<std::time::Instant>> =
             std::sync::Mutex::new(None);

@@ -1069,7 +1069,6 @@ impl<'a, S> LineComparison<'a, S>
 where
     S: SeriesLike,
 {
-    #[allow(unused_assignments)]
     fn fill_main_geometry(&self, frame: &mut canvas::Frame, ctx: &PlotContext) {
         for s in self.series.iter() {
             let pts = s.points();
@@ -1104,7 +1103,7 @@ where
                 .max(1.0)
                 .round() as u64;
 
-            let mut prev_x: Option<u64> = None;
+            let mut prev_x: Option<u64>;
             match idx_right {
                 Some(ir) if ir > 0 => {
                     let px0 = ctx.map_x(ctx.min_x);

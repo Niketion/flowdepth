@@ -42,15 +42,12 @@ struct SonicTrade {
     pub time: u64,
 }
 
-#[allow(dead_code)]
 #[derive(Deserialize)]
 struct FuturesDepthItem {
     #[serde()]
     pub price: f64,
     #[serde()]
     pub qty: f64,
-    #[serde()]
-    pub order_count: f64,
 }
 
 #[derive(Deserialize)]
@@ -85,13 +82,12 @@ struct SonicKline {
     symbol: String,
 }
 
-#[allow(dead_code)]
 enum StreamData {
-    Trade(Ticker, Vec<SonicTrade>, u64),
+    Trade(Ticker, Vec<SonicTrade>),
     Depth(SonicDepth, u64),
     Kline(Ticker, Vec<SonicKline>),
-    Pong(u64),
-    Subscription(String),
+    Pong,
+    Subscription,
 }
 
 #[derive(Debug)]
@@ -99,7 +95,7 @@ enum StreamName {
     Depth,
     Trade,
     Kline,
-    Subscription(String),
+    Subscription,
     Error,
     Pong,
     Unknown,
@@ -114,9 +110,7 @@ impl StreamName {
         }
 
         match parts.get(1) {
-            Some(&"sub") => {
-                StreamName::Subscription(parts.get(2).map(|s| s.to_string()).unwrap_or_default())
-            }
+            Some(&"sub") => StreamName::Subscription,
             Some(&"deal") => StreamName::Trade,
             Some(&"depth") => StreamName::Depth,
             Some(&"kline") => StreamName::Kline,
@@ -184,11 +178,7 @@ fn feed_de(
                 let trade_ticker = topic_ticker.ok_or_else(|| {
                     AdapterError::ParseError("Missing ticker for trade data".to_string())
                 })?;
-                return Ok(StreamData::Trade(
-                    trade_ticker,
-                    deals_data,
-                    ts.unwrap_or_default(),
-                ));
+                return Ok(StreamData::Trade(trade_ticker, deals_data));
             }
             Some(StreamName::Depth) => {
                 let depth = sonic_rs::from_str(&data)
@@ -196,10 +186,10 @@ fn feed_de(
                 return Ok(StreamData::Depth(depth, ts.unwrap_or_default()));
             }
             Some(StreamName::Pong) => {
-                return Ok(StreamData::Pong(ts.unwrap_or_default()));
+                return Ok(StreamData::Pong);
             }
-            Some(StreamName::Subscription(name)) => {
-                return Ok(StreamData::Subscription(name));
+            Some(StreamName::Subscription) => {
+                return Ok(StreamData::Subscription);
             }
             Some(StreamName::Error) => {
                 log::error!("Error: {data}");
@@ -271,7 +261,7 @@ impl WsAdapter for TradeAdapter {
     }
 
     async fn on_text(&mut self, payload: &[u8]) -> Result<Vec<Event>, String> {
-        if let Ok(StreamData::Trade(ticker, mut de_trades, _)) =
+        if let Ok(StreamData::Trade(ticker, mut de_trades)) =
             feed_de(payload, None, self.market_type)
         {
             if let Some((ticker_info, qty_norm)) = self.buffer.ticker_info(&ticker) {

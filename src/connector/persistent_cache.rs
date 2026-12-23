@@ -597,7 +597,6 @@ impl MarketDataCache {
         self.store_records(CacheKind::OpenInterest, &key, from, to_exclusive, records);
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn read_bubble_summaries(
         &self,
         ticker_info: TickerInfo,
@@ -627,7 +626,6 @@ impl MarketDataCache {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn store_bubble_summaries(
         &self,
         ticker_info: TickerInfo,

@@ -20,7 +20,6 @@ use std::collections::HashMap;
 const MAX_SPOT_KLINE_BARS: u64 = 500;
 const MAX_PERP_KLINE_BARS: u64 = 2_000;
 
-#[allow(dead_code)]
 #[derive(Deserialize, Debug)]
 struct FuturesApiResponse {
     success: bool,
@@ -49,7 +48,6 @@ struct FuturesTrade {
     id: Option<String>,
 }
 
-#[allow(dead_code)]
 #[derive(Deserialize, Debug)]
 struct KlineSpot {
     #[serde()]
@@ -64,10 +62,6 @@ struct KlineSpot {
     close: f64,
     #[serde(deserialize_with = "de_string_to_number")]
     vol: f64,
-    #[serde()]
-    close_ts: u64,
-    #[serde(deserialize_with = "de_string_to_number")]
-    asset_vol: f64,
 }
 
 #[derive(Deserialize)]

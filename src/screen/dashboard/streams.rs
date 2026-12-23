@@ -178,8 +178,6 @@ pub(super) fn market_subscriptions(
         .collect::<Vec<Subscription<exchange::Event>>>();
 
     if unique_streams.is_empty() && pane_count > 0 {
-        // Log at debug level to avoid spamming every frame.
-        // This is a normal transient state during startup / stream resolution.
         log::debug!("STREAM EmptySubscriptions | panes={pane_count} reason=no_unique_streams");
     }
 

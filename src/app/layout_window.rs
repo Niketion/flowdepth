@@ -232,7 +232,6 @@ pub(crate) fn handle_dashboard_message(
                     }
                     Err(err) => {
                         if app.sidebar.is_metadata_loading() {
-                            // Metadata fetches are still in flight
                             log::debug!(
                                 "Deferring stream resolution for pane {pane_id}: metadata still loading ({err})"
                             );

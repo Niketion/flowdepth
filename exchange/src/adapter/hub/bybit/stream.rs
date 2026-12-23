@@ -137,7 +137,6 @@ async fn connect_and_subscribe(
     Ok(websocket)
 }
 
-#[allow(unused_assignments)]
 fn feed_de(
     slice: &[u8],
     ticker: Option<Ticker>,
@@ -203,13 +202,6 @@ fn feed_de(
                     }
                 }
                 Some(StreamWrapper::Depth) => {
-                    if depth_wrap.is_none() {
-                        depth_wrap = Some(SonicDepth {
-                            update_id: 0,
-                            bids: Vec::new(),
-                            asks: Vec::new(),
-                        });
-                    }
                     depth_wrap = Some(
                         sonic_rs::from_str(&v.as_raw_faststr())
                             .map_err(|e| AdapterError::ParseError(e.to_string()))?,

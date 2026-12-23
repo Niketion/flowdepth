@@ -64,16 +64,9 @@ impl HyperliquidAssetContext {
 }
 
 #[derive(Debug, Deserialize)]
-#[allow(dead_code)]
 struct HyperliquidKline {
     #[serde(rename = "t")]
     time: u64,
-    #[serde(rename = "T")]
-    close_time: u64,
-    #[serde(rename = "s")]
-    symbol: String,
-    #[serde(rename = "i")]
-    interval: String,
     #[serde(rename = "o", deserialize_with = "de_string_to_number")]
     open: f64,
     #[serde(rename = "h", deserialize_with = "de_string_to_number")]
@@ -84,8 +77,6 @@ struct HyperliquidKline {
     close: f64,
     #[serde(rename = "v", deserialize_with = "de_string_to_number")]
     volume: f64,
-    #[serde(rename = "n")]
-    trade_count: u64,
 }
 
 #[derive(Debug, Deserialize)]

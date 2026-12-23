@@ -326,7 +326,6 @@ impl HeatmapChart {
         let mid_price = depth.mid_price().unwrap_or(chart.base_price_y);
         chart.last_price = Some(PriceInfoLabel::Neutral(mid_price));
 
-        // if current orderbook not visible, pause the data insertion and buffer them instead
         let is_paused = { chart.translation.x * chart.scaling > chart.bounds.width / 2.0 };
 
         if is_paused {
@@ -751,7 +750,6 @@ impl canvas::Program<Message> for HeatmapChart {
                             );
                         });
 
-                    // max bid/ask quantity text
                     let text_size = crate::style::text_size::TINY / chart.scaling;
                     let text_content = abbr_large_numbers(max_qty as f64);
 

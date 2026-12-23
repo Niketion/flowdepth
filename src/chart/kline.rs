@@ -3178,7 +3178,6 @@ fn volume_bubble_color(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_rendered_volume_bubbles(
     data_source: &PlotData<KlineDataPoint>,
     earliest: u64,
