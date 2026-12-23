@@ -2325,7 +2325,7 @@ impl Dashboard {
         &mut self,
         stream: &StreamKind,
         update_t: UnixMs,
-        depth: &Depth,
+        depth: &Arc<Depth>,
         main_window: window::Id,
     ) -> Task<Message> {
         let mut found_match = false;
@@ -2347,7 +2347,7 @@ impl Dashboard {
                     match &mut pane_state.content {
                         pane::Content::Heatmap { chart, .. } => {
                             if let Some(c) = chart {
-                                c.insert_depth(depth, update_t);
+                                c.insert_depth(Arc::clone(depth), update_t);
                             }
                         }
                         pane::Content::ShaderHeatmap { chart, .. } => {

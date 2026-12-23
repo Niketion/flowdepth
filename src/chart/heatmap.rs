@@ -32,7 +32,7 @@ use iced::{
 
 use enum_map::EnumMap;
 use rustc_hash::FxHashMap;
-use std::time::Instant;
+use std::{collections::VecDeque, sync::Arc, time::Instant};
 
 const MIN_SCALING: f32 = 0.6;
 const MAX_SCALING: f32 = 1.2;
@@ -42,6 +42,9 @@ const MIN_CELL_WIDTH: f32 = 1.0;
 
 const MAX_CELL_HEIGHT: f32 = 10.0;
 const MIN_CELL_HEIGHT: f32 = 1.0;
+
+/// Upper bound for paused depth snapshots kept while the live edge is offscreen.
+const MAX_PAUSE_BUFFER_SNAPSHOTS: usize = 2_048;
 
 fn draw_trade_bubble(
     frame: &mut canvas::Frame,
@@ -249,7 +252,7 @@ pub struct HeatmapChart {
     chart: ViewState,
     trades: TimeSeries<HeatmapDataPoint>,
     indicators: EnumMap<HeatmapIndicator, Option<IndicatorData>>,
-    pause_buffer: Vec<(UnixMs, Box<[Trade]>, Depth)>,
+    pause_buffer: VecDeque<(UnixMs, Arc<Depth>)>,
     heatmap: HistoricalDepth,
     visual_config: Config,
     study_configurator: study::Configurator<HeatmapStudy>,
@@ -293,7 +296,7 @@ impl HeatmapChart {
         HeatmapChart {
             chart: view_state,
             indicators,
-            pause_buffer: vec![],
+            pause_buffer: VecDeque::new(),
             heatmap,
             trades: TimeSeries::<HeatmapDataPoint>::new(timeframe, step),
             visual_config: config.unwrap_or_default(),
@@ -315,7 +318,7 @@ impl HeatmapChart {
         }
     }
 
-    pub fn insert_depth(&mut self, depth: &Depth, update_t: UnixMs) {
+    pub fn insert_depth(&mut self, depth: Arc<Depth>, update_t: UnixMs) {
         let rounded_depth_update = self.round_to_basis_time(update_t);
 
         let chart = &mut self.chart;
@@ -327,25 +330,25 @@ impl HeatmapChart {
         let is_paused = { chart.translation.x * chart.scaling > chart.bounds.width / 2.0 };
 
         if is_paused {
-            self.pause_buffer.push((
-                rounded_depth_update,
-                Vec::<Trade>::new().into_boxed_slice(),
-                depth.clone(),
-            ));
+            if self.pause_buffer.len() >= MAX_PAUSE_BUFFER_SNAPSHOTS {
+                self.pause_buffer.pop_front();
+            }
+            self.pause_buffer.push_back((rounded_depth_update, depth));
             return;
         }
 
         if !self.pause_buffer.is_empty() {
-            self.pause_buffer.sort_by_key(|(time, _, _)| *time);
+            let mut paused = std::mem::take(&mut self.pause_buffer);
+            paused.make_contiguous().sort_by_key(|(time, _)| *time);
 
-            for (time, _trades, depth) in std::mem::take(&mut self.pause_buffer) {
+            for (time, depth) in paused {
                 self.process_depth_at(time, &depth);
             }
         } else {
             self.cleanup_old_data();
         }
 
-        self.process_depth_at(rounded_depth_update, depth);
+        self.process_depth_at(rounded_depth_update, &depth);
     }
 
     fn process_depth_at(&mut self, rounded_update: UnixMs, depth: &Depth) {
@@ -1411,5 +1414,75 @@ fn draw_volume_profile(
             font: style::AZERET_MONO,
             ..canvas::Text::default()
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exchange::{
+        Ticker,
+        adapter::Exchange,
+        unit::{Price, Qty},
+    };
+    use std::collections::BTreeMap;
+
+    fn test_depth(mid: f64) -> Arc<Depth> {
+        let mut bids = BTreeMap::new();
+        bids.insert(Price::from_f64(mid - 1.0), Qty::from_f64(2.0));
+        let mut asks = BTreeMap::new();
+        asks.insert(Price::from_f64(mid + 1.0), Qty::from_f64(3.0));
+        Arc::new(Depth { bids, asks })
+    }
+
+    fn test_chart() -> HeatmapChart {
+        let ticker = TickerInfo::new(
+            Ticker::new("BTCUSDT", Exchange::BinanceLinear),
+            0.01,
+            0.001,
+            None,
+        );
+        HeatmapChart::new(
+            ViewConfig::default(),
+            Basis::Time(exchange::Timeframe::M1),
+            PriceStep { units: 1 },
+            &[],
+            ticker,
+            None,
+            Vec::new(),
+        )
+    }
+
+    #[test]
+    fn pause_buffer_is_bounded_and_replays_without_cloning_depth() {
+        let mut chart = test_chart();
+        chart.chart.translation.x = 10_000.0;
+        let base = UnixMs::new(1_800_000_000_000);
+        let interval_ms = 60_000u64;
+
+        let first = test_depth(100_000.0);
+        let first_ptr = Arc::as_ptr(&first);
+        chart.insert_depth(first.clone(), base);
+        assert_eq!(Arc::strong_count(&first), 2);
+        assert!(Arc::ptr_eq(&chart.pause_buffer[0].1, &first));
+        assert_eq!(Arc::as_ptr(&chart.pause_buffer[0].1), first_ptr);
+
+        for index in 1..=(MAX_PAUSE_BUFFER_SNAPSHOTS as u64 + 4) {
+            let update_t = base.saturating_add(index * interval_ms);
+            chart.insert_depth(test_depth(100_000.0 + index as f64), update_t);
+        }
+        assert_eq!(chart.pause_buffer.len(), MAX_PAUSE_BUFFER_SNAPSHOTS);
+        assert_eq!(
+            chart.pause_buffer.front().map(|(time, _)| *time),
+            Some(base.saturating_add(5 * interval_ms))
+        );
+        assert_eq!(Arc::strong_count(&first), 1);
+
+        chart.chart.translation.x = 0.0;
+        let final_t = base.saturating_add((MAX_PAUSE_BUFFER_SNAPSHOTS as u64 + 5) * interval_ms);
+        chart.insert_depth(test_depth(200_000.0), final_t);
+        assert!(chart.pause_buffer.is_empty());
+        assert!(!chart.heatmap.is_empty());
+        assert_eq!(chart.chart.latest_x, final_t.as_u64());
     }
 }
