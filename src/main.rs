@@ -7,6 +7,8 @@ mod chart;
 mod config_verification;
 mod connector;
 mod debug_terminal;
+#[cfg(any(target_os = "windows", test))]
+mod docking;
 mod indicators;
 mod layout;
 mod logger;
@@ -22,7 +24,6 @@ mod window;
 mod windowing;
 
 use connector::client::DataSources;
-use data::config::theme::default_theme;
 use data::{layout::WindowSpec, sidebar};
 use layout::LayoutId;
 use modal::{LayoutManager, ThemeEditor, audio::AudioStream, network_editor::NetworkEditor};
@@ -35,12 +36,10 @@ use widget::{
     tooltip,
 };
 
-use crate::widget::pick_list;
 use iced::{
     Alignment, Element, Length, Subscription, Task, Theme, keyboard, padding,
     widget::{
-        button, column, container, progress_bar, row, scrollable, text,
-        tooltip::Position as TooltipPosition,
+        button, column, container, progress_bar, row, text, tooltip::Position as TooltipPosition,
     },
 };
 use std::{
@@ -131,14 +130,13 @@ struct Flowsurface {
     theme_editor: ThemeEditor,
     network_editor: NetworkEditor,
     network_config: data::Network,
+    running_network_config: data::Network,
     data_sources: Arc<DataSources>,
     audio_stream: AudioStream,
     confirm_dialog: Option<screen::ConfirmDialog<Message>>,
     startup_warning: Option<StartupWarning>,
     save_state_enabled: bool,
-    volume_size_unit: exchange::SizeUnit,
-    ui_scale_factor: data::ScaleFactor,
-    timezone: data::UserTimezone,
+    settings: modal::settings::Settings,
     theme: data::Theme,
     notifications: Notifications,
     windowing_mode: WindowingMode,
@@ -153,6 +151,23 @@ struct Flowsurface {
     startup_loading: StartupLoading,
     startup_main_window_target: StartupMainWindowTarget,
     closing_startup_window: Option<window::Id>,
+    #[cfg(target_os = "windows")]
+    closing_main_window: bool,
+    #[cfg(target_os = "windows")]
+    pending_docks: HashMap<window::Id, PendingDock>,
+    #[cfg(target_os = "windows")]
+    retry_docks:
+        HashMap<(uuid::Uuid, window::docking::peer::Remote), Arc<window::docking::peer::Offer>>,
+    #[cfg(target_os = "windows")]
+    dock_receipts: window::docking::peer::Receipts,
+}
+
+#[cfg(target_os = "windows")]
+struct PendingDock {
+    layout: uuid::Uuid,
+    pane: uuid::Uuid,
+    remote: window::docking::peer::Remote,
+    offer: Arc<window::docking::peer::Offer>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -293,6 +308,12 @@ enum Message {
         ),
     ),
     WindowEvent(window::Event),
+    #[cfg(target_os = "windows")]
+    DockPopout(window::docking::ConfirmedDrop),
+    #[cfg(target_os = "windows")]
+    DockPeerOffer(window::docking::peer::Incoming),
+    #[cfg(target_os = "windows")]
+    DockPeerResult(window::Id, Result<bool, String>),
     ExitRequested(HashMap<window::Id, WindowSpec>),
     RestartRequested(Option<HashMap<window::Id, WindowSpec>>),
     SaveStateRequested(HashMap<window::Id, WindowSpec>),
@@ -447,13 +468,16 @@ impl Flowsurface {
             confirm_dialog: None,
             startup_warning,
             save_state_enabled,
-            timezone: saved_state.timezone,
-            ui_scale_factor: saved_state.scale_factor,
-            volume_size_unit: saved_state.volume_size_unit,
+            settings: modal::settings::Settings {
+                timezone: saved_state.timezone,
+                ui_scale_factor: saved_state.scale_factor,
+                volume_size_unit: saved_state.volume_size_unit,
+            },
             theme: saved_state.theme,
             notifications: Notifications::new(),
             network_config: saved_state.network.clone(),
-            network_editor: NetworkEditor::new(&saved_state.network, None),
+            running_network_config: saved_state.network.clone(),
+            network_editor: NetworkEditor::new(&saved_state.network),
             windowing_mode,
             market_connectivity: market_service::MarketConnectivity::new(),
             iceberg_detectors: connector::iceberg::IcebergDetectorRegistry::default(),
@@ -466,6 +490,14 @@ impl Flowsurface {
             startup_loading: StartupLoading::new(),
             startup_main_window_target,
             closing_startup_window: None,
+            #[cfg(target_os = "windows")]
+            closing_main_window: false,
+            #[cfg(target_os = "windows")]
+            pending_docks: HashMap::new(),
+            #[cfg(target_os = "windows")]
+            retry_docks: HashMap::new(),
+            #[cfg(target_os = "windows")]
+            dock_receipts: window::docking::peer::Receipts::default(),
         };
 
         if let Some(err) = audio_init_err {
@@ -592,6 +624,16 @@ impl Flowsurface {
                 app::market_events::handle_derive_trades_fetch_completed(self, completion)
             }
             Message::WindowEvent(event) => app::layout_window::handle_window_event(self, event),
+            #[cfg(target_os = "windows")]
+            Message::DockPopout(drop) => app::layout_window::handle_dock_popout(self, drop),
+            #[cfg(target_os = "windows")]
+            Message::DockPeerOffer(offer) => {
+                app::layout_window::handle_dock_peer_offer(self, offer)
+            }
+            #[cfg(target_os = "windows")]
+            Message::DockPeerResult(window, result) => {
+                app::layout_window::handle_dock_peer_result(self, window, result)
+            }
             Message::ExitRequested(windows) => {
                 app::layout_window::handle_exit_requested(self, windows)
             }
@@ -625,7 +667,7 @@ impl Flowsurface {
             }
             Message::StartupWarningNoop | Message::ConnectionOverlayNoop => Task::none(),
             Message::SetTimezone(tz) => {
-                self.timezone = tz;
+                self.settings.timezone = tz;
                 Task::none()
             }
             Message::SetMetadataCaching(enabled) => {
@@ -640,7 +682,7 @@ impl Flowsurface {
                 }
             }
             Message::ScaleFactorChanged(value) => {
-                self.ui_scale_factor = value;
+                self.settings.ui_scale_factor = value;
                 Task::none()
             }
             Message::InvalidateMarketDataCache => {
@@ -867,13 +909,35 @@ impl Flowsurface {
                 .view(
                     &self.main_window,
                     tickers_table,
-                    self.timezone,
+                    self.settings.timezone,
                     self.windowing_mode.allows_native_popout(),
                 )
                 .map(move |msg| Message::Dashboard {
                     layout_id: None,
                     event: msg,
                 });
+            #[cfg(target_os = "windows")]
+            let dashboard_view = if !self.windowing_mode.allows_native_popout() {
+                dashboard_view
+            } else {
+                let minimum = self
+                    .dock_receiver_active()
+                    .then(|| dashboard.docking_minimum())
+                    .flatten();
+                iced::widget::Stack::new()
+                    .push(dashboard_view)
+                    .push(
+                        iced::widget::canvas(window::docking::Measure {
+                            id,
+                            layout: self.layout_manager.active_layout_id().map(|id| id.unique),
+                            minimum,
+                            zoom: f64::from(self.scale_factor(id)),
+                        })
+                        .width(Length::Fill)
+                        .height(Length::Fill),
+                    )
+                    .into()
+            };
 
             let header_title = {
                 #[cfg(target_os = "macos")]
@@ -934,7 +998,7 @@ impl Flowsurface {
                         id,
                         &self.main_window,
                         tickers_table,
-                        self.timezone,
+                        self.settings.timezone,
                         self.windowing_mode.allows_native_popout(),
                     )
                     .map(move |msg| Message::Dashboard {
@@ -1094,7 +1158,7 @@ impl Flowsurface {
     }
 
     fn scale_factor(&self, _window: window::Id) -> f32 {
-        self.ui_scale_factor.into()
+        self.settings.ui_scale_factor.into()
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -1103,13 +1167,18 @@ impl Flowsurface {
 
         let exchange_streams = self
             .active_dashboard()
-            .market_subscriptions(&self.data_sources.exchange)
+            .market_subscriptions(&self.data_sources.exchange, |ticker| {
+                self.sidebar.ticker_info(ticker)
+            })
             .map(Message::MarketWsEvent);
 
         let layout_id = self.layout_manager.active_layout_id().map(|id| id.unique);
         let news = self
             .active_dashboard()
-            .news_subscriptions(self.main_window.id, self.network_config.proxy.as_ref())
+            .news_subscriptions(
+                self.main_window.id,
+                self.running_network_config.proxy.as_ref(),
+            )
             .with(layout_id)
             .map(|(layout_id, event)| Message::Dashboard { layout_id, event });
         let tick = iced::time::every(Duration::from_millis(16)).map(Message::Tick);
@@ -1158,7 +1227,22 @@ impl Flowsurface {
             tick,
             debug_terminal,
             hotkeys,
+            #[cfg(target_os = "windows")]
+            if self.windowing_mode.allows_native_popout() && !self.closing_main_window {
+                window::docking::peer::listen().map(Message::DockPeerOffer)
+            } else {
+                Subscription::none()
+            },
         ])
+    }
+
+    #[cfg(target_os = "windows")]
+    fn dock_receiver_active(&self) -> bool {
+        self.windowing_mode.allows_native_popout()
+            && !self.closing_main_window
+            && !self.startup_loading.is_active()
+            && self.sidebar.active_menu().is_none()
+            && self.confirm_dialog.is_none()
     }
 
     fn debug_window_label(&self, id: window::Id) -> &'static str {
@@ -1265,7 +1349,11 @@ impl Flowsurface {
         self.closing_startup_window = Some(old_window);
         self.main_window = window::Window::new(new_window);
 
-        Task::batch([window::close(old_window), open.then(|_| Task::none())])
+        #[cfg(target_os = "windows")]
+        let open = open.then(window::docking::register_main);
+        #[cfg(not(target_os = "windows"))]
+        let open = open.discard();
+        Task::batch([window::close(old_window), open])
     }
 
     fn view_with_modal<'a>(
@@ -1278,311 +1366,12 @@ impl Flowsurface {
 
         match menu {
             sidebar::Menu::Settings => {
-                let settings_modal = {
-                    let theme_picklist = {
-                        let mut themes: Vec<iced::Theme> = iced_core::Theme::ALL.to_vec();
-
-                        let default_theme = iced_core::Theme::Custom(default_theme().into());
-                        themes.push(default_theme);
-
-                        if let Some(custom_theme) = &self.theme_editor.custom_theme {
-                            themes.push(custom_theme.clone());
-                        }
-
-                        pick_list(themes, Some(self.theme.0.clone()), |theme| {
-                            Message::ThemeSelected(theme)
-                        })
-                    };
-
-                    let toggle_theme_editor = button(text("Theme editor")).on_press(
-                        Message::Sidebar(dashboard::sidebar::Message::ToggleSidebarMenu(Some(
-                            sidebar::Menu::ThemeEditor,
-                        ))),
-                    );
-
-                    let timezone_picklist = pick_list(
-                        [data::UserTimezone::Utc, data::UserTimezone::Local],
-                        Some(self.timezone),
-                        Message::SetTimezone,
-                    );
-
-                    let size_in_quote_ccy_checkbox = {
-                        let is_active = match self.volume_size_unit {
-                            exchange::SizeUnit::Quote => true,
-                            exchange::SizeUnit::Base => false,
-                        };
-
-                        let checkbox = iced::widget::checkbox(is_active)
-                            .label("Size in quote currency")
-                            .on_toggle(|checked| {
-                                let on_dialog_confirm = Message::ApplyVolumeSizeUnit(if checked {
-                                    exchange::SizeUnit::Quote
-                                } else {
-                                    exchange::SizeUnit::Base
-                                });
-
-                                let confirm_dialog = screen::ConfirmDialog::new(
-                                    "Changing size display currency requires application restart"
-                                        .to_string(),
-                                    Box::new(on_dialog_confirm.clone()),
-                                )
-                                .with_confirm_btn_text("Restart now".to_string());
-
-                                Message::ToggleDialogModal(Some(confirm_dialog))
-                            });
-
-                        tooltip(
-                            checkbox,
-                            Some(
-                                "Display sizes/volumes in quote currency (USD).\n- Has no effect on inverse perps or open interest",
-                            ),
-                            TooltipPosition::Top,
-                        )
-                    };
-
-                    let cache_metadata_checkbox = {
-                        let cache_enabled = self.sidebar.cache_enabled();
-
-                        let checkbox = tooltip(
-                            iced::widget::checkbox(cache_enabled)
-                                .label("Cache ticker metadata")
-                                .on_toggle(Message::SetMetadataCaching),
-                            Some("Cache ticker metadata for faster startup."),
-                            TooltipPosition::Top,
-                        );
-
-                        if !cache_enabled {
-                            column![row![checkbox].height(24).align_y(iced::Alignment::Center)]
-                        } else {
-                            let loading = self.sidebar.is_metadata_loading();
-
-                            let refresh_btn = {
-                                let btn = button(crate::style::icon_text(
-                                    crate::style::Icon::Refresh,
-                                    12,
-                                ))
-                                .style(move |theme, status| {
-                                    style::button::modifier(theme, status, loading)
-                                });
-                                let btn = if loading {
-                                    btn
-                                } else {
-                                    btn.on_press(Message::RefreshMetadata)
-                                };
-
-                                tooltip(
-                                    btn,
-                                    if loading { None } else { Some("Refresh now") },
-                                    TooltipPosition::Top,
-                                )
-                            };
-
-                            let last_updated = {
-                                let last_update = self.sidebar.last_metadata_update();
-
-                                let label = if loading {
-                                    "Refreshing metadata…".to_string()
-                                } else {
-                                    match last_update {
-                                        Some(at) => {
-                                            format!(
-                                                "Metadata last update: {}",
-                                                data::util::relative_time_label(at)
-                                            )
-                                        }
-                                        None => "Metadata not fetched yet".to_string(),
-                                    }
-                                };
-
-                                text(label)
-                                    .size(crate::style::text_size::SMALL)
-                                    .style(style::secondary_text)
-                            };
-
-                            column![
-                                row![checkbox, refresh_btn]
-                                    .align_y(iced::Alignment::Center)
-                                    .spacing(8),
-                                last_updated,
-                            ]
-                            .spacing(4)
-                        }
-                    };
-
-                    let sidebar_pos_picklist = pick_list(
-                        [sidebar::Position::Left, sidebar::Position::Right],
-                        Some(sidebar_pos),
-                        |pos| {
-                            Message::Sidebar(dashboard::sidebar::Message::SetSidebarPosition(pos))
-                        },
-                    );
-
-                    let scale_factor = {
-                        let current_value: f32 = self.ui_scale_factor.into();
-
-                        let decrease_btn = if current_value > data::config::MIN_SCALE {
-                            button(text("-"))
-                                .on_press(Message::ScaleFactorChanged((current_value - 0.1).into()))
-                        } else {
-                            button(text("-"))
-                        };
-
-                        let increase_btn = if current_value < data::config::MAX_SCALE {
-                            button(text("+"))
-                                .on_press(Message::ScaleFactorChanged((current_value + 0.1).into()))
-                        } else {
-                            button(text("+"))
-                        };
-
-                        container(
-                            row![
-                                decrease_btn,
-                                text(format!("{:.0}%", current_value * 100.0))
-                                    .size(crate::style::text_size::SECTION),
-                                increase_btn,
-                            ]
-                            .align_y(Alignment::Center)
-                            .spacing(8)
-                            .padding(4),
-                        )
-                        .style(style::modal_container)
-                    };
-
-                    let debug_terminal_checkbox = {
-                        let checkbox = iced::widget::checkbox(self.debug_terminal.enabled())
-                            .label("Debug terminal")
-                            .on_toggle(Message::ToggleDebugTerminal);
-
-                        tooltip(
-                            checkbox,
-                            Some("Open a popup terminal with detailed application logs"),
-                            TooltipPosition::Top,
-                        )
-                    };
-
-                    let open_data_folder = {
-                        let button =
-                            button(text("Open data folder")).on_press(Message::DataFolderRequested);
-
-                        tooltip(
-                            button,
-                            Some("Open the folder where the data & config is stored"),
-                            TooltipPosition::Top,
-                        )
-                    };
-
-                    let invalidate_market_data_cache = {
-                        let clear_button = button(text("Invalidate market-data cache")).on_press(
-                            Message::ToggleDialogModal(Some(
-                                screen::ConfirmDialog::new(
-                                    "This deletes all cached market data and restarts indicator analysis. Continue?"
-                                        .to_string(),
-                                    Box::new(Message::InvalidateMarketDataCache),
-                                )
-                                .with_confirm_btn_text("Invalidate cache".to_string()),
-                            )),
-                        );
-
-                        tooltip(
-                            clear_button,
-                            Some(
-                                "Delete cached klines, trades, open interest and bubble summaries, then fetch them again",
-                            ),
-                            TooltipPosition::Top,
-                        )
-                    };
-
-                    let version_info = {
-                        let (version_label, commit_label) = version::app_build_version_parts();
-
-                        let github_link_button =
-                            button(text(version_label).size(crate::style::text_size::EMPHASIS))
-                                .padding(0)
-                                .style(style::button::text_link)
-                                .on_press(Message::OpenUrlRequested(Cow::Borrowed(
-                                    version::GITHUB_REPOSITORY_URL,
-                                )));
-
-                        let github_button: Element<'_, Message> = iced::widget::tooltip(
-                            github_link_button,
-                            container(
-                                row![
-                                    text("GitHub"),
-                                    style::icon_text(style::Icon::ExternalLink, 12),
-                                ]
-                                .spacing(4)
-                                .align_y(Alignment::Center),
-                            )
-                            .style(style::tooltip)
-                            .padding(8),
-                            TooltipPosition::Top,
-                        )
-                        .into();
-
-                        if let (Some(commit_label), Some(commit_url)) =
-                            (commit_label, version::build_commit_url())
-                        {
-                            let commit_button =
-                                button(text(commit_label).size(crate::style::text_size::SMALL))
-                                    .padding(0)
-                                    .style(style::button::text_link_secondary)
-                                    .on_press(Message::OpenUrlRequested(Cow::Owned(commit_url)));
-
-                            column![github_button, commit_button]
-                                .spacing(2)
-                                .align_x(Alignment::End)
-                                .into()
-                        } else {
-                            github_button
-                        }
-                    };
-
-                    let footer = column![
-                        container(version_info)
-                            .width(iced::Length::Fill)
-                            .align_x(Alignment::End),
-                    ]
-                    .spacing(8);
-
-                    let column_content = split_column![
-                        column![open_data_folder,].spacing(8),
-                        column![text("Sidebar position").size(crate::style::text_size::SECTION), sidebar_pos_picklist,].spacing(12),
-                        column![text("Time zone").size(crate::style::text_size::SECTION), timezone_picklist,].spacing(12),
-                        column![
-                            text("Market data").size(crate::style::text_size::SECTION),
-                            size_in_quote_ccy_checkbox,
-                            cache_metadata_checkbox,
-                            invalidate_market_data_cache,
-                        ].spacing(12),
-                        column![text("Theme").size(crate::style::text_size::SECTION), theme_picklist,].spacing(12),
-                        column![text("Interface scale").size(crate::style::text_size::SECTION), scale_factor,].spacing(12),
-                        column![
-                            text("Experimental").size(crate::style::text_size::SECTION),
-                            column![
-                                debug_terminal_checkbox,
-                                toggle_theme_editor
-                            ]
-                            .spacing(8),
-                        ]
-                        .spacing(12),
-                        footer,
-                        ; spacing = 16, align_x = Alignment::Start
-                    ];
-
-                    let content = scrollable::Scrollable::with_direction(
-                        column_content,
-                        scrollable::Direction::Vertical(
-                            scrollable::Scrollbar::new().width(8).scroller_width(6),
-                        ),
-                    );
-
-                    container(content)
-                        .align_x(Alignment::Start)
-                        .width(iced::Length::Fit.max(240))
-                        .padding(24)
-                        .style(style::dashboard_modal)
-                };
-
+                let settings_modal = self.settings.view(
+                    &self.theme.0,
+                    self.theme_editor.custom_theme.as_ref(),
+                    &self.sidebar,
+                    self.debug_terminal.enabled(),
+                );
                 let (align_x, padding) = match sidebar_pos {
                     sidebar::Position::Left => (Alignment::Start, padding::left(44).bottom(4)),
                     sidebar::Position::Right => (Alignment::End, padding::right(44).bottom(4)),
@@ -1673,7 +1462,9 @@ impl Flowsurface {
                     sidebar::Position::Right => (Alignment::End, padding::right(48).bottom(84)),
                 };
 
-                let trade_streams_list = dashboard.streams.trade_streams(None);
+                let trade_streams_list = dashboard
+                    .streams
+                    .trade_streams(None, |ticker| self.sidebar.ticker_info(ticker));
 
                 dashboard_modal(
                     base,
@@ -1712,7 +1503,11 @@ impl Flowsurface {
                 let base_content = dashboard_modal(
                     base,
                     self.network_editor
-                        .view(&self.network_config)
+                        .view(
+                            &self.network_config,
+                            self.network_config
+                                .requires_restart_from(&self.running_network_config),
+                        )
                         .map(Message::NetworkEditor),
                     Message::Sidebar(dashboard::sidebar::Message::ToggleSidebarMenu(None)),
                     padding,
@@ -1780,12 +1575,12 @@ impl Flowsurface {
             self.theme.clone(),
             self.theme_editor.custom_theme.clone().map(data::Theme),
             main_window_spec,
-            self.timezone,
+            self.settings.timezone,
             self.sidebar.state.clone(),
-            self.ui_scale_factor,
+            self.settings.ui_scale_factor,
             audio_cfg,
             self.network_config.for_persistence(),
-            self.volume_size_unit,
+            self.settings.volume_size_unit,
             self.debug_terminal.enabled(),
             self.sidebar.cache_enabled(),
         );

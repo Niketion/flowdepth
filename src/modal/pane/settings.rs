@@ -14,7 +14,7 @@ use data::chart::{
 };
 use data::layout::pane::VisualConfig;
 use data::panel::ladder;
-use data::panel::timeandsales::{StackedBar, StackedBarRatio};
+use data::panel::timeandsales::{StackedBar, StackedBarRatio, TickerDisplay, TimeFormat};
 use data::util::format_with_commas;
 
 use crate::widget::pick_list;
@@ -227,6 +227,86 @@ fn iceberg_cfg_controls<'a>(cfg: heatmap::Config, pane: pane_grid::Pane) -> Elem
     controls.into()
 }
 
+fn trade_bubble_controls<'a>(
+    cfg: heatmap::Config,
+    pane: pane_grid::Pane,
+) -> (Element<'a, Message>, Element<'a, Message>) {
+    let trade_bubbles = cfg.trade_bubbles;
+    let change_bubbles = move |trade_bubbles| {
+        Message::VisualConfigChanged(
+            pane,
+            VisualConfig::Heatmap(heatmap::Config {
+                trade_bubbles,
+                ..cfg
+            }),
+            false,
+        )
+    };
+    let select_bubble_mode = move |mode| {
+        change_bubbles(heatmap::TradeBubbleConfig {
+            mode,
+            ..trade_bubbles
+        })
+    };
+    let mode_controls: Element<'a, Message> = row![
+        radio(
+            "Fixed",
+            heatmap::TradeBubbleMode::Fixed,
+            Some(trade_bubbles.mode),
+            select_bubble_mode
+        ),
+        radio(
+            "By volume",
+            heatmap::TradeBubbleMode::ByVolume,
+            Some(trade_bubbles.mode),
+            select_bubble_mode
+        ),
+    ]
+    .spacing(16)
+    .into();
+    let slider: Element<'a, Message> = match trade_bubbles.mode {
+        heatmap::TradeBubbleMode::Fixed => classic_slider_row(
+            text("Bubble size"),
+            slider(
+                heatmap::TradeBubbleConfig::DIAMETER,
+                trade_bubbles.diameter_px,
+                move |diameter_px| {
+                    change_bubbles(heatmap::TradeBubbleConfig {
+                        diameter_px,
+                        ..trade_bubbles
+                    })
+                },
+            )
+            .step(1u8)
+            .into(),
+            Some(
+                text(format!("{} px", trade_bubbles.diameter_px))
+                    .size(crate::style::text_size::EMPHASIS),
+            ),
+        ),
+        heatmap::TradeBubbleMode::ByVolume => classic_slider_row(
+            text("Bubble scale"),
+            slider(
+                heatmap::TradeBubbleConfig::SCALE,
+                trade_bubbles.scale_pct,
+                move |scale_pct| {
+                    change_bubbles(heatmap::TradeBubbleConfig {
+                        scale_pct,
+                        ..trade_bubbles
+                    })
+                },
+            )
+            .step(10u16)
+            .into(),
+            Some(
+                text(format!("{}%", trade_bubbles.scale_pct))
+                    .size(crate::style::text_size::EMPHASIS),
+            ),
+        ),
+    };
+    (mode_controls, slider)
+}
+
 pub fn heatmap_cfg_view<'a>(
     cfg: heatmap::Config,
     pane: pane_grid::Pane,
@@ -276,24 +356,7 @@ pub fn heatmap_cfg_view<'a>(
         )
     };
 
-    let circle_scaling_slider = cfg.trade_size_scale.map(|radius_scale| {
-        classic_slider_row(
-            text("Circle radius scaling"),
-            slider(10..=200, radius_scale, move |value| {
-                Message::VisualConfigChanged(
-                    pane,
-                    VisualConfig::Heatmap(heatmap::Config {
-                        trade_size_scale: Some(value),
-                        ..cfg
-                    }),
-                    false,
-                )
-            })
-            .step(10)
-            .into(),
-            Some(text(format!("{}%", radius_scale)).size(crate::style::text_size::EMPHASIS)),
-        )
-    });
+    let (bubble_mode_controls, bubble_slider) = trade_bubble_controls(cfg, pane);
 
     let coalescer_cfg: Option<Element<_>> = if let Some(coalescing) = cfg.coalescing {
         let threshold_pct = coalescing.threshold();
@@ -423,19 +486,6 @@ pub fn heatmap_cfg_view<'a>(
     };
 
     let trade_viz_column = {
-        let dyn_checkbox = checkbox(cfg.trade_size_scale.is_some())
-            .label("Dynamic circle radius")
-            .on_toggle(move |value| {
-                Message::VisualConfigChanged(
-                    pane,
-                    VisualConfig::Heatmap(heatmap::Config {
-                        trade_size_scale: if value { Some(100) } else { None },
-                        ..cfg
-                    }),
-                    false,
-                )
-            });
-
         let bubbles_3d_checkbox = checkbox(cfg.trade_bubbles_3d)
             .label("3D trade bubbles")
             .on_toggle(move |trade_bubbles_3d| {
@@ -449,16 +499,13 @@ pub fn heatmap_cfg_view<'a>(
                 )
             });
 
-        let mut col = column![
+        column![
             text("Trade visualization").size(crate::style::text_size::SECTION),
-            dyn_checkbox,
+            bubble_mode_controls,
+            bubble_slider,
             bubbles_3d_checkbox
         ]
-        .spacing(8);
-        if let Some(slider) = circle_scaling_slider {
-            col = col.push(slider);
-        }
-        col
+        .spacing(8)
     };
 
     let orderflow_column = iceberg_cfg_controls(cfg, pane);
@@ -535,24 +582,7 @@ pub fn heatmap_shader_cfg_view<'a>(
         )
     };
 
-    let circle_scaling_slider = cfg.trade_size_scale.map(|radius_scale| {
-        classic_slider_row(
-            text("Circle radius scaling"),
-            slider(10..=200, radius_scale, move |value| {
-                Message::VisualConfigChanged(
-                    pane,
-                    VisualConfig::Heatmap(heatmap::Config {
-                        trade_size_scale: Some(value),
-                        ..cfg
-                    }),
-                    false,
-                )
-            })
-            .step(10)
-            .into(),
-            Some(text(format!("{}%", radius_scale)).size(crate::style::text_size::EMPHASIS)),
-        )
-    });
+    let (bubble_mode_controls, bubble_slider) = trade_bubble_controls(cfg, pane);
 
     let size_filters_column = column![
         text("Size filters").size(crate::style::text_size::SECTION),
@@ -561,19 +591,6 @@ pub fn heatmap_shader_cfg_view<'a>(
     .spacing(8);
 
     let trade_viz_column = {
-        let dyn_checkbox = checkbox(cfg.trade_size_scale.is_some())
-            .label("Dynamic circle radius")
-            .on_toggle(move |value| {
-                Message::VisualConfigChanged(
-                    pane,
-                    VisualConfig::Heatmap(heatmap::Config {
-                        trade_size_scale: if value { Some(100) } else { None },
-                        ..cfg
-                    }),
-                    false,
-                )
-            });
-
         let bubbles_3d_checkbox = checkbox(cfg.trade_bubbles_3d)
             .label("3D trade bubbles")
             .on_toggle(move |trade_bubbles_3d| {
@@ -587,16 +604,13 @@ pub fn heatmap_shader_cfg_view<'a>(
                 )
             });
 
-        let mut col = column![
+        column![
             text("Trade visualization").size(crate::style::text_size::SECTION),
-            dyn_checkbox,
+            bubble_mode_controls,
+            bubble_slider,
             bubbles_3d_checkbox
         ]
-        .spacing(8);
-        if let Some(slider) = circle_scaling_slider {
-            col = col.push(slider);
-        }
-        col
+        .spacing(8)
     };
 
     let orderflow_column = iceberg_cfg_controls(cfg, pane);
@@ -788,8 +802,29 @@ pub fn timesales_cfg_view<'a>(
             .into()
     };
 
+    let change_display = move |ticker_display| {
+        Message::VisualConfigChanged(
+            pane,
+            VisualConfig::TimeAndSales(timeandsales::Config {
+                ticker_display,
+                ..cfg
+            }),
+            false,
+        )
+    };
     let content = split_column![
         trade_size_column,
+        column![
+            text("Ticker display").size(crate::style::text_size::SECTION),
+            row![
+                radio("Icon", TickerDisplay::Icon, Some(cfg.ticker_display), change_display),
+                radio("Icon + ticker", TickerDisplay::IconAndTicker, Some(cfg.ticker_display), change_display)
+            ].spacing(12),
+            text("Time format").size(crate::style::text_size::SECTION),
+            pick_list(TimeFormat::ALL, Some(cfg.time_format), move |time_format| {
+                Message::VisualConfigChanged(pane, VisualConfig::TimeAndSales(timeandsales::Config { time_format, ..cfg }), false)
+            }),
+        ].spacing(8),
         history_column,
         stacked_bar,
         row![space::horizontal(), sync_all_button(pane, VisualConfig::TimeAndSales(cfg))],

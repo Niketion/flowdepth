@@ -17,6 +17,10 @@ pub(crate) fn handle_ws_event(app: &mut Flowsurface, event: exchange::Event) -> 
             );
         }
 
+        let connected_at = exchange::UnixMs::now();
+        app.active_dashboard_mut()
+            .market_streams_connected(streams, connected_at);
+
         let transition = app
             .market_connectivity
             .record_connected(streams, std::time::Instant::now());
@@ -42,6 +46,8 @@ pub(crate) fn handle_ws_event(app: &mut Flowsurface, event: exchange::Event) -> 
         // reports that all required streams have recovered.
         app.active_dashboard_mut()
             .record_pending_disconnect_gaps(streams, now);
+        app.active_dashboard_mut()
+            .market_streams_disconnected(streams);
         let transition = app.market_connectivity.record_disconnected(
             streams,
             reason.clone(),
@@ -90,8 +96,6 @@ pub(crate) fn handle_ws_event(app: &mut Flowsurface, event: exchange::Event) -> 
         return Task::none();
     }
 
-    let dashboard = app.active_dashboard_mut();
-
     match event {
         exchange::Event::Connected(..)
         | exchange::Event::Disconnected(..)
@@ -105,7 +109,7 @@ pub(crate) fn handle_ws_event(app: &mut Flowsurface, event: exchange::Event) -> 
                 crate::connector::fetcher::format_stream(&stream),
                 crate::connector::fetcher::format_time_short(update_t)
             );
-            dashboard
+            app.active_dashboard_mut()
                 .ingest_depth(&stream, update_t, &depth, main_window_id)
                 .map(move |msg| Message::Dashboard {
                     layout_id: None,
@@ -125,18 +129,16 @@ pub(crate) fn handle_ws_event(app: &mut Flowsurface, event: exchange::Event) -> 
                 crate::connector::fetcher::format_optional_time(last_trade_t),
                 now.saturating_diff(last_trade_t.unwrap_or(update_t))
             );
-            let task = dashboard
-                .ingest_trades(&stream, &buffer, update_t, main_window_id)
-                .map(move |msg| Message::Dashboard {
-                    layout_id: None,
-                    event: msg,
-                });
-
             if let Some(msg) = app.audio_stream.try_play_sound(&stream, &buffer) {
                 app.notifications.push(Toast::error(msg));
             }
 
-            task
+            app.active_dashboard_mut()
+                .ingest_trades(&stream, buffer, update_t, main_window_id)
+                .map(move |msg| Message::Dashboard {
+                    layout_id: None,
+                    event: msg,
+                })
         }
         exchange::Event::KlineReceived(stream, kline) => {
             // This is the chart's receive-time watermark for a live
@@ -153,7 +155,7 @@ pub(crate) fn handle_ws_event(app: &mut Flowsurface, event: exchange::Event) -> 
                 kline.volume,
                 received_at.saturating_diff(kline.time)
             );
-            dashboard
+            app.active_dashboard_mut()
                 .update_latest_klines(&stream, &kline, received_at, main_window_id)
                 .map(move |msg| Message::Dashboard {
                     layout_id: None,

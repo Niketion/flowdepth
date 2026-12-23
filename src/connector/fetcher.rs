@@ -1,6 +1,6 @@
 use super::persistent_cache::{MarketDataCache, merge_bubble_summaries, run_market_cache_blocking};
 use data::chart::kline::{BubbleVolumeSummary, VolumeBubbleConfig, cluster_volume_bubble_trades};
-use exchange::adapter::{AdapterError, AdapterHandles, Exchange, StreamKind};
+use exchange::adapter::{AdapterError, AdapterHandles, Exchange, StreamKind, Venue};
 use exchange::unit::PriceStep;
 use exchange::{Kline, OpenInterest, TickerInfo, Timeframe, Trade, UnixMs};
 use iced::{
@@ -182,8 +182,14 @@ pub fn trade_fetch_mode() -> TradeFetchMode {
         .unwrap_or(TradeFetchMode::Off)
 }
 
-pub fn is_trade_fetch_enabled() -> bool {
-    trade_fetch_mode() != TradeFetchMode::Off
+/// Binance historical trades are fetched automatically. Other exchanges use
+/// the user-configured trade fetch mode.
+pub fn is_trade_fetch_enabled_for(exchange: Exchange) -> bool {
+    trade_fetch_enabled_for_mode(exchange, &trade_fetch_mode())
+}
+
+fn trade_fetch_enabled_for_mode(exchange: Exchange, mode: &TradeFetchMode) -> bool {
+    exchange.venue() == Venue::Binance || *mode != TradeFetchMode::Off
 }
 
 pub fn supports_exchange_trade_fetch(exchange: Exchange) -> bool {
@@ -1382,10 +1388,14 @@ pub fn request_fetch(
             });
 
             if let Some((ticker_info, pane_id, stream)) = trade_info {
-                let supports_exchange_fetch = supports_exchange_trade_fetch(ticker_info.exchange());
+                let exchange = ticker_info.exchange();
+                let supports_exchange_fetch = supports_exchange_trade_fetch(exchange);
                 let mode = trade_fetch_mode();
 
-                if mode == TradeFetchMode::Server && server.is_none() {
+                if mode == TradeFetchMode::Server
+                    && server.is_none()
+                    && exchange.venue() != Venue::Binance
+                {
                     return Task::done(FetchUpdate::Error {
                         pane_id,
                         error: "Server mode selected but the server URL is invalid.".to_string(),
@@ -1744,7 +1754,9 @@ async fn fetch_klines_cached(
     range: Option<(UnixMs, UnixMs)>,
 ) -> Result<Vec<Kline>, AdapterError> {
     let Some((from, to)) = range else {
-        return handles.fetch_klines(ticker_info, timeframe, None).await;
+        let (from, to_exclusive) =
+            recent_kline_range(ticker_info.exchange(), timeframe, UnixMs::now());
+        return fetch_paged_klines(handles, ticker_info, timeframe, from, to_exclusive).await;
     };
     if from > to {
         return Err(AdapterError::InvalidRequest("Invalid kline range".into()));
@@ -1790,6 +1802,22 @@ async fn fetch_klines_cached(
         );
     }
     Ok(combined)
+}
+
+fn recent_kline_range(exchange: Exchange, timeframe: Timeframe, now: UnixMs) -> (UnixMs, UnixMs) {
+    // Match the former latest-candle request sizes with one bounded page.
+    let bars = match exchange.venue() {
+        Venue::Binance => 400,
+        Venue::Bybit => 200,
+        Venue::Hyperliquid => 500,
+        Venue::Okex => 300,
+        Venue::Mexc if exchange == Exchange::MexcSpot => 500,
+        Venue::Mexc => 2_000,
+    };
+    let from = now
+        .floor_to(timeframe)
+        .saturating_sub((bars - 1) * timeframe.to_milliseconds());
+    (from, now.saturating_add(1))
 }
 
 async fn fetch_paged_klines(
@@ -1851,6 +1879,16 @@ mod kline_pagination_tests {
             exchange::unit::MinTicksize::from(0.01),
         )
     }
+    #[test]
+    fn latest_kline_range_includes_the_open_candle_at_the_interval_boundary() {
+        let timeframe = Timeframe::M1;
+        let interval_ms = timeframe.to_milliseconds();
+        let now = UnixMs::new(1_000 * interval_ms);
+        let (from, to) = recent_kline_range(Exchange::BinanceSpot, timeframe, now);
+        assert_eq!(from, now.saturating_sub(399 * interval_ms));
+        assert_eq!(to, now.saturating_add(1));
+    }
+
     #[test]
     fn pagination_continues_through_empty_pages_and_filters_response_boundaries() {
         let mut calls = Vec::new();
@@ -1974,20 +2012,22 @@ async fn fetch_open_interest_cached(
     for (gap_from, gap_to_exclusive) in cached.gaps {
         let gap_to = gap_to_exclusive.saturating_sub(1);
         let fetched = handles
-            .fetch_open_interest(ticker_info, timeframe, Some((gap_from, gap_to)))
+            .fetch_open_interest_with_coverage(ticker_info, timeframe, Some((gap_from, gap_to)))
             .await?;
-        let fetched_for_cache = fetched.clone();
-        run_market_cache_blocking("store_open_interest", move |cache| {
-            cache.store_open_interest(
-                ticker_info,
-                timeframe,
-                gap_from,
-                gap_to_exclusive,
-                &fetched_for_cache,
-            );
-        })
-        .await;
-        combined.extend(fetched);
+        if fetched.complete {
+            let fetched_for_cache = fetched.samples.clone();
+            run_market_cache_blocking("store_open_interest", move |cache| {
+                cache.store_open_interest(
+                    ticker_info,
+                    timeframe,
+                    gap_from,
+                    gap_to_exclusive,
+                    &fetched_for_cache,
+                );
+            })
+            .await;
+        }
+        combined.extend(fetched.samples);
     }
     combined.sort_by_key(|oi| oi.time);
     combined.dedup_by_key(|oi| oi.time);
@@ -2797,6 +2837,26 @@ fn bubble_summaries_from_buckets(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn binance_trade_fetch_ignores_off_mode_for_supported_markets() {
+        for exchange in [
+            Exchange::BinanceSpot,
+            Exchange::BinanceLinear,
+            Exchange::BinanceInverse,
+        ] {
+            assert!(trade_fetch_enabled_for_mode(exchange, &TradeFetchMode::Off));
+        }
+
+        assert!(!trade_fetch_enabled_for_mode(
+            Exchange::MexcLinear,
+            &TradeFetchMode::Off
+        ));
+        assert!(trade_fetch_enabled_for_mode(
+            Exchange::MexcLinear,
+            &TradeFetchMode::Exchange
+        ));
+    }
 
     fn ticker_info() -> TickerInfo {
         TickerInfo::new(

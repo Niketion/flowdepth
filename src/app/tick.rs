@@ -31,7 +31,11 @@ pub(crate) fn handle(app: &mut Flowsurface, now: Instant) -> Task<Message> {
         }
     }
 
-    let expected_streams = app.active_dashboard().configured_market_streams();
+    let expected_streams = {
+        let tickers_info = app.sidebar.tickers_info();
+        app.active_dashboard()
+            .configured_market_streams(|ticker| tickers_info.get(ticker).and_then(|opt| *opt))
+    };
     let sync_transition = app
         .market_connectivity
         .sync_expected(&expected_streams, now);

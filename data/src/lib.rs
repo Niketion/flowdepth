@@ -9,6 +9,7 @@ pub mod news;
 pub mod orderflow;
 pub mod panel;
 mod persistence;
+pub mod store;
 pub mod stream;
 pub mod tickers_table;
 pub mod util;
@@ -27,3 +28,4 @@ pub use persistence::{
     data_path, load_saved_state_file, load_saved_state_from_path, open_data_folder, open_url,
     read_from_file, save_saved_state_atomic, write_json_to_file, write_json_to_file_atomic_at,
 };
+pub use store::TickerStore;

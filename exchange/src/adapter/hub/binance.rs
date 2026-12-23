@@ -1,5 +1,6 @@
+use crate::adapter::OpenInterestHistory;
 use crate::{
-    Event, Kline, OpenInterest, PushFrequency, Ticker, TickerInfo, Timeframe, Trade, UnixMs,
+    Event, PushFrequency, Ticker, TickerInfo, Timeframe, Trade, UnixMs,
     adapter::{Exchange, KlinePage, MarketKind, StreamTicksize, limiter::DynamicRateLimiterConfig},
     depth::DepthPayload,
     unit::{ContractSize, qty::RawQtyUnit},
@@ -126,7 +127,7 @@ impl BinanceHandle {
     pub async fn fetch_ticker_metadata(
         &self,
         market_scope: BinanceMarketScope,
-    ) -> Result<super::TickerMetadataMap, AdapterError> {
+    ) -> Result<super::TickerMetadata, AdapterError> {
         self.request_port
             .request(move |reply| BinanceCommand::TickerMetadata {
                 market_scope,
@@ -147,22 +148,6 @@ impl BinanceHandle {
             .await
     }
 
-    pub async fn fetch_klines(
-        &self,
-        ticker: TickerInfo,
-        timeframe: Timeframe,
-        range: Option<(UnixMs, UnixMs)>,
-    ) -> Result<Vec<Kline>, AdapterError> {
-        self.request_port
-            .request(move |reply| BinanceCommand::Klines {
-                ticker,
-                timeframe,
-                range,
-                reply,
-            })
-            .await
-    }
-
     pub async fn fetch_klines_page(
         &self,
         ticker: TickerInfo,
@@ -171,7 +156,7 @@ impl BinanceHandle {
         to: UnixMs,
     ) -> Result<KlinePage, AdapterError> {
         self.request_port
-            .request(move |reply| BinanceCommand::KlinePage {
+            .request(move |reply| BinanceCommand::Klines {
                 ticker,
                 timeframe,
                 from,
@@ -186,7 +171,7 @@ impl BinanceHandle {
         ticker: TickerInfo,
         timeframe: Timeframe,
         range: Option<(UnixMs, UnixMs)>,
-    ) -> Result<Vec<OpenInterest>, AdapterError> {
+    ) -> Result<OpenInterestHistory, AdapterError> {
         self.request_port
             .request(move |reply| BinanceCommand::OpenInterest {
                 ticker,
@@ -286,10 +271,14 @@ impl Worker {
 }
 
 impl super::FetchCommandHandler<BinanceMarketScope> for Worker {
+    fn venue(&self) -> crate::adapter::Venue {
+        crate::adapter::Venue::Binance
+    }
+
     fn fetch_ticker_metadata(
         &mut self,
         market_scope: BinanceMarketScope,
-    ) -> futures::future::BoxFuture<'_, Result<super::TickerMetadataMap, AdapterError>> {
+    ) -> futures::future::BoxFuture<'_, Result<super::TickerMetadata, AdapterError>> {
         let market = market_scope.market;
         Box::pin(
             async move { fetch::fetch_ticker_metadata(self.hub_for_market(market), market).await },
@@ -315,24 +304,12 @@ impl super::FetchCommandHandler<BinanceMarketScope> for Worker {
         &mut self,
         ticker_info: TickerInfo,
         timeframe: Timeframe,
-        range: Option<(UnixMs, UnixMs)>,
-    ) -> futures::future::BoxFuture<'_, Result<Vec<Kline>, AdapterError>> {
-        let market = ticker_info.market_type();
-        Box::pin(async move {
-            fetch::fetch_klines(self.hub_for_market(market), ticker_info, timeframe, range).await
-        })
-    }
-
-    fn fetch_klines_page(
-        &mut self,
-        ticker_info: TickerInfo,
-        timeframe: Timeframe,
         from: UnixMs,
         to: UnixMs,
     ) -> futures::future::BoxFuture<'_, Result<KlinePage, AdapterError>> {
         let market = ticker_info.market_type();
         Box::pin(async move {
-            fetch::fetch_klines_page(
+            fetch::fetch_klines(
                 self.hub_for_market(market),
                 ticker_info,
                 timeframe,
@@ -348,11 +325,12 @@ impl super::FetchCommandHandler<BinanceMarketScope> for Worker {
         ticker_info: TickerInfo,
         timeframe: Timeframe,
         range: Option<(UnixMs, UnixMs)>,
-    ) -> futures::future::BoxFuture<'_, Result<Vec<OpenInterest>, AdapterError>> {
+    ) -> futures::future::BoxFuture<'_, Result<OpenInterestHistory, AdapterError>> {
         let market = ticker_info.market_type();
         Box::pin(async move {
             fetch::fetch_historical_oi(self.hub_for_market(market), ticker_info, range, timeframe)
                 .await
+                .map(OpenInterestHistory::complete)
         })
     }
 

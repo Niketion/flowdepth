@@ -4,15 +4,18 @@ use super::pane;
 use crate::{connector::gex::GexConsumer, window};
 use data::layout::WindowSpec;
 use exchange::{
-    PushFrequency,
+    PushFrequency, TickerInfo,
     adapter::{
-        AdapterHandles, MAX_KLINE_STREAMS_PER_STREAM, MAX_TRADE_TICKERS_PER_STREAM, StreamConfig,
-        StreamKind, StreamTicksize, UniqueStreams,
+        AdapterHandles, Exchange, MAX_KLINE_STREAMS_PER_STREAM, MAX_TRADE_TICKERS_PER_STREAM,
+        StreamConfig, StreamKind, StreamTicksize, UniqueStreams,
     },
 };
 use iced::{Subscription, widget::pane_grid};
 
-pub(super) fn all_unique_streams(streams: &UniqueStreams) -> Vec<StreamKind> {
+pub(super) fn all_unique_streams(
+    streams: &UniqueStreams,
+    metadata: impl Fn(&exchange::Ticker) -> Option<TickerInfo>,
+) -> Vec<StreamKind> {
     let mut all = Vec::new();
     all.extend(streams.depth_streams(None).into_iter().map(
         |(ticker_info, depth_aggr, push_freq)| StreamKind::Depth {
@@ -23,7 +26,7 @@ pub(super) fn all_unique_streams(streams: &UniqueStreams) -> Vec<StreamKind> {
     ));
     all.extend(
         streams
-            .trade_streams(None)
+            .trade_streams(None, metadata)
             .into_iter()
             .map(|ticker_info| StreamKind::Trades { ticker_info }),
     );
@@ -83,16 +86,23 @@ pub(super) fn market_subscriptions(
     streams: &UniqueStreams,
     pane_count: usize,
     handles: &AdapterHandles,
+    metadata: impl Fn(&exchange::Ticker) -> Option<TickerInfo>,
 ) -> Subscription<exchange::Event> {
     log::debug!("STREAM RebuildSubscriptions | panes={pane_count}");
     let unique_streams = streams
         .combined_used()
         .flat_map(|(exchange, specs)| {
             let mut subs = vec![];
+            // Each socket sends one subscription request. Bybit Spot caps it at ten topics.
+            let (trade_limit, kline_limit) = match exchange {
+                Exchange::BybitSpot => (10, 10),
+                _ => (MAX_TRADE_TICKERS_PER_STREAM, MAX_KLINE_STREAMS_PER_STREAM),
+            };
+            let trade_tickers = specs.trade_tickers(&metadata).collect::<Vec<_>>();
             log::debug!(
                 "STREAM SubscriptionGroup | exchange={exchange:?} depth={} trade={} kline={}",
                 specs.depth.len(),
-                specs.trade.len(),
+                trade_tickers.len(),
                 specs.kline.len()
             );
 
@@ -119,10 +129,9 @@ pub(super) fn market_subscriptions(
                 }
             }
 
-            if !specs.trade.is_empty() {
-                let trade_subs = specs
-                    .trade
-                    .chunks(MAX_TRADE_TICKERS_PER_STREAM)
+            if !trade_tickers.is_empty() {
+                let trade_subs = trade_tickers
+                    .chunks(trade_limit)
                     .enumerate()
                     .map(|(idx, tickers)| {
                         log::debug!(
@@ -149,7 +158,7 @@ pub(super) fn market_subscriptions(
             if !specs.kline.is_empty() {
                 let kline_subs = specs
                     .kline
-                    .chunks(MAX_KLINE_STREAMS_PER_STREAM)
+                    .chunks(kline_limit)
                     .enumerate()
                     .map(|(idx, streams)| {
                         log::debug!(
@@ -211,22 +220,35 @@ impl<T: Default> Cached<T> {
         }
         &self.value
     }
+
+    fn get_or_compute_cloned(&mut self, compute: impl FnOnce() -> T) -> T
+    where
+        T: Clone,
+    {
+        self.get_or_compute(compute).clone()
+    }
 }
 
 #[derive(Debug, Default)]
 pub(super) struct StreamCache {
     market_streams: Cached<Vec<StreamKind>>,
     gex_consumers: Cached<Vec<GexConsumer>>,
+    market_policy: Cached<crate::connector::market::MarketPolicy>,
 }
 
 impl StreamCache {
     pub(super) fn invalidate_all(&mut self) {
         self.market_streams.invalidate();
         self.gex_consumers.invalidate();
+        self.market_policy.invalidate();
     }
 
     pub(super) fn invalidate_gex_consumers(&mut self) {
         self.gex_consumers.invalidate();
+    }
+
+    pub(super) fn invalidate_policy(&mut self) {
+        self.market_policy.invalidate();
     }
 
     pub(super) fn market_streams(
@@ -241,6 +263,13 @@ impl StreamCache {
         compute: impl FnOnce() -> Vec<GexConsumer>,
     ) -> &[GexConsumer] {
         self.gex_consumers.get_or_compute(compute).as_slice()
+    }
+
+    pub(super) fn market_policy(
+        &mut self,
+        compute: impl FnOnce() -> crate::connector::market::MarketPolicy,
+    ) -> crate::connector::market::MarketPolicy {
+        self.market_policy.get_or_compute_cloned(compute)
     }
 }
 

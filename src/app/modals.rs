@@ -145,7 +145,7 @@ pub(crate) fn handle_network_editor(
     app: &mut Flowsurface,
     msg: network_editor::Message,
 ) -> Task<Message> {
-    let action = app.network_editor.update(msg);
+    let action = app.network_editor.update(msg, &app.network_config);
 
     match action {
         Some(network_editor::Action::ApplyProxy(ref proxy)) => {
@@ -156,13 +156,16 @@ pub(crate) fn handle_network_editor(
             }
             app.network_config.proxy = proxy.clone();
 
-            app.confirm_dialog = Some(
-                screen::ConfirmDialog::new(
-                    "Proxy changes saved. Restart now to apply?".to_string(),
-                    Box::new(Message::RestartRequested(None)),
-                )
-                .with_confirm_btn_text("Restart now".to_string()),
-            );
+            app.confirm_dialog = app
+                .network_config
+                .requires_restart_from(&app.running_network_config)
+                .then(|| {
+                    screen::ConfirmDialog::new(
+                        "Proxy changes saved. Restart now to apply?".to_string(),
+                        Box::new(Message::RestartRequested(None)),
+                    )
+                    .with_confirm_btn_text("Restart now".to_string())
+                });
 
             let main_window = app.main_window.id;
             let dashboard = app.active_dashboard_mut();
@@ -192,13 +195,16 @@ pub(crate) fn handle_network_editor(
             app.network_config.server_auth_token = auth_token;
             app.network_config.trade_fetch_mode = mode;
 
-            app.confirm_dialog = Some(
-                screen::ConfirmDialog::new(
-                    "Trade fetch mode changed. Restart now to apply?".to_string(),
-                    Box::new(Message::RestartRequested(None)),
-                )
-                .with_confirm_btn_text("Restart now".to_string()),
-            );
+            app.confirm_dialog = app
+                .network_config
+                .requires_restart_from(&app.running_network_config)
+                .then(|| {
+                    screen::ConfirmDialog::new(
+                        "Trade fetch mode changed. Restart now to apply?".to_string(),
+                        Box::new(Message::RestartRequested(None)),
+                    )
+                    .with_confirm_btn_text("Restart now".to_string())
+                });
 
             let main_window = app.main_window.id;
             let mut active_windows = app
@@ -291,10 +297,7 @@ pub(crate) fn handle_sidebar(
         Some(crate::screen::dashboard::sidebar::Action::MenuChanged(Some(
             sidebar::Menu::Network,
         ))) => {
-            app.network_editor = NetworkEditor::new(
-                &app.network_config,
-                app.network_editor.pending_apply().cloned(),
-            );
+            app.network_editor = NetworkEditor::new(&app.network_config);
         }
         Some(crate::screen::dashboard::sidebar::Action::MenuChanged(_)) => {}
         Some(crate::screen::dashboard::sidebar::Action::AddViewSelected(kind)) => {

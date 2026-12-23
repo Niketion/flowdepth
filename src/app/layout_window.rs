@@ -1,6 +1,6 @@
 //! Window lifecycle, layout persistence, dashboard message routing and templates.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use crate::{
     Flowsurface, LayoutId, Message, layout, modal, power_guard, screen::dashboard,
@@ -11,12 +11,26 @@ use iced::Task;
 
 pub(crate) fn handle_window_event(app: &mut Flowsurface, event: window::Event) -> Task<Message> {
     match event {
+        #[cfg(target_os = "windows")]
+        window::Event::Opened(id) => {
+            if app.windowing_mode.allows_native_popout()
+                && !app.closing_main_window
+                && let Some((popup, _)) = app.active_dashboard().popout.get(&id)
+            {
+                return window::docking::watch(id, popup.len() == 1, Message::DockPopout);
+            }
+        }
         window::Event::CloseRequested(window) => {
             if app.debug_terminal.on_window_closed(window) {
                 return window::close(window);
             }
 
             let main_window = app.main_window.id;
+            #[cfg(target_os = "windows")]
+            if window == main_window {
+                app.closing_main_window = true;
+                window::docking::forget_main();
+            }
             let startup_active = app.startup_loading.is_active();
             if startup_active {
                 let windows = match app.startup_main_window_target.position {
@@ -30,10 +44,19 @@ pub(crate) fn handle_window_event(app: &mut Flowsurface, event: window::Event) -
                 };
                 return Task::done(Message::ExitRequested(windows));
             }
+            #[cfg(target_os = "windows")]
+            if window != main_window
+                && let Some(pane) = app.active_dashboard().docking_pane_id(window)
+            {
+                app.retry_docks.retain(|(id, _), _| *id != pane);
+            }
             let dashboard = app.active_dashboard_mut();
 
             if window != main_window {
                 dashboard.popout.remove(&window);
+                if dashboard.focus.is_some_and(|(id, _)| id == window) {
+                    dashboard.focus = None;
+                }
                 return window::close(window);
             }
 
@@ -63,6 +86,161 @@ pub(crate) fn handle_window_event(app: &mut Flowsurface, event: window::Event) -
                     app.debug_window_label(id)
                 );
             }
+        }
+    }
+    Task::none()
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn handle_dock_popout(
+    app: &mut Flowsurface,
+    drop: window::docking::ConfirmedDrop,
+) -> Task<Message> {
+    use window::docking::Destination;
+
+    if app.closing_main_window
+        || !app.windowing_mode.allows_native_popout()
+        || app.pending_docks.contains_key(&drop.popup)
+    {
+        return Task::none();
+    }
+    match drop.destination {
+        Destination::Local(main) if main == app.main_window.id => app
+            .active_dashboard_mut()
+            .dock_popout(main, drop.popup, drop.zone)
+            .map(|event| Message::Dashboard {
+                layout_id: None,
+                event,
+            }),
+        Destination::Local(_) => Task::none(),
+        Destination::Peer(remote) => {
+            use window::docking::peer::{Offer, send};
+
+            let Some(layout) = app.layout_manager.active_layout_id().map(|id| id.unique) else {
+                return Task::none();
+            };
+            let Some((pane_id, pane)) = app.active_dashboard().export_docking_pane(drop.popup)
+            else {
+                return Task::none();
+            };
+            if app
+                .pending_docks
+                .values()
+                .any(|pending| pending.pane == pane_id)
+            {
+                return Task::none();
+            }
+            let offer = app
+                .retry_docks
+                .remove(&(pane_id, remote))
+                .unwrap_or_else(|| Arc::new(Offer::new(remote, drop.zone, pane)));
+            app.pending_docks.insert(
+                drop.popup,
+                crate::PendingDock {
+                    layout,
+                    pane: pane_id,
+                    remote,
+                    offer: Arc::clone(&offer),
+                },
+            );
+            Task::perform(send(remote, offer), move |result| {
+                Message::DockPeerResult(drop.popup, result.map_err(|error| error.to_string()))
+            })
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn handle_dock_peer_offer(
+    app: &mut Flowsurface,
+    incoming: window::docking::peer::Incoming,
+) -> Task<Message> {
+    use window::docking::peer::Receipt;
+
+    let Some(reply) = incoming.take_reply() else {
+        return Task::none();
+    };
+    let offer = Arc::unwrap_or_clone(incoming.offer);
+    let active_layout = app.layout_manager.active_layout_id().map(|id| id.unique);
+    let can_import = app.dock_receiver_active();
+    let main = app.main_window.id;
+    let receipt = app.dock_receipts.import(offer.id, || {
+        let layout = active_layout
+            .filter(|id| can_import && window::docking::peer::stamp(*id) == offer.layout)?;
+        let dashboard = app.layout_manager.mut_dashboard(layout)?;
+        let minimum = dashboard.docking_minimum()?;
+        if !window::docking::accepts_peer(offer.layout, offer.zone, minimum) {
+            return None;
+        }
+        dashboard
+            .import_docking_pane(main, offer.zone, offer.pane)
+            .map(|task| (layout, task))
+    });
+    let accepted = !matches!(receipt, Receipt::Rejected);
+    if reply.send(accepted).is_err() && accepted {
+        log::warn!("WINDOW DockPeerReceiptLost | side=destination");
+    }
+    if let Receipt::Imported((layout, task)) = receipt {
+        log::info!(
+            "WINDOW DockPeerAccepted | side=destination zone={:?}",
+            offer.zone
+        );
+        return task.map(move |event| Message::Dashboard {
+            layout_id: Some(layout),
+            event,
+        });
+    }
+    Task::none()
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn handle_dock_peer_result(
+    app: &mut Flowsurface,
+    window: window::Id,
+    result: Result<bool, String>,
+) -> Task<Message> {
+    let Some(crate::PendingDock {
+        layout,
+        pane,
+        remote,
+        offer,
+    }) = app.pending_docks.remove(&window)
+    else {
+        return Task::none();
+    };
+    if matches!(result, Ok(true)) {
+        let main = app.main_window.id;
+        if let Some(dashboard) = app.layout_manager.mut_dashboard(layout) {
+            log::info!("WINDOW DockPeerAccepted | side=source");
+            if let Some(task) = dashboard.close_exported_pane(main, pane, &offer.pane) {
+                app.retry_docks.retain(|(id, _), _| *id != pane);
+                return task.map(move |event| Message::Dashboard {
+                    layout_id: Some(layout),
+                    event,
+                });
+            }
+            app.notifications.push(Toast::warn(
+                "The pane was merged. The popout is still open because its configuration changed during the transfer.",
+            ));
+        }
+    } else {
+        if !app
+            .layout_manager
+            .mut_dashboard(layout)
+            .is_some_and(|dashboard| dashboard.has_docking_pane(pane))
+        {
+            return Task::none();
+        }
+        if let Err(error) = result {
+            app.retry_docks.insert((pane, remote), offer);
+            log::warn!("WINDOW DockPeerUnconfirmed | error={error}");
+            app.notifications.push(Toast::warn(
+                "Could not confirm the merge. The popout is still open. You can retry on the same window.",
+            ));
+        } else {
+            app.notifications.push(Toast::warn(
+                "The other window could not merge this pane. The popout is still open.",
+            ));
         }
     }
     Task::none()
@@ -170,6 +348,12 @@ pub(crate) fn handle_dashboard_message(
     id: Option<uuid::Uuid>,
     msg: dashboard::Message,
 ) -> Task<Message> {
+    #[cfg(target_os = "windows")]
+    if let dashboard::Message::Pane(window, dashboard::pane::Message::Merge(_)) = &msg
+        && app.pending_docks.contains_key(window)
+    {
+        return Task::none();
+    }
     let Some(active_layout) = app.layout_manager.active_layout_id() else {
         log::error!("No active layout to handle dashboard message");
         return Task::none();
@@ -187,17 +371,6 @@ pub(crate) fn handle_dashboard_message(
         );
 
         let additional_task = match event {
-            Some(dashboard::Event::DistributeFetchedData {
-                layout_id,
-                pane_id,
-                data,
-                stream,
-            }) => dashboard
-                .distribute_fetched_data(main_window.id, pane_id, data, stream, false)
-                .map(move |msg| Message::Dashboard {
-                    layout_id: Some(layout_id),
-                    event: msg,
-                }),
             Some(dashboard::Event::Notification(toast)) => {
                 app.notifications.push(toast);
                 Task::none()
@@ -205,31 +378,30 @@ pub(crate) fn handle_dashboard_message(
             Some(dashboard::Event::ResolveStreams { pane_id, streams }) => {
                 let tickers_info = app.sidebar.tickers_info();
 
-                let resolved_streams = streams.into_iter().try_fold(vec![], |mut acc, persist| {
-                    let resolver = |t: &exchange::Ticker| tickers_info.get(t).and_then(|opt| *opt);
-
-                    match persist.into_stream_kinds(resolver) {
-                        Ok(mut resolved) => {
-                            acc.append(&mut resolved);
-                            Ok(acc)
-                        }
-                        Err(err) => Err(err),
-                    }
-                });
+                let resolver = |t: &exchange::Ticker| tickers_info.get(t).and_then(|opt| *opt);
+                let resolved_streams = dashboard
+                    .resolve_tape_streams(main_window.id, pane_id, &streams, resolver)
+                    .unwrap_or_else(|| {
+                        streams
+                            .into_iter()
+                            .try_fold(vec![], |mut acc, persist| {
+                                acc.extend(persist.into_stream_kinds(resolver)?);
+                                Ok(acc)
+                            })
+                            .map(|resolved| {
+                                if resolved.is_empty() {
+                                    Task::none()
+                                } else {
+                                    dashboard.resolve_streams(main_window.id, pane_id, resolved)
+                                }
+                            })
+                    });
 
                 match resolved_streams {
-                    Ok(resolved) => {
-                        if resolved.is_empty() {
-                            Task::none()
-                        } else {
-                            dashboard
-                                .resolve_streams(main_window.id, pane_id, resolved)
-                                .map(move |msg| Message::Dashboard {
-                                    layout_id: None,
-                                    event: msg,
-                                })
-                        }
-                    }
+                    Ok(task) => task.map(move |msg| Message::Dashboard {
+                        layout_id: None,
+                        event: msg,
+                    }),
                     Err(err) => {
                         if app.sidebar.is_metadata_loading() {
                             log::debug!(
@@ -499,7 +671,7 @@ pub(crate) fn handle_apply_volume_size_unit(
     app: &mut Flowsurface,
     pref: exchange::SizeUnit,
 ) -> Task<Message> {
-    app.volume_size_unit = pref;
+    app.settings.volume_size_unit = pref;
     app.confirm_dialog = None;
 
     let mut active_windows: Vec<window::Id> =

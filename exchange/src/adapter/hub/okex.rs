@@ -1,5 +1,6 @@
+use crate::adapter::OpenInterestHistory;
 use crate::{
-    Event, Kline, OpenInterest, PushFrequency, TickerInfo, Timeframe, UnixMs,
+    Event, PushFrequency, TickerInfo, Timeframe, UnixMs,
     adapter::limiter::FixedWindowRateLimiterConfig,
     adapter::{Exchange, KlinePage, MarketKind, StreamTicksize},
     unit::qty::RawQtyUnit,
@@ -103,7 +104,7 @@ impl OkexHandle {
     pub async fn fetch_ticker_metadata(
         &self,
         market_scope: Vec<MarketKind>,
-    ) -> Result<super::TickerMetadataMap, AdapterError> {
+    ) -> Result<super::TickerMetadata, AdapterError> {
         self.request_port
             .request(move |reply| OkexCommand::TickerMetadata {
                 market_scope,
@@ -124,22 +125,6 @@ impl OkexHandle {
             .await
     }
 
-    pub async fn fetch_klines(
-        &self,
-        ticker: TickerInfo,
-        timeframe: Timeframe,
-        range: Option<(UnixMs, UnixMs)>,
-    ) -> Result<Vec<Kline>, AdapterError> {
-        self.request_port
-            .request(move |reply| OkexCommand::Klines {
-                ticker,
-                timeframe,
-                range,
-                reply,
-            })
-            .await
-    }
-
     pub async fn fetch_klines_page(
         &self,
         ticker: TickerInfo,
@@ -148,7 +133,7 @@ impl OkexHandle {
         to: UnixMs,
     ) -> Result<KlinePage, AdapterError> {
         self.request_port
-            .request(move |reply| OkexCommand::KlinePage {
+            .request(move |reply| OkexCommand::Klines {
                 ticker,
                 timeframe,
                 from,
@@ -163,7 +148,7 @@ impl OkexHandle {
         ticker: TickerInfo,
         timeframe: Timeframe,
         range: Option<(UnixMs, UnixMs)>,
-    ) -> Result<Vec<OpenInterest>, AdapterError> {
+    ) -> Result<OpenInterestHistory, AdapterError> {
         self.request_port
             .request(move |reply| OkexCommand::OpenInterest {
                 ticker,
@@ -216,10 +201,14 @@ impl Worker {
 }
 
 impl super::FetchCommandHandler<Vec<MarketKind>> for Worker {
+    fn venue(&self) -> crate::adapter::Venue {
+        crate::adapter::Venue::Okex
+    }
+
     fn fetch_ticker_metadata(
         &mut self,
         market_scope: Vec<MarketKind>,
-    ) -> futures::future::BoxFuture<'_, Result<super::TickerMetadataMap, AdapterError>> {
+    ) -> futures::future::BoxFuture<'_, Result<super::TickerMetadata, AdapterError>> {
         Box::pin(async move { fetch::fetch_ticker_metadata(&mut self.hub, &market_scope).await })
     }
 
@@ -234,22 +223,11 @@ impl super::FetchCommandHandler<Vec<MarketKind>> for Worker {
         &mut self,
         ticker_info: TickerInfo,
         timeframe: Timeframe,
-        range: Option<(UnixMs, UnixMs)>,
-    ) -> futures::future::BoxFuture<'_, Result<Vec<Kline>, AdapterError>> {
-        Box::pin(
-            async move { fetch::fetch_klines(&mut self.hub, ticker_info, timeframe, range).await },
-        )
-    }
-
-    fn fetch_klines_page(
-        &mut self,
-        ticker_info: TickerInfo,
-        timeframe: Timeframe,
         from: UnixMs,
         to: UnixMs,
     ) -> futures::future::BoxFuture<'_, Result<KlinePage, AdapterError>> {
         Box::pin(async move {
-            fetch::fetch_klines_page(&mut self.hub, ticker_info, timeframe, from, to).await
+            fetch::fetch_klines(&mut self.hub, ticker_info, timeframe, from, to).await
         })
     }
 
@@ -258,7 +236,7 @@ impl super::FetchCommandHandler<Vec<MarketKind>> for Worker {
         ticker_info: TickerInfo,
         timeframe: Timeframe,
         range: Option<(UnixMs, UnixMs)>,
-    ) -> futures::future::BoxFuture<'_, Result<Vec<OpenInterest>, AdapterError>> {
+    ) -> futures::future::BoxFuture<'_, Result<OpenInterestHistory, AdapterError>> {
         Box::pin(async move {
             fetch::fetch_historical_oi(&mut self.hub, ticker_info, range, timeframe).await
         })
