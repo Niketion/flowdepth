@@ -295,6 +295,7 @@ enum Message {
     Tick(std::time::Instant),
     GexFetchCompleted(connector::gex::GexFetchResult),
     GexPersistentSaveCompleted {
+        epoch: u64,
         revision: u64,
         result: Result<(), String>,
     },
@@ -608,9 +609,13 @@ impl Flowsurface {
             Message::GexFetchCompleted(completion) => {
                 app::market_events::handle_gex_fetch_completed(self, completion)
             }
-            Message::GexPersistentSaveCompleted { revision, result } => {
-                app::market_events::handle_gex_persistent_save_completed(self, revision, result)
-            }
+            Message::GexPersistentSaveCompleted {
+                epoch,
+                revision,
+                result,
+            } => app::market_events::handle_gex_persistent_save_completed(
+                self, epoch, revision, result,
+            ),
             Message::QuantWheelGexFetchCompleted(result) => {
                 app::market_events::handle_quantwheel_gex_fetch_completed(self, result)
             }

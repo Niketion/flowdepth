@@ -1,3 +1,4 @@
+use super::persistence::load_persistent_snapshots;
 use super::*;
 use data::chart::gex::{
     Config, GexExpiryFilter, GexFreshness, GexGammaSource, GexScenarioResolution, GexSignModel,
@@ -707,7 +708,7 @@ fn persistent_snapshot_loads_stale_and_refreshes_with_consumer() {
     let due = now.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS);
     let save = first.take_persistent_save(due).expect("due save");
     save.write_inner().expect("persist snapshot");
-    first.complete_persistent_save(save.revision(), Ok(()), due);
+    first.complete_persistent_save(save.epoch(), save.revision(), Ok(()), due);
     let mut restored = GexDataCoordinator::new(path.clone());
     assert_eq!(
         restored.freshness(OptionsUnderlying::Btc, now),
@@ -766,7 +767,7 @@ fn persistent_save_is_debounced_coalesced_and_atomic() {
     let json: serde_json::Value = serde_json::from_slice(&bytes).expect("valid json");
     assert_eq!(json["schema"], 1);
     assert_eq!(json["snapshots"].as_array().expect("snapshots").len(), 1);
-    value.complete_persistent_save(save.revision(), Ok(()), due);
+    value.complete_persistent_save(save.epoch(), save.revision(), Ok(()), due);
     assert!(
         value
             .take_persistent_save(due.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS))
@@ -777,6 +778,112 @@ fn persistent_save_is_debounced_coalesced_and_atomic() {
     assert_eq!(
         restored.freshness(OptionsUnderlying::Btc, second),
         GexFreshness::Stale
+    );
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn stale_save_cannot_overwrite_newer_snapshot() {
+    let path = std::env::temp_dir().join(format!(
+        "flowsurface-gex-stale-revision-{}.json",
+        uuid::Uuid::new_v4()
+    ));
+    let older_time = UnixMs::new(1_800_000_000_000);
+    let newer_time = UnixMs::new(1_800_000_000_500);
+    let newer = PendingGexSave::new(0, 2, path.clone(), vec![Arc::new(snapshot(newer_time))]);
+    newer.write_inner().expect("write newer snapshot");
+
+    let stale = PendingGexSave::new(0, 1, path.clone(), vec![Arc::new(snapshot(older_time))]);
+    stale.write_inner().expect("skip stale save");
+
+    let loaded = load_persistent_snapshots(&path);
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(
+        loaded[0].observed_at, newer_time,
+        "newer snapshot must remain on disk after a late older save"
+    );
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn invalidation_cancels_pending_save_and_blocks_stale_resurrection() {
+    let path = std::env::temp_dir().join(format!(
+        "flowsurface-gex-invalidation-race-{}.json",
+        uuid::Uuid::new_v4()
+    ));
+    let now = UnixMs::new(1_800_000_000_000);
+    let key = OptionsChainKey::deribit(OptionsUnderlying::Btc);
+    let mut value = GexDataCoordinator::new(path.clone());
+    value.complete(
+        GexFetchResult::Snapshot {
+            key,
+            result: Ok(snapshot(now)),
+        },
+        now,
+    );
+    let due = now.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS);
+    let stale_save = value.take_persistent_save(due).expect("in-flight save");
+    stale_save.write_inner().expect("initial save");
+    assert!(path.exists());
+
+    value.invalidate_persistent().expect("invalidate cache");
+    assert!(!path.exists());
+    assert!(
+        value
+            .take_persistent_save(due.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS))
+            .is_none(),
+        "invalidate must cancel pending debounced saves"
+    );
+
+    stale_save
+        .write_inner()
+        .expect("stale in-flight write skipped");
+    assert!(
+        !path.exists(),
+        "stale in-flight save must not resurrect the invalidated cache"
+    );
+    value.complete_persistent_save(stale_save.epoch(), stale_save.revision(), Ok(()), due);
+    assert!(!path.exists());
+
+    let stale_epoch = PendingGexSave::new(0, 99, path.clone(), vec![Arc::new(snapshot(now))]);
+    stale_epoch
+        .write_inner()
+        .expect("stale epoch write skipped");
+    assert!(
+        !path.exists(),
+        "save from superseded epoch must not recreate the cache"
+    );
+}
+
+#[test]
+fn shutdown_flush_persists_dirty_snapshot_synchronously() {
+    let path = std::env::temp_dir().join(format!(
+        "flowsurface-gex-shutdown-flush-{}.json",
+        uuid::Uuid::new_v4()
+    ));
+    let now = UnixMs::new(1_800_000_000_000);
+    let key = OptionsChainKey::deribit(OptionsUnderlying::Btc);
+    let mut value = GexDataCoordinator::new(path.clone());
+    value.complete(
+        GexFetchResult::Snapshot {
+            key,
+            result: Ok(snapshot(now)),
+        },
+        now,
+    );
+    assert!(!path.exists(), "debounced save is not due yet");
+
+    value
+        .flush_pending_save()
+        .expect("shutdown flush writes dirty snapshot");
+    let loaded = load_persistent_snapshots(&path);
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].observed_at, now);
+    assert!(
+        value
+            .take_persistent_save(now.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS))
+            .is_none(),
+        "flush must clear dirty state"
     );
     let _ = std::fs::remove_file(path);
 }

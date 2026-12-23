@@ -182,9 +182,11 @@ pub(crate) fn schedule_persistent_save(
     let Some(save) = app.gex_coordinator.take_persistent_save(now) else {
         return Task::none();
     };
+    let epoch = save.epoch();
     let revision = save.revision();
     Task::perform(save.write(), move |result| {
         Message::GexPersistentSaveCompleted {
+            epoch,
             revision,
             result: result.map_err(|error| error.to_string()),
         }
@@ -193,11 +195,12 @@ pub(crate) fn schedule_persistent_save(
 
 pub(crate) fn handle_gex_persistent_save_completed(
     app: &mut Flowsurface,
+    epoch: u64,
     revision: u64,
     result: Result<(), String>,
 ) -> Task<Message> {
     app.gex_coordinator
-        .complete_persistent_save(revision, result, exchange::UnixMs::now());
+        .complete_persistent_save(epoch, revision, result, exchange::UnixMs::now());
     Task::none()
 }
 
