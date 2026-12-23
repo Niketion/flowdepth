@@ -1,0 +1,192 @@
+//! Periodic application tick handler.
+
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use crate::{
+    DEBUG_WINDOW_DIAGNOSTICS, Flowsurface, Message, connector, market_service,
+    screen::dashboard::Dashboard,
+};
+use iced::Task;
+
+pub(crate) fn handle(app: &mut Flowsurface, now: Instant) -> Task<Message> {
+    app.iceberg_detectors
+        .collect_garbage(exchange::UnixMs::now());
+    // Throttled tick debug logging (once every 2 seconds)
+    if DEBUG_WINDOW_DIAGNOSTICS {
+        static LAST_TICK_LOG: std::sync::Mutex<Option<std::time::Instant>> =
+            std::sync::Mutex::new(None);
+        if let Ok(mut last) = LAST_TICK_LOG.lock()
+            && last.is_none_or(|t| t.elapsed() > Duration::from_secs(2))
+        {
+            let popout_count = app.active_dashboard().popout.len();
+            log::trace!(
+                "[tick] main={:?}, debug_term={:?}, popouts={}",
+                app.main_window.id,
+                app.debug_terminal.window(),
+                popout_count
+            );
+            *last = Some(now);
+        }
+    }
+
+    let expected_streams = app.active_dashboard().configured_market_streams();
+    let sync_transition = app
+        .market_connectivity
+        .sync_expected(&expected_streams, now);
+    let transition = if sync_transition != market_service::ConnectivityTransition::None {
+        sync_transition
+    } else {
+        app.market_connectivity.tick(now)
+    };
+    let connectivity_task = app.apply_connectivity_transition(transition);
+
+    let consumers = app
+        .layout_manager
+        .iter_dashboards()
+        .flat_map(Dashboard::gex_consumers)
+        .collect::<Vec<_>>();
+    app.gex_coordinator.set_consumers(consumers);
+    app.sync_gex_dashboard(exchange::UnixMs::now());
+
+    let startup_ready = app.startup_dependencies_ready();
+    let startup_completed = app.startup_loading.observe(startup_ready, now);
+    let startup_task = if startup_completed {
+        log::info!(
+            "STARTUP Ready | elapsed_ms={} panes={} streams={}",
+            now.duration_since(app.startup_loading.started_at)
+                .as_millis(),
+            app.active_dashboard()
+                .startup_load_status(app.main_window.id)
+                .pane_count,
+            expected_streams.len()
+        );
+        let dashboard_window = app.open_main_dashboard_window();
+        let popouts = app.open_startup_popouts();
+        let debug_terminal = if app.debug_terminal.enabled() {
+            app.debug_terminal
+                .open(app.windowing_mode)
+                .map(Message::DebugTerminal)
+        } else {
+            Task::none()
+        };
+        Task::batch([dashboard_window, popouts, debug_terminal])
+    } else {
+        Task::none()
+    };
+
+    // Keep WS subscriptions alive so their reconnect loop can run,
+    // but freeze chart timers/fetch scheduling while offline. The
+    // reconnect transition performs the missing-range backfill.
+    if app.market_connectivity.overlay_visible() {
+        return Task::batch([connectivity_task, startup_task]);
+    }
+
+    let gex_now = exchange::UnixMs::now();
+    let gex_tasks = if let Some(client) = app.deribit_options_client.clone() {
+        app.gex_coordinator
+            .due_fetches(gex_now, true)
+            .into_iter()
+            .map(|request| {
+                let instruments = app.gex_coordinator.instruments_for(request.key());
+                Task::perform(
+                    connector::gex::execute_fetch(client.clone(), request, instruments),
+                    Message::GexFetchCompleted,
+                )
+            })
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let proxy_tasks = if let Some(client) = app.gex_monitor_client.clone() {
+        app.gex_coordinator
+            .due_proxy_fetches(gex_now, true)
+            .into_iter()
+            .map(|underlying| {
+                Task::perform(
+                    connector::gex::execute_proxy_fetch(client.clone(), underlying),
+                    Message::GexProxyFetchCompleted,
+                )
+            })
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let quantwheel_tasks = if let Some(client) = app.quantwheel_gex_client.clone() {
+        app.gex_coordinator
+            .due_quantwheel_fetches(gex_now, true)
+            .into_iter()
+            .map(|(underlying, expiry_filter)| {
+                Task::perform(
+                    connector::gex::execute_quantwheel_fetch(
+                        client.clone(),
+                        underlying,
+                        expiry_filter,
+                    ),
+                    Message::QuantWheelGexFetchCompleted,
+                )
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let derive_instrument_tasks = if let Some(client) = app.derive_options_client.clone() {
+        app.gex_coordinator
+            .due_derive_instrument_fetches(gex_now, true)
+            .into_iter()
+            .map(|underlying| {
+                Task::perform(
+                    connector::gex::execute_derive_instruments_fetch(client.clone(), underlying),
+                    Message::DeriveInstrumentsFetchCompleted,
+                )
+            })
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let derive_trade_tasks = if let Some(client) = app.derive_options_client.clone() {
+        app.gex_coordinator
+            .due_derive_trade_fetches(gex_now, true)
+            .into_iter()
+            .map(|request| {
+                let instruments = app
+                    .gex_coordinator
+                    .derive_instruments_for(request.underlying);
+                Task::perform(
+                    connector::gex::execute_derive_trades_fetch(
+                        client.clone(),
+                        request,
+                        instruments,
+                    ),
+                    Message::DeriveTradesFetchCompleted,
+                )
+            })
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+
+    let main_window_id = app.main_window.id;
+    let data_sources = Arc::clone(&app.data_sources);
+
+    let chart_tick = app
+        .active_dashboard_mut()
+        .tick(now, &data_sources, main_window_id)
+        .map(move |msg| Message::Dashboard {
+            layout_id: None,
+            event: msg,
+        });
+
+    Task::batch(
+        [connectivity_task, chart_tick, startup_task]
+            .into_iter()
+            .chain(gex_tasks)
+            .chain(proxy_tasks)
+            .chain(quantwheel_tasks)
+            .chain(derive_instrument_tasks)
+            .chain(derive_trade_tasks)
+            .collect::<Vec<_>>(),
+    )
+}

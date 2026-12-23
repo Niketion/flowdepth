@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app;
 mod audio;
 mod chart;
 #[cfg(test)]
@@ -24,11 +25,7 @@ use connector::client::DataSources;
 use data::config::theme::default_theme;
 use data::{layout::WindowSpec, sidebar};
 use layout::LayoutId;
-use modal::{
-    LayoutManager, ThemeEditor,
-    audio::AudioStream,
-    network_editor::{self, NetworkEditor},
-};
+use modal::{LayoutManager, ThemeEditor, audio::AudioStream, network_editor::NetworkEditor};
 use modal::{dashboard_modal, main_dialog_modal};
 use notify::Notifications;
 use screen::dashboard::{self, Dashboard};
@@ -272,7 +269,6 @@ enum StartupWarning {
 }
 
 #[derive(Debug, Clone)]
-#[allow(clippy::large_enum_variant)]
 enum Message {
     Sidebar(dashboard::sidebar::Message),
     MarketWsEvent(exchange::Event),
@@ -570,610 +566,41 @@ impl Flowsurface {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::MarketWsEvent(event) => {
-                let main_window_id = self.main_window.id;
-
-                if let exchange::Event::Connected(streams) = &event {
-                    log::info!("WS Connected | streams={}", streams.len());
-                    for (idx, stream) in streams.iter().enumerate() {
-                        log::debug!(
-                            "WS ConnectedStream | idx={idx} stream={}",
-                            crate::connector::fetcher::format_stream(stream)
-                        );
-                    }
-
-                    let transition = self
-                        .market_connectivity
-                        .record_connected(streams, std::time::Instant::now());
-                    return self.apply_connectivity_transition(transition);
-                }
-
-                if let exchange::Event::Disconnected(streams, reason) = &event {
-                    let now = exchange::UnixMs::now();
-                    log::info!(
-                        "WS Disconnected | reason={reason:?} streams={} now={}",
-                        streams.len(),
-                        crate::connector::fetcher::format_time_short(now)
-                    );
-                    for (idx, stream) in streams.iter().enumerate() {
-                        log::debug!(
-                            "WS DisconnectedStream | idx={idx} stream={}",
-                            crate::connector::fetcher::format_stream(stream)
-                        );
-                    }
-
-                    // Accumulate every independently disconnected WS group.
-                    // Backfill starts only when the aggregate connection state
-                    // reports that all required streams have recovered.
-                    self.active_dashboard_mut()
-                        .record_pending_disconnect_gaps(streams, now);
-                    let transition = self.market_connectivity.record_disconnected(
-                        streams,
-                        reason.clone(),
-                        std::time::Instant::now(),
-                    );
-                    return self.apply_connectivity_transition(transition);
-                }
-
-                if let exchange::Event::OrderFlow(orderflow) = &event {
-                    let requirements = self.active_dashboard().iceberg_requirements(main_window_id);
-                    self.iceberg_detectors
-                        .sync_requirements(requirements, exchange::UnixMs::now());
-                    let visible_updates = self.iceberg_detectors.ingest(orderflow.clone());
-                    if !visible_updates.is_empty() {
-                        self.active_dashboard_mut()
-                            .ingest_iceberg_events(&visible_updates, main_window_id);
-                    }
-                    return Task::none();
-                }
-
-                if let exchange::Event::OrderFlowTrades(trades) = &event {
-                    // Raw Binance trades are batched only for transport. Their original
-                    // timestamps and IDs remain intact for deterministic detector ordering.
-                    // Syncing pane requirements once per batch also avoids traversing the
-                    // dashboard for every market trade on busy symbols.
-                    let requirements = self.active_dashboard().iceberg_requirements(main_window_id);
-                    self.iceberg_detectors
-                        .sync_requirements(requirements, exchange::UnixMs::now());
-                    let visible_updates = trades
-                        .iter()
-                        .flat_map(|trade| {
-                            self.iceberg_detectors
-                                .ingest(exchange::orderflow::OrderFlowEvent::Trade(*trade))
-                        })
-                        .collect::<Vec<_>>();
-                    if !visible_updates.is_empty() {
-                        self.active_dashboard_mut()
-                            .ingest_iceberg_events(&visible_updates, main_window_id);
-                    }
-                    return Task::none();
-                }
-
-                let dashboard = self.active_dashboard_mut();
-
-                match event {
-                    exchange::Event::Connected(..)
-                    | exchange::Event::Disconnected(..)
-                    | exchange::Event::OrderFlow(..)
-                    | exchange::Event::OrderFlowTrades(..) => {
-                        unreachable!("connection events are handled before dashboard routing")
-                    }
-                    exchange::Event::DepthReceived(stream, update_t, depth) => {
-                        log::trace!(
-                            "WS DepthReceived | stream={} update_t={} routed=true",
-                            crate::connector::fetcher::format_stream(&stream),
-                            crate::connector::fetcher::format_time_short(update_t)
-                        );
-                        let task = dashboard
-                            .ingest_depth(&stream, update_t, &depth, main_window_id)
-                            .map(move |msg| Message::Dashboard {
-                                layout_id: None,
-                                event: msg,
-                            });
-
-                        return task;
-                    }
-                    exchange::Event::TradesReceived(stream, update_t, buffer) => {
-                        let now = exchange::UnixMs::now();
-                        let first_trade_t = buffer.first().map(|trade| trade.time);
-                        let last_trade_t = buffer.last().map(|trade| trade.time);
-                        log::trace!(
-                            "WS TradesReceived | stream={} update_t={} batch_len={} first_trade_t={} last_trade_t={} lag_ms={}",
-                            crate::connector::fetcher::format_stream(&stream),
-                            crate::connector::fetcher::format_time_short(update_t),
-                            buffer.len(),
-                            crate::connector::fetcher::format_optional_time(first_trade_t),
-                            crate::connector::fetcher::format_optional_time(last_trade_t),
-                            now.saturating_diff(last_trade_t.unwrap_or(update_t))
-                        );
-                        let task = dashboard
-                            .ingest_trades(&stream, &buffer, update_t, main_window_id)
-                            .map(move |msg| Message::Dashboard {
-                                layout_id: None,
-                                event: msg,
-                            });
-
-                        if let Some(msg) = self.audio_stream.try_play_sound(&stream, &buffer) {
-                            self.notifications.push(Toast::error(msg));
-                        }
-
-                        return task;
-                    }
-                    exchange::Event::KlineReceived(stream, kline) => {
-                        // This is the chart's receive-time watermark for a live
-                        // kline update, captured as the event is handled.
-                        let received_at = exchange::UnixMs::now();
-                        log::trace!(
-                            "WS KlineReceived | stream={} kline_t={} open={:?} high={:?} low={:?} close={:?} volume={:?} lag_ms={}",
-                            crate::connector::fetcher::format_stream(&stream),
-                            crate::connector::fetcher::format_time_short(kline.time),
-                            kline.open,
-                            kline.high,
-                            kline.low,
-                            kline.close,
-                            kline.volume,
-                            received_at.saturating_diff(kline.time)
-                        );
-                        return dashboard
-                            .update_latest_klines(&stream, &kline, received_at, main_window_id)
-                            .map(move |msg| Message::Dashboard {
-                                layout_id: None,
-                                event: msg,
-                            });
-                    }
-                }
-            }
-            Message::Tick(now) => {
-                self.iceberg_detectors
-                    .collect_garbage(exchange::UnixMs::now());
-                // Throttled tick debug logging (once every 2 seconds)
-                if DEBUG_WINDOW_DIAGNOSTICS {
-                    static LAST_TICK_LOG: std::sync::Mutex<Option<std::time::Instant>> =
-                        std::sync::Mutex::new(None);
-                    if let Ok(mut last) = LAST_TICK_LOG.lock()
-                        && last.is_none_or(|t| t.elapsed() > Duration::from_secs(2))
-                    {
-                        let popout_count = self.active_dashboard().popout.len();
-                        log::trace!(
-                            "[tick] main={:?}, debug_term={:?}, popouts={}",
-                            self.main_window.id,
-                            self.debug_terminal.window(),
-                            popout_count
-                        );
-                        *last = Some(now);
-                    }
-                }
-
-                let expected_streams = self.active_dashboard().configured_market_streams();
-                let sync_transition = self
-                    .market_connectivity
-                    .sync_expected(&expected_streams, now);
-                let transition = if sync_transition != market_service::ConnectivityTransition::None
-                {
-                    sync_transition
-                } else {
-                    self.market_connectivity.tick(now)
-                };
-                let connectivity_task = self.apply_connectivity_transition(transition);
-
-                let consumers = self
-                    .layout_manager
-                    .iter_dashboards()
-                    .flat_map(Dashboard::gex_consumers)
-                    .collect::<Vec<_>>();
-                self.gex_coordinator.set_consumers(consumers);
-                self.sync_gex_dashboard(exchange::UnixMs::now());
-
-                let startup_ready = self.startup_dependencies_ready();
-                let startup_completed = self.startup_loading.observe(startup_ready, now);
-                let startup_task = if startup_completed {
-                    log::info!(
-                        "STARTUP Ready | elapsed_ms={} panes={} streams={}",
-                        now.duration_since(self.startup_loading.started_at)
-                            .as_millis(),
-                        self.active_dashboard()
-                            .startup_load_status(self.main_window.id)
-                            .pane_count,
-                        expected_streams.len()
-                    );
-                    let dashboard_window = self.open_main_dashboard_window();
-                    let popouts = self.open_startup_popouts();
-                    let debug_terminal = if self.debug_terminal.enabled() {
-                        self.debug_terminal
-                            .open(self.windowing_mode)
-                            .map(Message::DebugTerminal)
-                    } else {
-                        Task::none()
-                    };
-                    Task::batch([dashboard_window, popouts, debug_terminal])
-                } else {
-                    Task::none()
-                };
-
-                // Keep WS subscriptions alive so their reconnect loop can run,
-                // but freeze chart timers/fetch scheduling while offline. The
-                // reconnect transition performs the missing-range backfill.
-                if self.market_connectivity.overlay_visible() {
-                    return Task::batch([connectivity_task, startup_task]);
-                }
-
-                let gex_now = exchange::UnixMs::now();
-                let gex_tasks = if let Some(client) = self.deribit_options_client.clone() {
-                    self.gex_coordinator
-                        .due_fetches(gex_now, true)
-                        .into_iter()
-                        .map(|request| {
-                            let instruments = self.gex_coordinator.instruments_for(request.key());
-                            Task::perform(
-                                connector::gex::execute_fetch(client.clone(), request, instruments),
-                                Message::GexFetchCompleted,
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                } else {
-                    Vec::new()
-                };
-                let proxy_tasks = if let Some(client) = self.gex_monitor_client.clone() {
-                    self.gex_coordinator
-                        .due_proxy_fetches(gex_now, true)
-                        .into_iter()
-                        .map(|underlying| {
-                            Task::perform(
-                                connector::gex::execute_proxy_fetch(client.clone(), underlying),
-                                Message::GexProxyFetchCompleted,
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                } else {
-                    Vec::new()
-                };
-                let quantwheel_tasks = if let Some(client) = self.quantwheel_gex_client.clone() {
-                    self.gex_coordinator
-                        .due_quantwheel_fetches(gex_now, true)
-                        .into_iter()
-                        .map(|(underlying, expiry_filter)| {
-                            Task::perform(
-                                connector::gex::execute_quantwheel_fetch(
-                                    client.clone(),
-                                    underlying,
-                                    expiry_filter,
-                                ),
-                                Message::QuantWheelGexFetchCompleted,
-                            )
-                        })
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                let derive_instrument_tasks =
-                    if let Some(client) = self.derive_options_client.clone() {
-                        self.gex_coordinator
-                            .due_derive_instrument_fetches(gex_now, true)
-                            .into_iter()
-                            .map(|underlying| {
-                                Task::perform(
-                                    connector::gex::execute_derive_instruments_fetch(
-                                        client.clone(),
-                                        underlying,
-                                    ),
-                                    Message::DeriveInstrumentsFetchCompleted,
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                    } else {
-                        Vec::new()
-                    };
-                let derive_trade_tasks = if let Some(client) = self.derive_options_client.clone() {
-                    self.gex_coordinator
-                        .due_derive_trade_fetches(gex_now, true)
-                        .into_iter()
-                        .map(|request| {
-                            let instruments = self
-                                .gex_coordinator
-                                .derive_instruments_for(request.underlying);
-                            Task::perform(
-                                connector::gex::execute_derive_trades_fetch(
-                                    client.clone(),
-                                    request,
-                                    instruments,
-                                ),
-                                Message::DeriveTradesFetchCompleted,
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                } else {
-                    Vec::new()
-                };
-
-                let main_window_id = self.main_window.id;
-                let data_sources = Arc::clone(&self.data_sources);
-
-                let chart_tick = self
-                    .active_dashboard_mut()
-                    .tick(now, &data_sources, main_window_id)
-                    .map(move |msg| Message::Dashboard {
-                        layout_id: None,
-                        event: msg,
-                    });
-
-                return Task::batch(
-                    [connectivity_task, chart_tick, startup_task]
-                        .into_iter()
-                        .chain(gex_tasks)
-                        .chain(proxy_tasks)
-                        .chain(quantwheel_tasks)
-                        .chain(derive_instrument_tasks)
-                        .chain(derive_trade_tasks)
-                        .collect::<Vec<_>>(),
-                );
-            }
+            Message::MarketWsEvent(event) => app::market_events::handle_ws_event(self, event),
+            Message::Tick(now) => app::tick::handle(self, now),
             Message::GexFetchCompleted(completion) => {
-                let now = exchange::UnixMs::now();
-                self.gex_coordinator.complete(completion, now);
-                self.sync_gex_dashboard(now);
-                return Task::none();
+                app::market_events::handle_gex_fetch_completed(self, completion)
             }
             Message::QuantWheelGexFetchCompleted(result) => {
-                let now = exchange::UnixMs::now();
-                self.gex_coordinator.complete_quantwheel_fetch(result, now);
-                self.sync_gex_dashboard(now);
-                return Task::none();
+                app::market_events::handle_quantwheel_gex_fetch_completed(self, result)
             }
-            Message::GexProxyFetchCompleted((underlying, result)) => {
-                let now = exchange::UnixMs::now();
-                self.gex_coordinator.complete_proxy(underlying, result, now);
-                self.sync_gex_dashboard(now);
-                return Task::none();
+            Message::GexProxyFetchCompleted(result) => {
+                app::market_events::handle_gex_proxy_fetch_completed(self, result)
             }
             Message::DeriveInstrumentsFetchCompleted(completion) => {
-                let now = exchange::UnixMs::now();
-                self.gex_coordinator
-                    .complete_derive_instruments(completion, now);
-                self.sync_gex_dashboard(now);
-                return Task::none();
+                app::market_events::handle_derive_instruments_fetch_completed(self, completion)
             }
             Message::DeriveTradesFetchCompleted(completion) => {
-                let now = exchange::UnixMs::now();
-                self.gex_coordinator.complete_derive_trades(completion, now);
-                self.sync_gex_dashboard(now);
-                return Task::none();
+                app::market_events::handle_derive_trades_fetch_completed(self, completion)
             }
-            Message::WindowEvent(event) => match event {
-                window::Event::CloseRequested(window) => {
-                    if self.debug_terminal.on_window_closed(window) {
-                        return window::close(window);
-                    }
-
-                    let main_window = self.main_window.id;
-                    let startup_active = self.startup_loading.is_active();
-                    if startup_active {
-                        let windows = match self.startup_main_window_target.position {
-                            window::Position::Specific(position) => HashMap::from([(
-                                main_window,
-                                WindowSpec::from((
-                                    &position,
-                                    &self.startup_main_window_target.size,
-                                )),
-                            )]),
-                            window::Position::Centered
-                            | window::Position::Default
-                            | window::Position::SpecificWith(_) => HashMap::new(),
-                        };
-                        return Task::done(Message::ExitRequested(windows));
-                    }
-                    let dashboard = self.active_dashboard_mut();
-
-                    if window != main_window {
-                        dashboard.popout.remove(&window);
-                        return window::close(window);
-                    }
-
-                    let mut active_windows = dashboard
-                        .popout
-                        .keys()
-                        .copied()
-                        .collect::<Vec<window::Id>>();
-                    active_windows.push(main_window);
-
-                    return window::collect_window_specs(active_windows, Message::ExitRequested);
-                }
-                window::Event::Focused(id) => {
-                    if DEBUG_WINDOW_DIAGNOSTICS {
-                        log::debug!(
-                            "[window] Focused: id={:?} ({})",
-                            id,
-                            self.debug_window_label(id)
-                        );
-                    }
-                }
-                window::Event::Unfocused(id) => {
-                    if DEBUG_WINDOW_DIAGNOSTICS {
-                        log::debug!(
-                            "[window] Unfocused: id={:?} ({})",
-                            id,
-                            self.debug_window_label(id)
-                        );
-                    }
-                }
-            },
+            Message::WindowEvent(event) => app::layout_window::handle_window_event(self, event),
             Message::ExitRequested(windows) => {
-                if self.save_state_enabled {
-                    self.save_state_to_disk(&windows);
-                } else {
-                    log::warn!(
-                        "SAVED_STATE SaveSkipped | reason=awaiting_corrupt_state_confirmation"
-                    );
-                }
-                power_guard::windows_power::cleanup();
-                return iced::exit();
+                app::layout_window::handle_exit_requested(self, windows)
             }
             Message::SaveStateRequested(windows) => {
-                if self.save_state_enabled {
-                    self.save_state_to_disk(&windows);
-                } else {
-                    log::warn!(
-                        "SAVED_STATE SaveSkipped | reason=awaiting_corrupt_state_confirmation"
-                    );
-                }
+                app::layout_window::handle_save_state_requested(self, windows)
             }
-            Message::RestartRequested(Some(windows)) => {
-                if self.save_state_enabled {
-                    self.save_state_to_disk(&windows);
-                } else {
-                    log::warn!(
-                        "SAVED_STATE SaveSkipped | reason=awaiting_corrupt_state_confirmation"
-                    );
-                }
-                return self.restart();
+            Message::RestartRequested(windows) => {
+                app::layout_window::handle_restart_requested(self, windows)
             }
-            Message::RestartRequested(None) => {
-                self.confirm_dialog = None;
-
-                let mut active_windows = self
-                    .active_dashboard()
-                    .popout
-                    .keys()
-                    .copied()
-                    .collect::<Vec<window::Id>>();
-                active_windows.push(self.main_window.id);
-
-                return window::collect_window_specs(active_windows, |windows| {
-                    Message::RestartRequested(Some(windows))
-                });
-            }
-            Message::GoBack => {
-                let main_window = self.main_window.id;
-
-                if self.confirm_dialog.is_some() {
-                    self.confirm_dialog = None;
-                } else if self.sidebar.active_menu().is_some() {
-                    self.sidebar.set_menu(None);
-                } else {
-                    let dashboard = self.active_dashboard_mut();
-
-                    if dashboard.go_back(main_window) {
-                        return Task::none();
-                    } else if dashboard.focus.is_some() {
-                        dashboard.focus = None;
-                    } else {
-                        self.sidebar.hide_tickers_table();
-                    }
-                }
-            }
-            Message::ThemeSelected(theme) => {
-                self.theme = data::Theme(theme.clone());
-
-                let main_window = self.main_window.id;
-                self.active_dashboard_mut()
-                    .theme_updated(main_window, &theme);
-            }
-            Message::Dashboard {
-                layout_id: id,
-                event: msg,
-            } => {
-                let Some(active_layout) = self.layout_manager.active_layout_id() else {
-                    log::error!("No active layout to handle dashboard message");
-                    return Task::none();
-                };
-
-                let main_window = self.main_window;
-                let layout_id = id.unwrap_or(active_layout.unique);
-                if let Some(dashboard) = self.layout_manager.mut_dashboard(layout_id) {
-                    let (main_task, event) = dashboard.update(
-                        msg,
-                        &main_window,
-                        &layout_id,
-                        &self.data_sources,
-                        self.windowing_mode,
-                    );
-
-                    let additional_task = match event {
-                        Some(dashboard::Event::DistributeFetchedData {
-                            layout_id,
-                            pane_id,
-                            data,
-                            stream,
-                        }) => dashboard
-                            .distribute_fetched_data(main_window.id, pane_id, data, stream, false)
-                            .map(move |msg| Message::Dashboard {
-                                layout_id: Some(layout_id),
-                                event: msg,
-                            }),
-                        Some(dashboard::Event::Notification(toast)) => {
-                            self.notifications.push(toast);
-                            Task::none()
-                        }
-                        Some(dashboard::Event::ResolveStreams { pane_id, streams }) => {
-                            let tickers_info = self.sidebar.tickers_info();
-
-                            let resolved_streams =
-                                streams.into_iter().try_fold(vec![], |mut acc, persist| {
-                                    let resolver = |t: &exchange::Ticker| {
-                                        tickers_info.get(t).and_then(|opt| *opt)
-                                    };
-
-                                    match persist.into_stream_kinds(resolver) {
-                                        Ok(mut resolved) => {
-                                            acc.append(&mut resolved);
-                                            Ok(acc)
-                                        }
-                                        Err(err) => Err(err),
-                                    }
-                                });
-
-                            match resolved_streams {
-                                Ok(resolved) => {
-                                    if resolved.is_empty() {
-                                        Task::none()
-                                    } else {
-                                        dashboard
-                                            .resolve_streams(main_window.id, pane_id, resolved)
-                                            .map(move |msg| Message::Dashboard {
-                                                layout_id: None,
-                                                event: msg,
-                                            })
-                                    }
-                                }
-                                Err(err) => {
-                                    if self.sidebar.is_metadata_loading() {
-                                        // Metadata fetches are still in flight
-                                        log::debug!(
-                                            "Deferring stream resolution for pane {pane_id}: metadata still loading ({err})"
-                                        );
-                                    } else {
-                                        log::debug!("Blocking streams for pane {pane_id}: {err}");
-                                        dashboard.block_streams(
-                                            main_window.id,
-                                            pane_id,
-                                            format!("Metadata not available: {err}"),
-                                        );
-                                    }
-                                    Task::none()
-                                }
-                            }
-                        }
-                        Some(dashboard::Event::RequestPalette) => {
-                            let theme = self.theme.0.clone();
-
-                            let main_window = self.main_window.id;
-                            self.active_dashboard_mut()
-                                .theme_updated(main_window, &theme);
-
-                            Task::none()
-                        }
-                        None => Task::none(),
-                    };
-
-                    return main_task
-                        .map(move |msg| Message::Dashboard {
-                            layout_id: Some(layout_id),
-                            event: msg,
-                        })
-                        .chain(additional_task);
-                }
+            Message::GoBack => app::layout_window::handle_go_back(self),
+            Message::ThemeSelected(theme) => app::layout_window::handle_theme_selected(self, theme),
+            Message::Dashboard { layout_id, event } => {
+                app::layout_window::handle_dashboard_message(self, layout_id, event)
             }
             Message::RemoveNotification(index) => {
                 self.notifications.remove(index);
+                Task::none()
             }
             Message::StartupContinueWithDefault => {
                 self.save_state_enabled = true;
@@ -1181,554 +608,61 @@ impl Flowsurface {
                 self.notifications.push(Toast::warn(
                     "Default layout is active. The next save will overwrite saved-state.json; the backup remains available.",
                 ));
+                Task::none()
             }
             Message::StartupExitWithoutOverwrite => {
                 self.save_state_enabled = false;
                 power_guard::windows_power::cleanup();
-                return iced::exit();
+                iced::exit()
             }
-            Message::StartupWarningNoop => {}
-            Message::ConnectionOverlayNoop => {}
+            Message::StartupWarningNoop | Message::ConnectionOverlayNoop => Task::none(),
             Message::SetTimezone(tz) => {
                 self.timezone = tz;
+                Task::none()
             }
             Message::SetMetadataCaching(enabled) => {
                 self.sidebar.set_cache_enabled(enabled);
+                Task::none()
             }
             Message::RefreshMetadata => {
                 if let Some(task) = self.sidebar.force_refresh_metadata() {
-                    return task.map(Message::Sidebar);
+                    task.map(Message::Sidebar)
+                } else {
+                    Task::none()
                 }
             }
             Message::ScaleFactorChanged(value) => {
                 self.ui_scale_factor = value;
+                Task::none()
             }
             Message::InvalidateMarketDataCache => {
-                self.confirm_dialog = None;
-
-                let result = connector::persistent_cache::market_cache()
-                    .ok_or_else(|| "Market-data cache is unavailable".to_string())
-                    .and_then(|cache| cache.clear_all());
-                let gex_result = self
-                    .gex_coordinator
-                    .invalidate_persistent()
-                    .map_err(|error| error.to_string());
-
-                match result.and(gex_result) {
-                    Ok(()) => {
-                        self.layout_manager
-                            .iter_dashboards_mut()
-                            .for_each(|dashboard| {
-                                dashboard.invalidate_market_data_cache(&self.main_window);
-                            });
-                        self.notifications.push(Toast::info(
-                            "Market-data cache cleared. Charts are rebuilding from newest to oldest."
-                                .to_string(),
-                        ));
-                    }
-                    Err(error) => {
-                        log::error!("CACHE Clear Error | error={error}");
-                        self.notifications.push(Toast::error(format!(
-                            "Could not clear market-data cache: {error}"
-                        )));
-                    }
-                }
+                app::modals::handle_invalidate_market_data_cache(self)
             }
             Message::ToggleDebugTerminal(enabled) => {
-                return self
-                    .debug_terminal
-                    .toggle(enabled, self.windowing_mode)
-                    .map(Message::DebugTerminal);
+                app::modals::handle_toggle_debug_terminal(self, enabled)
             }
-            Message::DebugTerminal(message) => {
-                if matches!(message, debug_terminal::Message::OpenDataFolder) {
-                    if let Err(err) = data::open_data_folder() {
-                        self.notifications
-                            .push(Toast::error(format!("Failed to open data folder: {err}")));
-                    }
-                    return Task::none();
-                }
-                return self
-                    .debug_terminal
-                    .update(message)
-                    .map(Message::DebugTerminal);
-            }
+            Message::DebugTerminal(message) => app::modals::handle_debug_terminal(self, message),
             Message::ToggleDialogModal(dialog) => {
                 self.confirm_dialog = dialog;
+                Task::none()
             }
-            Message::Layouts(message) => {
-                let action = self.layout_manager.update(message);
-
-                match action {
-                    Some(modal::layout_manager::Action::Select(layout)) => {
-                        let active_popout_keys = self
-                            .active_dashboard()
-                            .popout
-                            .keys()
-                            .copied()
-                            .collect::<Vec<_>>();
-
-                        let window_tasks = Task::batch(
-                            active_popout_keys
-                                .iter()
-                                .map(|&popout_id| window::close::<window::Id>(popout_id))
-                                .collect::<Vec<_>>(),
-                        )
-                        .discard();
-
-                        let old_layout_id = self
-                            .layout_manager
-                            .active_layout_id()
-                            .as_ref()
-                            .map(|layout| layout.unique);
-
-                        return window::collect_window_specs(
-                            active_popout_keys,
-                            dashboard::Message::SavePopoutSpecs,
-                        )
-                        .map(move |msg| Message::Dashboard {
-                            layout_id: old_layout_id,
-                            event: msg,
-                        })
-                        .chain(window_tasks)
-                        .chain(self.load_layout(layout, self.main_window.id));
-                    }
-                    Some(modal::layout_manager::Action::Clone(id)) => {
-                        let manager = &mut self.layout_manager;
-
-                        let source_data = manager.get(id).map(|layout| {
-                            (
-                                layout.id.name.clone(),
-                                data::Dashboard::from(&layout.dashboard),
-                            )
-                        });
-
-                        if let Some((name, ser_dashboard)) = source_data {
-                            let new_uid = uuid::Uuid::new_v4();
-                            let new_layout = LayoutId {
-                                unique: new_uid,
-                                name: manager.ensure_unique_name(&name, new_uid),
-                            };
-                            let dashboard = layout::dashboard_from_data(ser_dashboard, new_uid);
-                            manager.insert_layout(new_layout, dashboard);
-                            self.notifications.push(Toast::info(
-                                "Current dashboard saved as a new template".to_string(),
-                            ));
-                        }
-                    }
-                    Some(modal::layout_manager::Action::CloneForMarket { source, ticker }) => {
-                        let Some(mut copied) = self
-                            .layout_manager
-                            .get(source)
-                            .map(|layout| data::Dashboard::from(&layout.dashboard))
-                        else {
-                            return Task::none();
-                        };
-                        let btc_reference = self
-                            .sidebar
-                            .tickers_info()
-                            .values()
-                            .filter_map(|info| *info)
-                            .filter(|info| {
-                                exchange::options::resolve_options_underlying(info.ticker)
-                                    == Some(exchange::options::OptionsUnderlying::Btc)
-                            })
-                            .min_by_key(|info| {
-                                let (symbol, _) = info.ticker.display_symbol_and_type();
-                                (
-                                    info.exchange() != ticker.exchange(),
-                                    symbol != "BTCUSDT",
-                                    symbol,
-                                )
-                            });
-                        let used_gex_fallback =
-                            layout::retarget_dashboard(&mut copied, ticker, btc_reference);
-                        let id = uuid::Uuid::new_v4();
-                        let (symbol, _) = ticker.ticker.display_symbol_and_type();
-                        let name = self.layout_manager.ensure_unique_name(&symbol, id);
-                        let dashboard = layout::dashboard_from_data(copied, id);
-                        self.layout_manager.insert_layout(
-                            LayoutId {
-                                unique: id,
-                                name: name.clone(),
-                            },
-                            dashboard,
-                        );
-                        self.notifications.push(Toast::info(if used_gex_fallback {
-                            format!(
-                                "Created {name} from the current dashboard. GEX defaults to BTC."
-                            )
-                        } else {
-                            format!("Created {name} from the current dashboard")
-                        }));
-                        return Task::done(Message::Layouts(
-                            modal::layout_manager::Message::SelectActive(id),
-                        ));
-                    }
-                    Some(modal::layout_manager::Action::Overwrite { source, target }) => {
-                        let dashboard = self
-                            .layout_manager
-                            .get(source)
-                            .map(|layout| data::Dashboard::from(&layout.dashboard));
-                        if let Some(dashboard) = dashboard
-                            && let Some(target_layout) = self.layout_manager.get_mut(target)
-                        {
-                            target_layout.dashboard =
-                                layout::dashboard_from_data(dashboard, target);
-                            self.notifications.push(Toast::info(format!(
-                                "Saved current dashboard to {}",
-                                target_layout.id.name
-                            )));
-                        }
-                    }
-                    Some(modal::layout_manager::Action::Export(id)) => {
-                        let result = self
-                            .layout_manager
-                            .get(id)
-                            .ok_or_else(|| "Template not found".to_string())
-                            .and_then(layout::export_template);
-                        let bytes = match result {
-                            Ok(bytes) => bytes,
-                            Err(error) => {
-                                self.notifications.push(Toast::error(error));
-                                return Task::none();
-                            }
-                        };
-                        let suggested_name = self
-                            .layout_manager
-                            .get(id)
-                            .map(|layout| template_file_name(&layout.id.name))
-                            .unwrap_or_else(|| "dashboard-template.json".to_string());
-                        return Task::perform(
-                            async move {
-                                let Some(file) = rfd::AsyncFileDialog::new()
-                                    .add_filter("FlowSurface template", &["json"])
-                                    .set_file_name(suggested_name)
-                                    .save_file()
-                                    .await
-                                else {
-                                    return Ok(None);
-                                };
-                                file.write(&bytes)
-                                    .await
-                                    .map_err(|error| error.to_string())?;
-                                Ok(Some(file.path().display().to_string()))
-                            },
-                            Message::TemplateExported,
-                        );
-                    }
-                    Some(modal::layout_manager::Action::Import) => {
-                        return Task::perform(
-                            async {
-                                let Some(file) = rfd::AsyncFileDialog::new()
-                                    .add_filter("FlowSurface template", &["json"])
-                                    .pick_file()
-                                    .await
-                                else {
-                                    return Ok(None);
-                                };
-                                Ok(Some(file.read().await))
-                            },
-                            Message::TemplateImported,
-                        );
-                    }
-                    None => {}
-                }
+            Message::Layouts(message) => app::layout_window::handle_layouts(self, message),
+            Message::TemplateImported(result) => {
+                app::layout_window::handle_template_imported(self, result)
             }
-            Message::TemplateImported(result) => match result {
-                Ok(Some(bytes)) => match layout::import_template(&bytes) {
-                    Ok(imported) => {
-                        let id = uuid::Uuid::new_v4();
-                        let name = self.layout_manager.ensure_unique_name(&imported.name, id);
-                        let dashboard = layout::dashboard_from_data(imported.dashboard, id);
-                        self.layout_manager.insert_layout(
-                            LayoutId {
-                                unique: id,
-                                name: name.clone(),
-                            },
-                            dashboard,
-                        );
-                        self.notifications
-                            .push(Toast::info(format!("Imported template {name}")));
-                    }
-                    Err(error) => self.notifications.push(Toast::error(error)),
-                },
-                Ok(None) => {}
-                Err(error) => self
-                    .notifications
-                    .push(Toast::error(format!("Could not import template: {error}"))),
-            },
-            Message::TemplateExported(result) => match result {
-                Ok(Some(path)) => self
-                    .notifications
-                    .push(Toast::info(format!("Template exported to {path}"))),
-                Ok(None) => {}
-                Err(error) => self
-                    .notifications
-                    .push(Toast::error(format!("Could not export template: {error}"))),
-            },
-            Message::AudioStream(message) => {
-                if let Some(event) = self.audio_stream.update(message) {
-                    match event {
-                        modal::audio::UpdateEvent::RetryFailed(err) => {
-                            self.notifications
-                                .push(Toast::error(format!("Audio still unavailable: {err}")));
-                        }
-                        modal::audio::UpdateEvent::RetrySucceeded => {
-                            self.notifications.push(Toast::info(
-                                "Audio output re-initialized successfully".to_string(),
-                            ));
-                        }
-                    }
-                }
+            Message::TemplateExported(result) => {
+                app::layout_window::handle_template_exported(self, result)
             }
-            Message::DataFolderRequested => {
-                if let Err(err) = data::open_data_folder() {
-                    self.notifications
-                        .push(Toast::error(format!("Failed to open data folder: {err}")));
-                }
-            }
-            Message::OpenUrlRequested(url) => {
-                if let Err(err) = data::open_url(url.as_ref()) {
-                    self.notifications
-                        .push(Toast::error(format!("Failed to open link: {err}")));
-                }
-            }
-            Message::ThemeEditor(msg) => {
-                let action = self.theme_editor.update(msg, &self.theme.clone().into());
-
-                match action {
-                    Some(modal::theme_editor::Action::Exit) => {
-                        self.sidebar.set_menu(Some(sidebar::Menu::Settings));
-                    }
-                    Some(modal::theme_editor::Action::UpdateTheme(theme)) => {
-                        self.theme = data::Theme(theme.clone());
-
-                        let main_window = self.main_window.id;
-                        self.active_dashboard_mut()
-                            .theme_updated(main_window, &theme);
-                    }
-                    None => {}
-                }
-            }
-            Message::NetworkEditor(msg) => {
-                let action = self.network_editor.update(msg);
-
-                match action {
-                    Some(network_editor::Action::ApplyProxy(ref proxy)) => {
-                        if let Some(proxy) = proxy {
-                            data::config::auth::save_proxy_auth(proxy);
-                        } else if let Some(ref old_proxy) = self.network_config.proxy {
-                            data::config::auth::delete_proxy_auth(old_proxy);
-                        }
-                        self.network_config.proxy = proxy.clone();
-
-                        self.confirm_dialog = Some(
-                            screen::ConfirmDialog::new(
-                                "Proxy changes saved. Restart now to apply?".to_string(),
-                                Box::new(Message::RestartRequested(None)),
-                            )
-                            .with_confirm_btn_text("Restart now".to_string()),
-                        );
-
-                        let main_window = self.main_window.id;
-                        let dashboard = self.active_dashboard_mut();
-
-                        let mut active_windows = dashboard
-                            .popout
-                            .keys()
-                            .copied()
-                            .collect::<Vec<window::Id>>();
-                        active_windows.push(main_window);
-
-                        return window::collect_window_specs(
-                            active_windows,
-                            Message::SaveStateRequested,
-                        );
-                    }
-                    Some(network_editor::Action::ApplyServerConfig {
-                        mode,
-                        url,
-                        auth_token,
-                    }) => {
-                        if let Some(ref url) = url
-                            && let Some(ref token) = auth_token
-                        {
-                            data::config::auth::save_server_token(url, token);
-                        } else if let Some(ref old_url) = self.network_config.server_url {
-                            data::config::auth::delete_server_token(old_url);
-                        }
-                        self.network_config.server_url = url;
-                        self.network_config.server_auth_token = auth_token;
-                        self.network_config.trade_fetch_mode = mode;
-
-                        self.confirm_dialog = Some(
-                            screen::ConfirmDialog::new(
-                                "Trade fetch mode changed. Restart now to apply?".to_string(),
-                                Box::new(Message::RestartRequested(None)),
-                            )
-                            .with_confirm_btn_text("Restart now".to_string()),
-                        );
-
-                        let main_window = self.main_window.id;
-                        let mut active_windows = self
-                            .active_dashboard()
-                            .popout
-                            .keys()
-                            .copied()
-                            .collect::<Vec<window::Id>>();
-                        active_windows.push(main_window);
-
-                        return window::collect_window_specs(
-                            active_windows,
-                            Message::SaveStateRequested,
-                        );
-                    }
-                    Some(network_editor::Action::RequestQuantWheelCode(email)) => {
-                        let Some(client) = self.quantwheel_gex_client.clone() else {
-                            return Task::done(Message::NetworkEditor(
-                                network_editor::Message::QuantWheel(
-                                    network_editor::QuantWheelMsg::CodeRequested(Err(
-                                        "QuantWheel client is unavailable".to_owned(),
-                                    )),
-                                ),
-                            ));
-                        };
-                        return Task::perform(
-                            async move {
-                                client
-                                    .request_login_code(&email)
-                                    .await
-                                    .map_err(|error| error.to_string())
-                            },
-                            |result| {
-                                Message::NetworkEditor(network_editor::Message::QuantWheel(
-                                    network_editor::QuantWheelMsg::CodeRequested(result),
-                                ))
-                            },
-                        );
-                    }
-                    Some(network_editor::Action::VerifyQuantWheelCode { email, code }) => {
-                        let Some(client) = self.quantwheel_gex_client.clone() else {
-                            return Task::done(Message::NetworkEditor(
-                                network_editor::Message::QuantWheel(
-                                    network_editor::QuantWheelMsg::LoginCompleted(Err(
-                                        "QuantWheel client is unavailable".to_owned(),
-                                    )),
-                                ),
-                            ));
-                        };
-                        return Task::perform(
-                            async move {
-                                client
-                                    .verify_login_code(&email, &code)
-                                    .await
-                                    .map_err(|error| error.to_string())
-                            },
-                            |result| {
-                                Message::NetworkEditor(network_editor::Message::QuantWheel(
-                                    network_editor::QuantWheelMsg::LoginCompleted(result),
-                                ))
-                            },
-                        );
-                    }
-                    Some(network_editor::Action::QuantWheelSessionChanged(session_cookie)) => {
-                        if let Some(cookie) = session_cookie.as_deref() {
-                            data::config::auth::save_quantwheel_session(cookie);
-                        } else {
-                            data::config::auth::delete_quantwheel_session();
-                        }
-                        self.network_config.quantwheel_session_cookie = session_cookie.clone();
-                        self.quantwheel_gex_client =
-                            exchange::options::quantwheel::QuantWheelGexClient::new(
-                                self.network_config.proxy.as_ref(),
-                                session_cookie.as_deref(),
-                            )
-                            .map_err(|error| {
-                                log::error!(
-                                    "QuantWheel GEX client reinitialization failed: {error}"
-                                );
-                                error
-                            })
-                            .ok();
-                        self.gex_coordinator.reconnect();
-                    }
-                    Some(network_editor::Action::Exit) => {
-                        self.sidebar.set_menu(Some(sidebar::Menu::Settings));
-                    }
-                    None => {}
-                }
-            }
-            Message::Sidebar(message) => {
-                let (task, action) = self.sidebar.update(message);
-
-                match action {
-                    Some(dashboard::sidebar::Action::MenuChanged(Some(sidebar::Menu::Network))) => {
-                        self.network_editor = NetworkEditor::new(
-                            &self.network_config,
-                            self.network_editor.pending_apply().cloned(),
-                        );
-                    }
-                    Some(dashboard::sidebar::Action::MenuChanged(_)) => {}
-                    Some(dashboard::sidebar::Action::AddViewSelected(kind)) => {
-                        let handles = self.data_sources.exchange.clone();
-                        let main_window = self.main_window.id;
-                        return self
-                            .active_dashboard_mut()
-                            .add_view(&handles, main_window, kind)
-                            .map(|event| Message::Dashboard {
-                                layout_id: None,
-                                event,
-                            });
-                    }
-                    Some(dashboard::sidebar::Action::TickerSelected(ticker_info, content)) => {
-                        let main_window_id = self.main_window.id;
-                        let handles = self.data_sources.exchange.clone();
-
-                        let task = {
-                            if let Some(kind) = content {
-                                self.active_dashboard_mut().init_focused_pane(
-                                    &handles,
-                                    main_window_id,
-                                    ticker_info,
-                                    kind,
-                                )
-                            } else {
-                                self.active_dashboard_mut().switch_tickers_in_group(
-                                    &handles,
-                                    main_window_id,
-                                    ticker_info,
-                                )
-                            }
-                        };
-
-                        return task.map(move |msg| Message::Dashboard {
-                            layout_id: None,
-                            event: msg,
-                        });
-                    }
-                    Some(dashboard::sidebar::Action::ErrorOccurred(err)) => {
-                        self.notifications.push(Toast::error(err.to_string()));
-                    }
-                    None => {}
-                }
-
-                return task.map(Message::Sidebar);
-            }
+            Message::AudioStream(message) => app::modals::handle_audio_stream(self, message),
+            Message::DataFolderRequested => app::modals::handle_data_folder_requested(self),
+            Message::OpenUrlRequested(url) => app::modals::handle_open_url_requested(self, url),
+            Message::ThemeEditor(msg) => app::modals::handle_theme_editor(self, msg),
+            Message::NetworkEditor(msg) => app::modals::handle_network_editor(self, msg),
+            Message::Sidebar(message) => app::modals::handle_sidebar(self, message),
             Message::ApplyVolumeSizeUnit(pref) => {
-                self.volume_size_unit = pref;
-                self.confirm_dialog = None;
-
-                let mut active_windows: Vec<window::Id> =
-                    self.active_dashboard().popout.keys().copied().collect();
-                active_windows.push(self.main_window.id);
-
-                return window::collect_window_specs(active_windows, |windows| {
-                    Message::RestartRequested(Some(windows))
-                });
+                app::layout_window::handle_apply_volume_size_unit(self, pref)
             }
         }
-        Task::none()
     }
 
     fn startup_dependencies_ready(&self) -> bool {
