@@ -13,7 +13,8 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARK
 | M1 | Branch setup, architecture documentation, characterization tests and release performance baseline | Docs, integration tests, doctests, zero-dependency release benchmarks | Full quality gate passes, benchmarks recorded, branch history clean | Done |
 | M2 | Exchange layer generalization and hot-path optimization | Shared `DepthSyncMachine` with venue policies, deduplicated interval parsing and `AdapterHandles` dispatch, bounded-channel drop telemetry, measured `depth`/`DeOrder` hot-path optimization | Unit tests + characterization tests pass in both feature configs; clippy/fmt clean; before/after benchmarks recorded | Done |
 | M3 | Data crate decomposition and GEX hot-path optimization | Split `data/src/chart/gex.rs` into `chart/gex/` modules; extract saved-state persistence, migration/sanitization and cleanup into `persistence/`; optimize the GEX scenario hot path with measured results | Public `data` exports/import paths preserved; saved-state v1/backup semantics unchanged; fmt/clippy/tests/doctests clean; before/after benchmarks recorded and docs updated | Done |
-| M4 | Application loop and routing decomposition | Message-family handlers in `src/app/`, dashboard ingest/streams/backfill/tick modules, stream-to-pane routing index, event-driven ticks | Tick and event benchmarks improve; integration tests pass; no UI regressions | Planned |
+| M4 | Kline chart and overlay modularization | Extract FlowDepth GEX, VWAP and Session Profile overlays from `src/chart/kline.rs` (8,104 LOC) into `src/chart/kline/overlay/{mod,gex,vwap,session_profile}.rs` (2,553 LOC); keep `src/chart/kline.rs` at its upstream path; replace raw parameter bags with shared render contexts | Public kline APIs unchanged; existing kline tests pass; fmt/clippy clean; overlay `too_many_arguments` allows removed | Done |
+| M4b | Application loop and routing decomposition | Message-family handlers in `src/app/`, dashboard ingest/streams/backfill/tick modules, stream-to-pane routing index, event-driven ticks | Tick and event benchmarks improve; integration tests pass; no UI regressions | Planned |
 | M5 | Data pipeline, cache and persistence hardening | Off-UI-thread redb/GEX persistence, explicit channel backpressure policy, debounced GEX writes, cache invalidation tests | Persistence tests pass; UI-thread blocking removed; throughput benchmarks recorded | Planned |
 | M6 | Upstream compatibility and merge automation | Upstream seam inventory, conflict playbook, port of outstanding upstream features, compatibility fixture tests | Documented merge procedure; upstream sync dry-run succeeds; compatible saved state and cache | Planned |
 | M7 | Hardening, observability and release qualification | Performance regression gates, expanded CI (Windows/macOS quality jobs), fuzz/property tests, final docs cleanup | CI green on all platforms; benchmark thresholds enforced; release checklist complete | Planned |
@@ -72,6 +73,27 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARK
       `--all-features` and `-D warnings`, doctests with `TEMP`/`TMP=target/tmp`, and the
       `domain_hotpaths` release benchmark.
 
+## Milestone 4 — detailed checklist
+
+- [x] Extract GEX overlay construction, drawing, tooltips, markers, hit-testing and unit tests
+      into `src/chart/kline/overlay/gex.rs`, with `overlay::gex` delegation calls in
+      `KlineChart::draw` (`51dc592`).
+- [x] Extract VWAP session calculation, drawing and `vwap_required_from` fetch helper into
+      `src/chart/kline/overlay/vwap.rs`, and Session Profile calculation/drawing (session and
+      fixed-range volume profiles) into `src/chart/kline/overlay/session_profile.rs`.
+- [x] Add shared `OverlayViewport`, `ChartMapping` and `align_session_start` helpers in
+      `src/chart/kline/overlay/mod.rs`, plus GEX, tooltip and session-profile render context
+      structs; remove 10 `#[allow(clippy::too_many_arguments)]` attributes (the remaining one
+      is the non-overlay volume-bubble builder).
+- [x] Keep `src/chart/kline.rs` at its upstream path (submodules under `src/chart/kline/`),
+      reducing it from 8,104 to 5,680 lines; overlay modules total 2,553 lines (`gex.rs`
+      1,696, `session_profile.rs` 548, `vwap.rs` 191, `mod.rs` 118).
+- [x] Add focused unit tests for the shared viewport/mapping/session helpers and a session
+      profile bin/value-area/VWAP test; keep all existing kline, GEX and VWAP tests passing.
+- [x] Run the quality gate: `cargo fmt --all -- --check`, clippy with `--tests --all-features
+      --locked -- -D warnings`, and `cargo test --bin flowsurface --all-features --locked kline`
+      (53 tests pass).
+
 ## Decisions
 
 | ID | Date | Decision | Rationale |
@@ -92,6 +114,7 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARK
 | D14 | 2026-12-22 | GEX is split by concern (`types`, `config`, `calc`, `metrics`, `flows`, `proxy`, `zones`) with `mod.rs` re-exporting every former public item | Keeps the single-file `gex.rs` split reviewable without changing any downstream import path |
 | D15 | 2026-12-22 | Saved-state IO, migrations/sanitization, backups and cleanup live in a private `persistence` module with root `data::*` re-exports; tests stay alongside persistence | Separates storage concerns from the crate root while preserving `saved-state.json` v1 and backup behavior |
 | D16 | 2026-12-22 | GEX scenario evaluation prepares per-contract Black-Scholes terms once and evaluates each grid price with a single `ln(price)`; gamma/vega share one Black-Scholes pass | Removes O(points x contracts) repeated `sqrt`/`ln`/validation work (~1M calls for 1000 strikes x 512 samples) while keeping validation and numerical results within existing tolerances |
+| D17 | 2026-12-23 | Keep `src/chart/kline.rs` at its existing path and add `mod overlay` submodules under `src/chart/kline/overlay/`; FlowDepth overlays take shared viewport/mapping/render context structs | Preserves upstream rename/merge history for `kline.rs` while isolating FlowDepth-specific overlays and removing `too_many_arguments` parameter bags |
 
 ## Open questions and follow-ups
 
@@ -113,3 +136,7 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARK
   saved-state persistence/migration/cleanup extracted to `data/src/persistence/` (`f45bdcb`),
   GEX scenario/Black-Scholes hot-path optimization (`8ec2af5`, about 2.2x faster on
   `gex_snapshot_compute`), and M3 benchmark comparison in [BENCHMARKS.md](BENCHMARKS.md).
+- 2026-12-23 — M4 done: FlowDepth GEX, VWAP and Session Profile overlays extracted from
+  `src/chart/kline.rs` (8,104 → 5,680 LOC) into `src/chart/kline/overlay/` (2,553 LOC),
+  with shared viewport/mapping/render contexts, relocated overlay tests and 10
+  `too_many_arguments` allows removed.
