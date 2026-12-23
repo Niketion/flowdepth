@@ -4,12 +4,16 @@ use exchange::{
     options::{OptionsUnderlying, RawOptionChainSnapshot, gex_monitor::GexProxyHistoryPoint},
 };
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use super::fetch::OptionsChainKey;
 
 const CACHE_SCHEMA: u32 = 1;
 pub(super) const CACHE_FILENAME: &str = "gex_option_chain_v1.json";
+pub const PERSISTENT_SAVE_DEBOUNCE_MS: u64 = 1_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub struct DerivedGexSeriesKey {
@@ -73,7 +77,45 @@ pub(super) fn legacy_series_cache_key(key: DerivedGexSeriesKey) -> String {
 #[derive(Debug, Serialize, Deserialize)]
 struct StoredCache {
     schema: u32,
-    snapshots: Vec<RawOptionChainSnapshot>,
+    snapshots: Vec<Arc<RawOptionChainSnapshot>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingGexSave {
+    revision: u64,
+    path: PathBuf,
+    snapshots: Vec<Arc<RawOptionChainSnapshot>>,
+}
+
+impl PendingGexSave {
+    pub(super) fn new(
+        revision: u64,
+        path: PathBuf,
+        snapshots: Vec<Arc<RawOptionChainSnapshot>>,
+    ) -> Self {
+        Self {
+            revision,
+            path,
+            snapshots,
+        }
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub(super) fn write_inner(&self) -> std::io::Result<()> {
+        save_persistent_snapshots(&self.path, &self.snapshots)
+    }
+
+    pub async fn write(self) -> std::io::Result<()> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(self.write_inner());
+        });
+        rx.await
+            .map_err(|_| std::io::Error::other("GEX persistence worker failed"))?
+    }
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -88,7 +130,7 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(temporary, path)
 }
 
-pub(super) fn load_persistent_snapshots(path: &Path) -> Vec<RawOptionChainSnapshot> {
+pub(super) fn load_persistent_snapshots(path: &Path) -> Vec<Arc<RawOptionChainSnapshot>> {
     let Ok(bytes) = std::fs::read(path) else {
         return Vec::new();
     };
@@ -102,13 +144,13 @@ pub(super) fn load_persistent_snapshots(path: &Path) -> Vec<RawOptionChainSnapsh
     stored.snapshots
 }
 
-pub(super) fn save_persistent_snapshots(
+fn save_persistent_snapshots(
     path: &Path,
-    snapshots: Vec<RawOptionChainSnapshot>,
+    snapshots: &[Arc<RawOptionChainSnapshot>],
 ) -> std::io::Result<()> {
     let stored = StoredCache {
         schema: CACHE_SCHEMA,
-        snapshots,
+        snapshots: snapshots.to_vec(),
     };
     let bytes = serde_json::to_vec(&stored).map_err(std::io::Error::other)?;
     atomic_write(path, &bytes)

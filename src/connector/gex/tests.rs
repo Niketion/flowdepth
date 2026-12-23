@@ -704,6 +704,10 @@ fn persistent_snapshot_loads_stale_and_refreshes_with_consumer() {
         },
         now,
     );
+    let due = now.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS);
+    let save = first.take_persistent_save(due).expect("due save");
+    save.write_inner().expect("persist snapshot");
+    first.complete_persistent_save(save.revision(), Ok(()), due);
     let mut restored = GexDataCoordinator::new(path.clone());
     assert_eq!(
         restored.freshness(OptionsUnderlying::Btc, now),
@@ -714,6 +718,66 @@ fn persistent_snapshot_loads_stale_and_refreshes_with_consumer() {
         restored.due_fetches(now, true).as_slice(),
         [GexFetchKind::Instruments(_)]
     ));
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn persistent_save_is_debounced_coalesced_and_atomic() {
+    let path = std::env::temp_dir().join(format!(
+        "flowsurface-gex-debounced-{}.json",
+        uuid::Uuid::new_v4()
+    ));
+    let now = UnixMs::new(1_800_000_000_000);
+    let key = OptionsChainKey::deribit(OptionsUnderlying::Btc);
+    let mut value = GexDataCoordinator::new(path.clone());
+    value.complete(
+        GexFetchResult::Snapshot {
+            key,
+            result: Ok(snapshot(now)),
+        },
+        now,
+    );
+    assert!(!path.exists());
+    assert!(
+        value
+            .take_persistent_save(now.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS - 1))
+            .is_none()
+    );
+
+    let second = now.saturating_add(400);
+    value.complete(
+        GexFetchResult::Snapshot {
+            key,
+            result: Ok(snapshot(second)),
+        },
+        second,
+    );
+    assert!(
+        value
+            .take_persistent_save(now.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS))
+            .is_none()
+    );
+    let due = second.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS);
+    let save = value.take_persistent_save(due).expect("coalesced save");
+    assert!(value.take_persistent_save(due).is_none());
+    save.write_inner().expect("atomic persistence");
+    assert!(!path.with_extension("tmp").exists());
+    let bytes = std::fs::read(&path).expect("saved snapshot");
+    let json: serde_json::Value = serde_json::from_slice(&bytes).expect("valid json");
+    assert_eq!(json["schema"], 1);
+    assert_eq!(json["snapshots"].as_array().expect("snapshots").len(), 1);
+    value.complete_persistent_save(save.revision(), Ok(()), due);
+    assert!(
+        value
+            .take_persistent_save(due.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS))
+            .is_none()
+    );
+
+    let mut restored = GexDataCoordinator::new(path.clone());
+    assert_eq!(
+        restored.freshness(OptionsUnderlying::Btc, second),
+        GexFreshness::Stale
+    );
     let _ = std::fs::remove_file(path);
 }
 

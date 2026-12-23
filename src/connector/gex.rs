@@ -21,4 +21,6 @@ pub use fetch::{
     execute_proxy_fetch, execute_quantwheel_fetch,
 };
 #[allow(unused_imports)]
-pub use persistence::{DerivedGexSeriesKey, series_cache_key};
+pub use persistence::{
+    DerivedGexSeriesKey, PERSISTENT_SAVE_DEBOUNCE_MS, PendingGexSave, series_cache_key,
+};

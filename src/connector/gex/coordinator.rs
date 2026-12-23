@@ -25,9 +25,9 @@ use super::fetch::{
     expiry_filter_days,
 };
 use super::persistence::{
-    CACHE_FILENAME, DerivedGexSeriesKey, derive_cache_key, legacy_series_cache_key,
-    load_persistent_snapshots, normalize_proxy_points, proxy_cache_key, save_persistent_snapshots,
-    series_cache_key,
+    CACHE_FILENAME, DerivedGexSeriesKey, PERSISTENT_SAVE_DEBOUNCE_MS, PendingGexSave,
+    derive_cache_key, legacy_series_cache_key, load_persistent_snapshots, normalize_proxy_points,
+    proxy_cache_key, series_cache_key,
 };
 
 const FAILURE_BACKOFF_BASE_MS: u64 = 5_000;
@@ -153,6 +153,10 @@ pub struct GexDataCoordinator {
     next_revision: u64,
     cache_path: PathBuf,
     persist_heatmap: bool,
+    persistent_revision: u64,
+    persistent_saved_revision: u64,
+    persistent_dirty_since: Option<UnixMs>,
+    persistent_in_flight: Option<u64>,
 }
 
 impl Default for GexDataCoordinator {
@@ -207,6 +211,10 @@ impl GexDataCoordinator {
             next_revision: 1,
             cache_path,
             persist_heatmap,
+            persistent_revision: 0,
+            persistent_saved_revision: 0,
+            persistent_dirty_since: None,
+            persistent_in_flight: None,
         };
         coordinator.load_persistent();
         for underlying in OptionsUnderlying::ALL {
@@ -1207,9 +1215,8 @@ impl GexDataCoordinator {
                         self.derived_snapshots
                             .retain(|derived, _| derived.chain != key);
                         self.failures.remove(&key);
-                        if let Err(error) = self.save_persistent() {
-                            log::warn!("GEX cache write failed: {error}");
-                        }
+                        self.persistent_revision = self.persistent_revision.saturating_add(1);
+                        self.persistent_dirty_since = Some(now);
                     }
                     Ok(_) => self.record_failure(key, "empty option chain".into(), now),
                     Err(error) => self.record_failure(key, error, now),
@@ -1416,10 +1423,83 @@ impl GexDataCoordinator {
         self.derived_snapshots.clear();
         self.derived_history.clear();
         self.loaded_history.clear();
+        self.persistent_saved_revision = self.persistent_revision;
+        self.persistent_dirty_since = None;
+        self.persistent_in_flight = None;
         if self.cache_path.exists() {
             std::fs::remove_file(&self.cache_path)?;
         }
         Ok(())
+    }
+
+    /// Returns a background save request once the debounce interval elapses.
+    pub fn take_persistent_save(&mut self, now: UnixMs) -> Option<PendingGexSave> {
+        if self.persistent_in_flight.is_some()
+            || self.persistent_revision <= self.persistent_saved_revision
+        {
+            return None;
+        }
+        let dirty_since = self.persistent_dirty_since?;
+        if now.saturating_diff(dirty_since) < PERSISTENT_SAVE_DEBOUNCE_MS {
+            return None;
+        }
+        let revision = self.persistent_revision;
+        let snapshots = self
+            .raw_snapshots
+            .values()
+            .map(|cached| cached.value.clone())
+            .collect();
+        self.persistent_in_flight = Some(revision);
+        Some(PendingGexSave::new(
+            revision,
+            self.cache_path.clone(),
+            snapshots,
+        ))
+    }
+
+    pub fn complete_persistent_save(
+        &mut self,
+        revision: u64,
+        result: Result<(), String>,
+        now: UnixMs,
+    ) {
+        if self.persistent_in_flight == Some(revision) {
+            self.persistent_in_flight = None;
+        }
+        match result {
+            Ok(()) => {
+                self.persistent_saved_revision = self.persistent_saved_revision.max(revision);
+                if self.persistent_revision <= self.persistent_saved_revision {
+                    self.persistent_dirty_since = None;
+                }
+                if self.raw_snapshots.is_empty() {
+                    let _ = std::fs::remove_file(&self.cache_path);
+                }
+            }
+            Err(error) => {
+                log::warn!("GEX cache write failed: {error}");
+                self.persistent_dirty_since = Some(now);
+            }
+        }
+    }
+
+    pub fn flush_persistent(&mut self) -> std::io::Result<()> {
+        if self.persistent_revision <= self.persistent_saved_revision {
+            return Ok(());
+        }
+        let revision = self.persistent_revision;
+        let snapshots = self
+            .raw_snapshots
+            .values()
+            .map(|cached| cached.value.clone())
+            .collect();
+        let result =
+            PendingGexSave::new(revision, self.cache_path.clone(), snapshots).write_inner();
+        if result.is_ok() {
+            self.persistent_saved_revision = revision;
+            self.persistent_dirty_since = None;
+        }
+        result
     }
 
     fn record_failure(&mut self, key: OptionsChainKey, error: Arc<str>, now: UnixMs) {
@@ -1456,21 +1536,12 @@ impl GexDataCoordinator {
                 key,
                 CachedRawSnapshot {
                     received_at: snapshot.observed_at,
-                    value: Arc::new(snapshot),
+                    value: snapshot,
                     revision,
                     loaded_from_disk: true,
                 },
             );
         }
-    }
-
-    fn save_persistent(&self) -> std::io::Result<()> {
-        let snapshots = self
-            .raw_snapshots
-            .values()
-            .map(|cached| (*cached.value).clone())
-            .collect();
-        save_persistent_snapshots(&self.cache_path, snapshots)
     }
 }
 

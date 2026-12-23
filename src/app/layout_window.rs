@@ -68,6 +68,12 @@ pub(crate) fn handle_window_event(app: &mut Flowsurface, event: window::Event) -
     Task::none()
 }
 
+fn flush_persistent_cache(app: &mut Flowsurface) {
+    if let Err(error) = app.gex_coordinator.flush_persistent() {
+        log::warn!("GEX cache flush failed: {error}");
+    }
+}
+
 pub(crate) fn handle_exit_requested(
     app: &mut Flowsurface,
     windows: HashMap<window::Id, WindowSpec>,
@@ -77,6 +83,7 @@ pub(crate) fn handle_exit_requested(
     } else {
         log::warn!("SAVED_STATE SaveSkipped | reason=awaiting_corrupt_state_confirmation");
     }
+    flush_persistent_cache(app);
     power_guard::windows_power::cleanup();
     iced::exit()
 }
@@ -104,6 +111,7 @@ pub(crate) fn handle_restart_requested(
             } else {
                 log::warn!("SAVED_STATE SaveSkipped | reason=awaiting_corrupt_state_confirmation");
             }
+            flush_persistent_cache(app);
             app.restart()
         }
         None => {

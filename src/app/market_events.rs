@@ -170,6 +170,32 @@ pub(crate) fn handle_gex_fetch_completed(
     let now = exchange::UnixMs::now();
     app.gex_coordinator.complete(completion, now);
     app.sync_gex_dashboard(now);
+    schedule_persistent_save(app, now)
+}
+
+pub(crate) fn schedule_persistent_save(
+    app: &mut Flowsurface,
+    now: exchange::UnixMs,
+) -> Task<Message> {
+    let Some(save) = app.gex_coordinator.take_persistent_save(now) else {
+        return Task::none();
+    };
+    let revision = save.revision();
+    Task::perform(save.write(), move |result| {
+        Message::GexPersistentSaveCompleted {
+            revision,
+            result: result.map_err(|error| error.to_string()),
+        }
+    })
+}
+
+pub(crate) fn handle_gex_persistent_save_completed(
+    app: &mut Flowsurface,
+    revision: u64,
+    result: Result<(), String>,
+) -> Task<Message> {
+    app.gex_coordinator
+        .complete_persistent_save(revision, result, exchange::UnixMs::now());
     Task::none()
 }
 

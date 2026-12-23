@@ -77,14 +77,16 @@ pub(crate) fn handle(app: &mut Flowsurface, now: Instant) -> Task<Message> {
         Task::none()
     };
 
+    let gex_now = exchange::UnixMs::now();
+    let gex_persist_task = crate::app::market_events::schedule_persistent_save(app, gex_now);
+
     // Keep WS subscriptions alive so their reconnect loop can run,
     // but freeze chart timers/fetch scheduling while offline. The
     // reconnect transition performs the missing-range backfill.
     if app.market_connectivity.overlay_visible() {
-        return Task::batch([connectivity_task, startup_task]);
+        return Task::batch([connectivity_task, startup_task, gex_persist_task]);
     }
 
-    let gex_now = exchange::UnixMs::now();
     let gex_tasks = if let Some(client) = app.deribit_options_client.clone() {
         app.gex_coordinator
             .due_fetches(gex_now, true)
@@ -180,13 +182,18 @@ pub(crate) fn handle(app: &mut Flowsurface, now: Instant) -> Task<Message> {
         });
 
     Task::batch(
-        [connectivity_task, chart_tick, startup_task]
-            .into_iter()
-            .chain(gex_tasks)
-            .chain(proxy_tasks)
-            .chain(quantwheel_tasks)
-            .chain(derive_instrument_tasks)
-            .chain(derive_trade_tasks)
-            .collect::<Vec<_>>(),
+        [
+            connectivity_task,
+            chart_tick,
+            startup_task,
+            gex_persist_task,
+        ]
+        .into_iter()
+        .chain(gex_tasks)
+        .chain(proxy_tasks)
+        .chain(quantwheel_tasks)
+        .chain(derive_instrument_tasks)
+        .chain(derive_trade_tasks)
+        .collect::<Vec<_>>(),
     )
 }
