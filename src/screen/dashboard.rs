@@ -3,7 +3,10 @@ pub mod panel;
 pub mod sidebar;
 pub mod tickers_table;
 
+mod stream_index;
+
 pub use sidebar::Sidebar;
+use stream_index::{PaneKey, StreamIndex, ready_streams};
 
 use super::DashboardError;
 use crate::{
@@ -92,6 +95,7 @@ pub struct Dashboard {
     pub focus: Option<(window::Id, pane_grid::Pane)>,
     pub popout: HashMap<window::Id, (pane_grid::State<pane::State>, WindowSpec)>,
     pub streams: UniqueStreams,
+    stream_index: StreamIndex,
     layout_id: uuid::Uuid,
     /// Last live timestamp received per stream (trades & klines only).
     /// Used for historical gap backfill after WS disconnects.
@@ -131,6 +135,7 @@ impl Default for Dashboard {
             panes: pane_grid::State::with_configuration(Self::default_pane_config()),
             focus: None,
             streams: UniqueStreams::default(),
+            stream_index: StreamIndex::default(),
             popout: HashMap::new(),
             layout_id: uuid::Uuid::new_v4(),
             last_live_t: HashMap::new(),
@@ -614,17 +619,20 @@ impl Dashboard {
             );
         }
 
-        Self {
+        let mut dashboard = Self {
             panes,
             focus: None,
             streams: UniqueStreams::default(),
+            stream_index: StreamIndex::default(),
             popout,
             layout_id,
             last_live_t: HashMap::new(),
             pending_backfills: HashMap::new(),
             backfill_handles: Vec::new(),
             pending_disconnect: None,
-        }
+        };
+        dashboard.sync_stream_index_from_panes();
+        dashboard
     }
 
     pub fn load_layout(
@@ -746,6 +754,7 @@ impl Dashboard {
                 pane::Message::PaneDragged(event) => {
                     if let pane_grid::DragEvent::Dropped { pane, target } = event {
                         self.panes.drop(pane, target);
+                        return (self.refresh_streams(main_window.id), None);
                     }
                 }
                 pane::Message::SplitPane(axis, pane) => {
@@ -764,6 +773,7 @@ impl Dashboard {
                 pane::Message::ClosePane(pane) => {
                     if let Some((_, sibling)) = self.panes.close(pane) {
                         self.focus = Some((window, sibling));
+                        return (self.refresh_streams(main_window.id), None);
                     }
                 }
                 pane::Message::MaximizePane(pane) => {
@@ -910,13 +920,13 @@ impl Dashboard {
                         }
                     }
                     if let Some(state) = self.get_mut_pane(main_window.id, window, pane) {
-                        let Some(effect) = state.update(local) else {
-                            return (Task::none(), None);
-                        };
-
+                        let effect = state.update(local);
                         let task = match effect {
-                            pane::Effect::RefreshStreams => self.refresh_streams(main_window.id),
-                            pane::Effect::RequestFetch(reqs) => {
+                            None => Task::none(),
+                            Some(pane::Effect::RefreshStreams) => {
+                                self.refresh_streams(main_window.id)
+                            }
+                            Some(pane::Effect::RequestFetch(reqs)) => {
                                 let pane_id = state.unique_id();
                                 let ready_streams = state
                                     .streams
@@ -953,22 +963,22 @@ impl Dashboard {
                                 .map(Message::from)
                                 .chain(self.refresh_streams(main_window.id))
                             }
-                            pane::Effect::SwitchTickersInGroup(ticker_info) => {
+                            Some(pane::Effect::SwitchTickersInGroup(ticker_info)) => {
                                 self.switch_tickers_in_group(handles, main_window.id, ticker_info)
                             }
-                            pane::Effect::ScrollNews(id) => {
-                                return (
-                                    iced::widget::operation::snap_to(
-                                        id,
-                                        iced::widget::scrollable::RelativeOffset { x: 0.0, y: 0.0 },
-                                    ),
-                                    None,
-                                );
-                            }
-                            pane::Effect::FocusWidget(id) => {
-                                return (iced::widget::operation::focus(id), None);
+                            Some(pane::Effect::ScrollNews(id)) => iced::widget::operation::snap_to(
+                                id,
+                                iced::widget::scrollable::RelativeOffset { x: 0.0, y: 0.0 },
+                            ),
+                            Some(pane::Effect::FocusWidget(id)) => {
+                                iced::widget::operation::focus(id)
                             }
                         };
+                        let streams_changed =
+                            self.sync_pane_stream_index(main_window.id, window, pane);
+                        if streams_changed {
+                            let _ = self.refresh_streams(main_window.id);
+                        }
                         return (task, None);
                     }
                 }
@@ -1142,6 +1152,7 @@ impl Dashboard {
 
             let (state, id) = pane_grid::State::new(pane);
             self.popout.insert(window, (state, WindowSpec::default()));
+            let _ = self.refresh_streams(main_window.id);
 
             return task.then(move |window| {
                 Task::done(Message::Pane(window, pane::Message::PaneClicked(id)))
@@ -1159,8 +1170,9 @@ impl Dashboard {
                 .and_then(|(mut panes, _)| panes.panes.remove(&pane))
         {
             let task = self.new_pane(pane_grid::Axis::Horizontal, main_window, Some(pane_state));
+            let refresh = self.refresh_streams(main_window.id);
 
-            return Task::batch(vec![window::close(window), task]);
+            return Task::batch(vec![window::close(window), task, refresh]);
         }
 
         Task::none()
@@ -1240,6 +1252,43 @@ impl Dashboard {
                     .iter_mut()
                     .map(|(pane, state)| (*window_id, *pane, state))
             }))
+    }
+
+    fn sync_stream_index_from_panes(&mut self) {
+        let Self {
+            panes,
+            popout,
+            stream_index,
+            ..
+        } = self;
+        stream_index.reconcile_panes(
+            panes
+                .iter()
+                .map(|(pane, state)| (PaneKey::main(*pane), ready_streams(&state.streams)))
+                .chain(popout.iter().flat_map(|(window, (panes, _))| {
+                    let window = *window;
+                    panes.iter().map(move |(pane, state)| {
+                        (
+                            PaneKey::popout(window, *pane),
+                            ready_streams(&state.streams),
+                        )
+                    })
+                })),
+        );
+    }
+
+    fn sync_pane_stream_index(
+        &mut self,
+        main_window: window::Id,
+        window: window::Id,
+        pane: pane_grid::Pane,
+    ) -> bool {
+        let key = PaneKey::from_window(main_window, window, pane);
+        let Some(state) = self.get_pane(main_window, window, pane) else {
+            return self.stream_index.remove_pane(key);
+        };
+        let streams = ready_streams(&state.streams);
+        self.stream_index.set_pane_streams(key, streams)
     }
 
     pub fn view<'a>(
@@ -1480,11 +1529,12 @@ impl Dashboard {
         }
 
         let pane_id = state.unique_id();
-        self.streams.extend(streams.iter());
 
-        for stream in &streams {
-            if let StreamKind::Kline { .. } = stream {
-                return fetcher::kline_fetch_task(
+        let task = streams
+            .iter()
+            .find(|stream| matches!(stream, StreamKind::Kline { .. }))
+            .map_or_else(Task::none, |stream| {
+                fetcher::kline_fetch_task(
                     handles.clone(),
                     self.layout_id,
                     pane_id,
@@ -1492,11 +1542,10 @@ impl Dashboard {
                     None,
                     None,
                 )
-                .map(Message::from);
-            }
-        }
-
-        Task::none()
+                .map(Message::from)
+            });
+        self.reconcile_gex_liquidity_references(main_window);
+        task.chain(self.refresh_streams(main_window))
     }
 
     pub fn add_view(
@@ -2226,8 +2275,17 @@ impl Dashboard {
         let mut found_match = false;
         let mut matched_panes = 0usize;
 
-        self.iter_all_panes_mut(main_window)
-            .for_each(|(_, _, pane_state)| {
+        {
+            let Self {
+                panes,
+                popout,
+                stream_index,
+                ..
+            } = self;
+            for key in stream_index.subscribers(stream) {
+                let Some(pane_state) = pane_state_mut_for_key(panes, popout, *key) else {
+                    continue;
+                };
                 if pane_state.matches_stream(stream) {
                     matched_panes += 1;
                     match &mut pane_state.content {
@@ -2241,7 +2299,8 @@ impl Dashboard {
                     }
                     found_match = true;
                 }
-            });
+            }
+        }
 
         log::trace!(
             "KLINE LiveRoute | stream={} kline_t={} prev_last_live_t={} new_last_live_t={} matched_panes={matched_panes}",
@@ -2273,8 +2332,17 @@ impl Dashboard {
         let mut found_match = false;
         let mut matched_panes = 0usize;
 
-        self.iter_all_panes_mut(main_window)
-            .for_each(|(_, _, pane_state)| {
+        {
+            let Self {
+                panes,
+                popout,
+                stream_index,
+                ..
+            } = self;
+            for key in stream_index.subscribers(stream) {
+                let Some(pane_state) = pane_state_mut_for_key(panes, popout, *key) else {
+                    continue;
+                };
                 if pane_state.matches_stream(stream) {
                     matched_panes += 1;
                     match &mut pane_state.content {
@@ -2304,7 +2372,8 @@ impl Dashboard {
                     }
                     found_match = true;
                 }
-            });
+            }
+        }
 
         log::trace!(
             "DATA DepthRoute | stream={} update_t={} matched_panes={matched_panes}",
@@ -2409,8 +2478,17 @@ impl Dashboard {
         let mut matched_panes = 0usize;
         let mut content_updates = Vec::new();
 
-        self.iter_all_panes_mut(main_window)
-            .for_each(|(_, _, pane_state)| {
+        {
+            let Self {
+                panes,
+                popout,
+                stream_index,
+                ..
+            } = self;
+            for key in stream_index.subscribers(stream) {
+                let Some(pane_state) = pane_state_mut_for_key(panes, popout, *key) else {
+                    continue;
+                };
                 if pane_state.matches_stream(stream) {
                     matched_panes += 1;
                     match &mut pane_state.content {
@@ -2450,7 +2528,8 @@ impl Dashboard {
                     }
                     found_match = true;
                 }
-            });
+            }
+        }
 
         log::trace!(
             "TRADE LiveRoute | stream={} buffer_len={} first_trade_t={} last_trade_t={} update_t={} prev_last_live_t={} new_last_live_t={} matched_panes={} content_updates={}",
@@ -2494,7 +2573,7 @@ impl Dashboard {
         &mut self,
         now: Instant,
         data_sources: &DataSources,
-        _main_window: window::Id,
+        main_window: window::Id,
     ) -> Task<Message> {
         // Clean up backfill handles when no backfills are pending.
         if self.pending_backfills.is_empty() && !self.backfill_handles.is_empty() {
@@ -2507,6 +2586,7 @@ impl Dashboard {
 
         let mut tasks = vec![];
 
+        let mut streams_changed = false;
         let mut tick_state = |state: &mut pane::State| match state.tick(now) {
             Some(pane::Action::Chart(action)) => match action {
                 chart::Action::ErrorOccurred(err) => {
@@ -2562,9 +2642,11 @@ impl Dashboard {
             Some(pane::Action::ResolveContent) => match state.stream_pair_kind() {
                 Some(StreamPairKind::MultiSource(tickers)) => {
                     state.set_content_and_streams(tickers, state.content.kind());
+                    streams_changed = true;
                 }
                 Some(StreamPairKind::SingleSource(ticker)) => {
                     state.set_content_and_streams(vec![ticker], state.content.kind());
+                    streams_changed = true;
                 }
                 None => {}
             },
@@ -2587,7 +2669,12 @@ impl Dashboard {
             }
         }
 
-        Task::batch(tasks)
+        let task = Task::batch(tasks);
+        if streams_changed {
+            task.chain(self.refresh_streams(main_window))
+        } else {
+            task
+        }
     }
 
     pub fn resolve_streams(
@@ -2793,13 +2880,15 @@ impl Dashboard {
             });
     }
 
-    fn refresh_streams(&mut self, main_window: window::Id) -> Task<Message> {
+    fn refresh_streams(&mut self, _main_window: window::Id) -> Task<Message> {
         let old_streams = all_unique_streams(&self.streams);
-        let all_pane_streams = self
-            .iter_all_panes(main_window)
-            .flat_map(|(_, _, pane_state)| pane_state.streams.ready_iter().into_iter().flatten());
-        self.streams = UniqueStreams::from(all_pane_streams);
-        let new_streams = all_unique_streams(&self.streams);
+        self.sync_stream_index_from_panes();
+        let new_streams = self
+            .stream_index
+            .iter_streams()
+            .copied()
+            .collect::<Vec<_>>();
+        self.streams = UniqueStreams::from(new_streams.iter());
         let added = new_streams
             .iter()
             .filter(|stream| !old_streams.contains(stream))
@@ -3259,6 +3348,19 @@ impl Dashboard {
             reconnect_time,
             "reconnect_gap",
         )
+    }
+}
+
+fn pane_state_mut_for_key<'a>(
+    panes: &'a mut pane_grid::State<pane::State>,
+    popout: &'a mut HashMap<window::Id, (pane_grid::State<pane::State>, WindowSpec)>,
+    key: PaneKey,
+) -> Option<&'a mut pane::State> {
+    match key.window() {
+        None => panes.get_mut(key.pane()),
+        Some(window) => popout
+            .get_mut(&window)
+            .and_then(|(panes, _)| panes.get_mut(key.pane())),
     }
 }
 
