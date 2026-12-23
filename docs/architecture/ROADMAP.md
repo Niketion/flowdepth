@@ -4,7 +4,7 @@ Living tracker for the enterprise refactoring of Flowdepth. Started from `931e6b
 `refactor/enterprise-reengineering`.
 
 Status values: `Planned`, `In progress`, `Done`, `Blocked`.
-Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARKS.md).
+Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [UPSTREAM.md](UPSTREAM.md), [BENCHMARKS.md](BENCHMARKS.md).
 
 ## Milestones
 
@@ -16,7 +16,7 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARK
 | M4 | Kline chart and overlay modularization | Extract FlowDepth GEX, VWAP and Session Profile overlays from `src/chart/kline.rs` (8,104 LOC) into `src/chart/kline/overlay/{mod,gex,vwap,session_profile}.rs` (2,553 LOC); keep `src/chart/kline.rs` at its upstream path; replace raw parameter bags with shared render contexts | Public kline APIs unchanged; existing kline tests pass; fmt/clippy clean; overlay `too_many_arguments` allows removed | Done |
 | M5 | Dashboard routing, application shell decomposition and hot-path cleanup | Extract dashboard stream routing/cache modules and `src/app/` handlers from `Flowsurface::update`; box large pane content variants; remove stale `large_enum_variant` allows; skip iceberg orderflow clones when inactive | Public dashboard/pane APIs unchanged; fmt/clippy/tests pass; `src/main.rs` 2,905 → 1,839 LOC; `Flowsurface::update` 1,163 → 101 LOC; no `large_enum_variant` allows remain | Done |
 | M6 | Non-blocking persistence, cache I/O and heatmap buffer optimization | Split `src/connector/gex.rs` into `gex/{coordinator,fetch,persistence,tests}.rs`; debounced background atomic GEX snapshot writes; worker-thread redb cache reads/writes and async cache clear; bounded `Arc<Depth>` heatmap pause buffer | GEX v1 JSON schema and atomic writes preserved; UI/async workers never run redb I/O; fmt/clippy/tests pass; pause buffer stays bounded and replays | Done |
-| M7 | Hardening, observability, release qualification and upstream merge readiness | Performance regression gates, expanded CI (default features and doctests), fuzz/property tests, upstream seam inventory and conflict playbook, final docs cleanup | CI green on all platforms; benchmark thresholds enforced; upstream sync dry-run succeeds; release checklist complete | Planned |
+| M7 | Hardening, observability, release qualification and upstream merge readiness | ADRs, upstream merge simulation and compatibility report, CI default-features check and workspace doctests, final architecture/roadmap consolidation, full workspace quality gate | All 8 quality-gate commands pass; merge-tree conflicts measured before/after and documented; contracts and lockfile/indicator-engine invariance confirmed | Done |
 
 ## Milestone 1 — detailed checklist
 
@@ -126,6 +126,27 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARK
 - [x] Run the quality gate: `cargo fmt --all -- --check`, clippy with `--tests --all-features
       --locked -- -D warnings`, and `cargo test --bin flowsurface --all-features --locked`.
 
+## Milestone 7 — detailed checklist
+
+- [x] Add `docs/architecture/ADR.md` covering the major M1–M7 decisions
+      (upstream paths, depth sync/`DeOrder`, GEX split/math, stream index/cache,
+      boxed variants, async persistence/cache I/O, heatmap pause buffer and
+      zero-dependency benchmarks).
+- [x] Run the isolated read-only `git merge-tree --write-tree --name-only`
+      comparison against `upstream/main`: baseline `931e6bd` has 61 conflicts;
+      `7b2ce01` has 62 conflicts, with the only added conflict being
+      `data/src/lib.rs` (intentional re-export facade seam). No paths were removed.
+- [x] Confirm `git diff 931e6bd..HEAD -- Cargo.lock` and
+      `git diff 931e6bd..HEAD -- indicator-engine/` are empty, and document
+      preserved formats/APIs in `docs/architecture/UPSTREAM.md`.
+- [x] Add `cargo check --workspace --all-targets --locked` and
+      `cargo test --workspace --doc --all-features --locked` to the `quality` job
+      in `.github/workflows/develop-ci.yml` (`7b2ce01`).
+- [x] Update `docs/architecture/ARCHITECTURE.md` with the implemented structure,
+      LOC reductions, quality attributes and known limitations.
+- [x] Run the complete 8-command workspace quality gate and record exact results
+      in the M7B report.
+
 ## Decisions
 
 | ID | Date | Decision | Rationale |
@@ -149,13 +170,16 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARK
 | D17 | 2026-12-23 | Keep `src/chart/kline.rs` at its existing path and add `mod overlay` submodules under `src/chart/kline/overlay/`; FlowDepth overlays take shared viewport/mapping/render context structs | Preserves upstream rename/merge history for `kline.rs` while isolating FlowDepth-specific overlays and removing `too_many_arguments` parameter bags |
 | D18 | 2026-12-23 | `src/app/` handlers are free `pub(crate)` functions taking `&mut Flowsurface`; orderflow market events sync iceberg requirements then return early when no detector is active | Keeps `Flowsurface::update` a readable dispatcher without moving state ownership, and removes per-event clone/collect allocations on the no-iceberg fast path |
 | D19 | 2026-12-23 | Use `std::thread::spawn` + `tokio::sync::oneshot` for cache/GEX blocking work instead of adding Tokio runtime features; GEX snapshots share `Arc<RawOptionChainSnapshot>` in the background save request; heatmap pause buffer stores `Arc<Depth>` capped at 2,048 entries | Avoids `Cargo.lock` changes and keeps UI/async executor threads free of blocking I/O while bounding paused depth memory |
+| D20 | 2026-12-23 | Keep upstream-owned paths (`src/chart/kline.rs`, `src/screen/dashboard.rs`, `data/src/lib.rs`) and add Flowdepth modules under adjacent paths; accept the measured `data/src/lib.rs` merge conflict | Keeps public APIs and upstream history stable while making the only added merge-tree conflict an explicit, documented re-export seam (61 → 62 conflicts) |
 
 ## Open questions and follow-ups
 
-- Confirm the exact split of M2–M7 scope when each milestone starts.
-- Define regression thresholds for M7 after two consecutive benchmark baselines exist.
-- Track upstream `KlineChart` rewrite features that M7 must port (presets, catalog browser,
-  multi-ticker Time and Sales, shader heatmap studies).
+- Post-M7: define automated benchmark regression thresholds after two consecutive baseline runs.
+- Post-M7: onboard `upstream/main` by resolving the 61 pre-existing merge-tree conflicts plus
+  the `data/src/lib.rs` facade seam documented in [UPSTREAM.md](UPSTREAM.md).
+- Post-M7: port upstream `KlineChart` rewrite features (presets, catalog browser, multi-ticker
+  Time and Sales, shader heatmap studies) and add fuzz/property-test suites.
+- Post-M7: verify the CI quality gate on all hosting-platform runners.
 
 ## Change log
 
@@ -180,4 +204,9 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARK
   `large_enum_variant` allows, and inactive-iceberg orderflow fast path (`2b2fe70`).
 - 2026-12-23 — M6 done: `src/connector/gex/` module split (`8dc7cd9`), debounced
   background GEX snapshot saves (`b1e34e8`), worker-thread redb cache I/O off UI and async
-  fetch paths (`8fd2bb5`), and bounded `Arc<Depth>` heatmap pause buffer (`03403f0`).
+  fetch paths (`8fd2bb5`), bounded `Arc<Depth>` heatmap pause buffer (`03403f0`), and
+  cleanup of stale allows/dead DTO fields/comments (`e3bbaee`).
+- 2026-12-23 — M7 done: CI default-features check and workspace doctests (`7b2ce01`),
+  ADRs in [ADR.md](ADR.md), isolated upstream merge simulation in [UPSTREAM.md](UPSTREAM.md)
+  (61 → 62 conflicts; only `data/src/lib.rs` added), final [ARCHITECTURE.md](ARCHITECTURE.md)
+  update, and complete workspace quality gate.
