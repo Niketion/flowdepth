@@ -4,9 +4,11 @@ pub mod sidebar;
 pub mod tickers_table;
 
 mod stream_index;
+mod streams;
 
 pub use sidebar::Sidebar;
 use stream_index::{PaneKey, StreamIndex, ready_streams};
+use streams::StreamCache;
 
 use super::DashboardError;
 use crate::{
@@ -28,11 +30,8 @@ use data::{
     stream::PersistStreamKind,
 };
 use exchange::{
-    Kline, PushFrequency, StreamPairKind, TickerInfo, Trade, UnixMs,
-    adapter::{
-        AdapterHandles, MAX_KLINE_STREAMS_PER_STREAM, MAX_TRADE_TICKERS_PER_STREAM, StreamConfig,
-        StreamKind, StreamTicksize, UniqueStreams,
-    },
+    Kline, StreamPairKind, TickerInfo, Trade, UnixMs,
+    adapter::{AdapterHandles, StreamKind, UniqueStreams},
     depth::Depth,
 };
 
@@ -43,7 +42,12 @@ use iced::{
         pane_grid::{self, Configuration},
     },
 };
-use std::{collections::HashMap, sync::Arc, time::Instant, vec};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Instant,
+    vec,
+};
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -96,6 +100,7 @@ pub struct Dashboard {
     pub popout: HashMap<window::Id, (pane_grid::State<pane::State>, WindowSpec)>,
     pub streams: UniqueStreams,
     stream_index: StreamIndex,
+    stream_cache: Mutex<StreamCache>,
     layout_id: uuid::Uuid,
     /// Last live timestamp received per stream (trades & klines only).
     /// Used for historical gap backfill after WS disconnects.
@@ -136,6 +141,7 @@ impl Default for Dashboard {
             focus: None,
             streams: UniqueStreams::default(),
             stream_index: StreamIndex::default(),
+            stream_cache: Mutex::new(StreamCache::default()),
             popout: HashMap::new(),
             layout_id: uuid::Uuid::new_v4(),
             last_live_t: HashMap::new(),
@@ -291,40 +297,10 @@ impl Dashboard {
     }
 
     pub fn gex_consumers(&self) -> Vec<crate::connector::gex::GexConsumer> {
-        self.panes
-            .iter()
-            .map(|(_, state)| state)
-            .chain(
-                self.popout
-                    .values()
-                    .flat_map(|(panes, _)| panes.iter().map(|(_, state)| state)),
-            )
-            .filter_map(|state| match &state.content {
-                pane::Content::Gex {
-                    underlying,
-                    chart: Some(chart),
-                    unsupported: false,
-                    ..
-                } => Some(crate::connector::gex::GexConsumer {
-                    source: exchange::options::GexSource::for_chart_underlying(*underlying),
-                    expiry_filter: chart.config().expiry_filter,
-                }),
-                pane::Content::Kline {
-                    chart: Some(chart),
-                    indicators,
-                    ..
-                } if indicators.contains(&data::chart::indicator::KlineIndicator::GexLevels) => {
-                    let source = state
-                        .stream_pair()
-                        .and_then(|ticker| exchange::options::resolve_gex_source(ticker.ticker))?;
-                    Some(crate::connector::gex::GexConsumer {
-                        source,
-                        expiry_filter: chart.visual_config().gex_levels().expiry_filter,
-                    })
-                }
-                _ => None,
-            })
-            .collect()
+        let mut cache = self.stream_cache.lock().expect("stream cache poisoned");
+        cache
+            .gex_consumers(|| streams::collect_gex_consumers(&self.panes, &self.popout))
+            .to_vec()
     }
 
     pub fn sync_gex(
@@ -624,6 +600,7 @@ impl Dashboard {
             focus: None,
             streams: UniqueStreams::default(),
             stream_index: StreamIndex::default(),
+            stream_cache: Mutex::new(StreamCache::default()),
             popout,
             layout_id,
             last_live_t: HashMap::new(),
@@ -838,6 +815,7 @@ impl Dashboard {
                     }
 
                     refresh_streams |= self.reconcile_gex_liquidity_references(main_window.id);
+                    self.invalidate_gex_consumers_cache();
                     if refresh_streams {
                         return (self.refresh_streams(main_window.id), None);
                     }
@@ -979,6 +957,7 @@ impl Dashboard {
                         if streams_changed {
                             let _ = self.refresh_streams(main_window.id);
                         }
+                        self.invalidate_gex_consumers_cache();
                         return (task, None);
                     }
                 }
@@ -1289,6 +1268,20 @@ impl Dashboard {
         };
         let streams = ready_streams(&state.streams);
         self.stream_index.set_pane_streams(key, streams)
+    }
+
+    fn invalidate_stream_cache(&mut self) {
+        self.stream_cache
+            .get_mut()
+            .expect("stream cache poisoned")
+            .invalidate_all();
+    }
+
+    fn invalidate_gex_consumers_cache(&mut self) {
+        self.stream_cache
+            .get_mut()
+            .expect("stream cache poisoned")
+            .invalidate_gex_consumers();
     }
 
     pub fn view<'a>(
@@ -1622,10 +1615,16 @@ impl Dashboard {
         let Some(state) = self.get_mut_pane(main_window, window, target_pane) else {
             return Task::none();
         };
-        match state.update(pane::Event::ContentSelected(content_kind)) {
+        let task = match state.update(pane::Event::ContentSelected(content_kind)) {
             Some(pane::Effect::FocusWidget(id)) => iced::widget::operation::focus(id),
             _ => Task::none(),
+        };
+        let streams_changed = self.sync_pane_stream_index(main_window, window, target_pane);
+        if streams_changed {
+            let _ = self.refresh_streams(main_window);
         }
+        self.invalidate_gex_consumers_cache();
+        task
     }
 
     pub fn switch_tickers_in_group(
@@ -2766,111 +2765,7 @@ impl Dashboard {
                 .values()
                 .map(|(state, _)| state.iter().count())
                 .sum::<usize>();
-        log::debug!("STREAM RebuildSubscriptions | panes={pane_count}");
-        let unique_streams = self
-            .streams
-            .combined_used()
-            .flat_map(|(exchange, specs)| {
-                let mut subs = vec![];
-                log::debug!(
-                    "STREAM SubscriptionGroup | exchange={exchange:?} depth={} trade={} kline={}",
-                    specs.depth.len(),
-                    specs.trade.len(),
-                    specs.kline.len()
-                );
-
-                if !specs.depth.is_empty() {
-                    let depth_subs = specs
-                        .depth
-                        .iter()
-                        .map(|(ticker, aggr, push_freq)| {
-                            let tick_mltp = match aggr {
-                                StreamTicksize::Client => None,
-                                StreamTicksize::ServerSide(tick_mltp) => Some(*tick_mltp),
-                            };
-
-                            let config = StreamConfig::new(
-                                *ticker,
-                                ticker.exchange(),
-                                tick_mltp,
-                                *push_freq,
-                            );
-
-                            let data = (handles.clone(), config);
-                            Subscription::run_with(data, |data| data.0.depth_stream(&data.1))
-                        })
-                        .collect::<Vec<_>>();
-
-                    if !depth_subs.is_empty() {
-                        subs.push(Subscription::batch(depth_subs));
-                    }
-                }
-
-                if !specs.trade.is_empty() {
-                    let trade_subs = specs
-                        .trade
-                        .chunks(MAX_TRADE_TICKERS_PER_STREAM)
-                        .enumerate()
-                        .map(|(idx, tickers)| {
-                            log::debug!(
-                                "STREAM TradeChunk | exchange={exchange:?} idx={idx} size={}",
-                                tickers.len()
-                            );
-                            let config = StreamConfig::new(
-                                tickers.to_vec(),
-                                exchange,
-                                None,
-                                PushFrequency::ServerDefault,
-                            );
-
-                            let data = (handles.clone(), config);
-                            Subscription::run_with(data, |data| data.0.trade_stream(&data.1))
-                        })
-                        .collect::<Vec<_>>();
-
-                    if !trade_subs.is_empty() {
-                        subs.push(Subscription::batch(trade_subs));
-                    }
-                }
-
-                if !specs.kline.is_empty() {
-                    let kline_subs = specs
-                        .kline
-                        .chunks(MAX_KLINE_STREAMS_PER_STREAM)
-                        .enumerate()
-                        .map(|(idx, streams)| {
-                            log::debug!(
-                                "STREAM KlineChunk | exchange={exchange:?} idx={idx} size={}",
-                                streams.len()
-                            );
-                            let config = StreamConfig::new(
-                                streams.to_vec(),
-                                exchange,
-                                None,
-                                PushFrequency::ServerDefault,
-                            );
-
-                            let data = (handles.clone(), config);
-                            Subscription::run_with(data, |data| data.0.kline_stream(&data.1))
-                        })
-                        .collect::<Vec<_>>();
-
-                    if !kline_subs.is_empty() {
-                        subs.push(Subscription::batch(kline_subs));
-                    }
-                }
-
-                subs
-            })
-            .collect::<Vec<Subscription<exchange::Event>>>();
-
-        if unique_streams.is_empty() && pane_count > 0 {
-            // Log at debug level to avoid spamming every frame.
-            // This is a normal transient state during startup / stream resolution.
-            log::debug!("STREAM EmptySubscriptions | panes={pane_count} reason=no_unique_streams");
-        }
-
-        Subscription::batch(unique_streams)
+        streams::market_subscriptions(&self.streams, pane_count, handles)
     }
 
     pub fn theme_updated(&mut self, main_window: window::Id, theme: &iced_core::Theme) {
@@ -2881,7 +2776,8 @@ impl Dashboard {
     }
 
     fn refresh_streams(&mut self, _main_window: window::Id) -> Task<Message> {
-        let old_streams = all_unique_streams(&self.streams);
+        let old_streams = streams::all_unique_streams(&self.streams);
+        self.invalidate_stream_cache();
         self.sync_stream_index_from_panes();
         let new_streams = self
             .stream_index
@@ -2921,7 +2817,10 @@ impl Dashboard {
     /// Used by the application-level connectivity tracker to avoid treating a
     /// partial reconnect as a fully restored connection.
     pub fn configured_market_streams(&self) -> Vec<StreamKind> {
-        all_unique_streams(&self.streams)
+        let mut cache = self.stream_cache.lock().expect("stream cache poisoned");
+        cache
+            .market_streams(|| streams::all_unique_streams(&self.streams))
+            .to_vec()
     }
 
     pub fn startup_load_status(&self, main_window: window::Id) -> StartupLoadStatus {
@@ -3362,33 +3261,6 @@ fn pane_state_mut_for_key<'a>(
             .get_mut(&window)
             .and_then(|(panes, _)| panes.get_mut(key.pane())),
     }
-}
-
-fn all_unique_streams(streams: &UniqueStreams) -> Vec<StreamKind> {
-    let mut all = Vec::new();
-    all.extend(streams.depth_streams(None).into_iter().map(
-        |(ticker_info, depth_aggr, push_freq)| StreamKind::Depth {
-            ticker_info,
-            depth_aggr,
-            push_freq,
-        },
-    ));
-    all.extend(
-        streams
-            .trade_streams(None)
-            .into_iter()
-            .map(|ticker_info| StreamKind::Trades { ticker_info }),
-    );
-    all.extend(
-        streams
-            .kline_streams(None)
-            .into_iter()
-            .map(|(ticker_info, timeframe)| StreamKind::Kline {
-                ticker_info,
-                timeframe,
-            }),
-    );
-    all
 }
 
 impl From<fetcher::FetchUpdate> for Message {
