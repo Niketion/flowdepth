@@ -95,7 +95,6 @@ pub enum Action {
 }
 
 #[derive(Debug, Clone)]
-#[allow(clippy::large_enum_variant)]
 pub enum Message {
     PaneClicked(pane_grid::Pane),
     PaneResized(pane_grid::ResizeEvent),
@@ -857,7 +856,7 @@ impl State {
                     let visual_config = chart.visual_config();
                     let drawings = chart.drawings();
 
-                    *chart = KlineChart::new(
+                    **chart = KlineChart::new(
                         layout,
                         Basis::Time(timeframe),
                         tick_size,
@@ -1367,9 +1366,10 @@ impl State {
 
                     top_left_buttons = top_left_buttons.push(modifiers);
 
-                    let base = chart::view(chart, indicators, timezone).map(move |message| {
-                        Message::PaneEvent(id, Event::ChartInteraction(message))
-                    });
+                    let base =
+                        chart::view(chart.as_ref(), indicators, timezone).map(move |message| {
+                            Message::PaneEvent(id, Event::ChartInteraction(message))
+                        });
                     let settings_modal = || {
                         heatmap_cfg_view(
                             chart.visual_config(),
@@ -1448,9 +1448,10 @@ impl State {
                         }
                     }
 
-                    let base = chart::view(chart, indicators, timezone).map(move |message| {
-                        Message::PaneEvent(id, Event::ChartInteraction(message))
-                    });
+                    let base =
+                        chart::view(chart.as_ref(), indicators, timezone).map(move |message| {
+                            Message::PaneEvent(id, Event::ChartInteraction(message))
+                        });
                     let settings_modal = || {
                         kline_cfg_view(
                             chart.study_configurator(),
@@ -1872,7 +1873,7 @@ impl State {
             }
             Event::ChartInteraction(msg) => match &mut self.content {
                 Content::Heatmap { chart: Some(c), .. } => {
-                    super::chart::update(c, &msg);
+                    super::chart::update(c.as_mut(), &msg);
                 }
                 Content::Kline { chart: Some(c), .. } => {
                     if let super::chart::Message::Drawing(drawing) = &msg {
@@ -1904,7 +1905,7 @@ impl State {
                             return Some(Effect::FocusWidget(id));
                         }
                     } else {
-                        super::chart::update(c, &msg);
+                        super::chart::update(c.as_mut(), &msg);
                     }
                 }
                 _ => {}
@@ -2819,12 +2820,11 @@ impl Default for State {
 }
 
 #[derive(Default)]
-#[allow(clippy::large_enum_variant)]
 pub enum Content {
     #[default]
     Starter,
     Heatmap {
-        chart: Option<HeatmapChart>,
+        chart: Option<Box<HeatmapChart>>,
         indicators: Vec<HeatmapIndicator>,
         layout: data::chart::ViewConfig,
         studies: Vec<data::chart::heatmap::HeatmapStudy>,
@@ -2835,7 +2835,7 @@ pub enum Content {
         studies: Vec<data::chart::heatmap::HeatmapStudy>,
     },
     Kline {
-        chart: Option<KlineChart>,
+        chart: Option<Box<KlineChart>>,
         indicators: Vec<KlineIndicator>,
         layout: data::chart::ViewConfig,
         kind: data::chart::KlineChartKind,
@@ -2905,7 +2905,7 @@ impl Content {
         );
 
         Content::Heatmap {
-            chart: Some(chart),
+            chart: Some(Box::new(chart)),
             indicators: enabled_indicators,
             layout,
             studies: prev_studies,
@@ -3015,7 +3015,7 @@ impl Content {
         }
 
         Content::Kline {
-            chart: Some(chart),
+            chart: Some(Box::new(chart)),
             indicators: enabled_indicators,
             layout,
             kind: determined_chart_kind,

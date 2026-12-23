@@ -191,7 +191,7 @@ fn prime_charts(dashboard: &mut crate::screen::dashboard::Dashboard) {
             } = &mut pane.content
             {
                 crate::chart::update(
-                    chart,
+                    chart.as_mut(),
                     &crate::chart::Message::BoundsChanged(iced::Rectangle::with_size(
                         iced::Size::new(750.0, 400.0),
                     )),
