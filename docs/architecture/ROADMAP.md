@@ -15,9 +15,8 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARK
 | M3 | Data crate decomposition and GEX hot-path optimization | Split `data/src/chart/gex.rs` into `chart/gex/` modules; extract saved-state persistence, migration/sanitization and cleanup into `persistence/`; optimize the GEX scenario hot path with measured results | Public `data` exports/import paths preserved; saved-state v1/backup semantics unchanged; fmt/clippy/tests/doctests clean; before/after benchmarks recorded and docs updated | Done |
 | M4 | Kline chart and overlay modularization | Extract FlowDepth GEX, VWAP and Session Profile overlays from `src/chart/kline.rs` (8,104 LOC) into `src/chart/kline/overlay/{mod,gex,vwap,session_profile}.rs` (2,553 LOC); keep `src/chart/kline.rs` at its upstream path; replace raw parameter bags with shared render contexts | Public kline APIs unchanged; existing kline tests pass; fmt/clippy clean; overlay `too_many_arguments` allows removed | Done |
 | M5 | Dashboard routing, application shell decomposition and hot-path cleanup | Extract dashboard stream routing/cache modules and `src/app/` handlers from `Flowsurface::update`; box large pane content variants; remove stale `large_enum_variant` allows; skip iceberg orderflow clones when inactive | Public dashboard/pane APIs unchanged; fmt/clippy/tests pass; `src/main.rs` 2,905 → 1,839 LOC; `Flowsurface::update` 1,163 → 101 LOC; no `large_enum_variant` allows remain | Done |
-| M5b | Data pipeline, cache and persistence hardening | Off-UI-thread redb/GEX persistence, explicit channel backpressure policy, debounced GEX writes, cache invalidation tests | Persistence tests pass; UI-thread blocking removed; throughput benchmarks recorded | Planned |
-| M6 | Upstream compatibility and merge automation | Upstream seam inventory, conflict playbook, port of outstanding upstream features, compatibility fixture tests | Documented merge procedure; upstream sync dry-run succeeds; compatible saved state and cache | Planned |
-| M7 | Hardening, observability and release qualification | Performance regression gates, expanded CI (Windows/macOS quality jobs), fuzz/property tests, final docs cleanup | CI green on all platforms; benchmark thresholds enforced; release checklist complete | Planned |
+| M6 | Non-blocking persistence, cache I/O and heatmap buffer optimization | Split `src/connector/gex.rs` into `gex/{coordinator,fetch,persistence,tests}.rs`; debounced background atomic GEX snapshot writes; worker-thread redb cache reads/writes and async cache clear; bounded `Arc<Depth>` heatmap pause buffer | GEX v1 JSON schema and atomic writes preserved; UI/async workers never run redb I/O; fmt/clippy/tests pass; pause buffer stays bounded and replays | Done |
+| M7 | Hardening, observability, release qualification and upstream merge readiness | Performance regression gates, expanded CI (default features and doctests), fuzz/property tests, upstream seam inventory and conflict playbook, final docs cleanup | CI green on all platforms; benchmark thresholds enforced; upstream sync dry-run succeeds; release checklist complete | Planned |
 
 ## Milestone 1 — detailed checklist
 
@@ -111,6 +110,22 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARK
 - [x] Run the quality gate: `cargo fmt --all -- --check`, clippy with `--tests --all-features
       --locked -- -D warnings`, and `cargo test --bin flowsurface --all-features --locked`.
 
+## Milestone 6 — detailed checklist
+
+- [x] Split `src/connector/gex.rs` (2,854 LOC) into `src/connector/gex.rs` with
+      `gex/{coordinator,fetch,persistence,tests}.rs`, preserving all public exports (`8dc7cd9`).
+- [x] Replace synchronous GEX snapshot writes in `Flowsurface::update` with a debounced dirty
+      flag (`PERSISTENT_SAVE_DEBOUNCE_MS`), background worker atomic write and completion
+      message; keep `gex_option_chain_v1.json` schema v1 and temp+rename semantics (`b1e34e8`).
+      Add debounce/coalescing/atomic persistence test.
+- [x] Offload `InvalidateMarketDataCache` `clear_all()` from the UI thread via `Task::perform`
+      and run redb reads/writes on worker threads (`std::thread::spawn` + `oneshot`, no
+      `Cargo.lock` or tokio feature change) from async fetch paths (`8fd2bb5`).
+- [x] Store `Arc<Depth>` in `HeatmapChart::pause_buffer`, cap it at 2,048 snapshots, and add a
+      bounding/replay test (`03403f0`).
+- [x] Run the quality gate: `cargo fmt --all -- --check`, clippy with `--tests --all-features
+      --locked -- -D warnings`, and `cargo test --bin flowsurface --all-features --locked`.
+
 ## Decisions
 
 | ID | Date | Decision | Rationale |
@@ -133,12 +148,13 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARK
 | D16 | 2026-12-22 | GEX scenario evaluation prepares per-contract Black-Scholes terms once and evaluates each grid price with a single `ln(price)`; gamma/vega share one Black-Scholes pass | Removes O(points x contracts) repeated `sqrt`/`ln`/validation work (~1M calls for 1000 strikes x 512 samples) while keeping validation and numerical results within existing tolerances |
 | D17 | 2026-12-23 | Keep `src/chart/kline.rs` at its existing path and add `mod overlay` submodules under `src/chart/kline/overlay/`; FlowDepth overlays take shared viewport/mapping/render context structs | Preserves upstream rename/merge history for `kline.rs` while isolating FlowDepth-specific overlays and removing `too_many_arguments` parameter bags |
 | D18 | 2026-12-23 | `src/app/` handlers are free `pub(crate)` functions taking `&mut Flowsurface`; orderflow market events sync iceberg requirements then return early when no detector is active | Keeps `Flowsurface::update` a readable dispatcher without moving state ownership, and removes per-event clone/collect allocations on the no-iceberg fast path |
+| D19 | 2026-12-23 | Use `std::thread::spawn` + `tokio::sync::oneshot` for cache/GEX blocking work instead of adding Tokio runtime features; GEX snapshots share `Arc<RawOptionChainSnapshot>` in the background save request; heatmap pause buffer stores `Arc<Depth>` capped at 2,048 entries | Avoids `Cargo.lock` changes and keeps UI/async executor threads free of blocking I/O while bounding paused depth memory |
 
 ## Open questions and follow-ups
 
 - Confirm the exact split of M2–M7 scope when each milestone starts.
 - Define regression thresholds for M7 after two consecutive benchmark baselines exist.
-- Track upstream `KlineChart` rewrite features that M6 must port (presets, catalog browser,
+- Track upstream `KlineChart` rewrite features that M7 must port (presets, catalog browser,
   multi-ticker Time and Sales, shader heatmap studies).
 
 ## Change log
@@ -162,3 +178,6 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARK
   (`1afedbb`, `e998174`, `8dc7c1b`), `src/app/` handler extraction (`8b75807`; `src/main.rs`
   2,905 → 1,839 LOC, `Flowsurface::update` 1,163 → 101 LOC), zero workspace
   `large_enum_variant` allows, and inactive-iceberg orderflow fast path (`2b2fe70`).
+- 2026-12-23 — M6 done: `src/connector/gex/` module split (`8dc7cd9`), debounced
+  background GEX snapshot saves (`b1e34e8`), worker-thread redb cache I/O off UI and async
+  fetch paths (`8fd2bb5`), and bounded `Arc<Depth>` heatmap pause buffer (`03403f0`).
