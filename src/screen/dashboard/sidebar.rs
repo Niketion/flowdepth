@@ -35,6 +35,7 @@ pub enum Action {
     ),
     ErrorOccurred(data::InternalError),
     MenuChanged(Option<sidebar::Menu>),
+    MetadataUpdated,
 }
 
 impl Sidebar {
@@ -98,6 +99,11 @@ impl Sidebar {
                     }
                     Some(tickers_table::Action::FocusWidget(id)) => {
                         return (iced::widget::operation::focus(id), None);
+                    }
+                    Some(tickers_table::Action::MetadataUpdated(task)) => {
+                        let task =
+                            task.map_or(Task::none(), |task| task.map(Message::TickersTable));
+                        return (task, Some(Action::MetadataUpdated));
                     }
                     None => {}
                 }

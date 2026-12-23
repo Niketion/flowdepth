@@ -251,6 +251,15 @@ impl StreamCache {
         self.market_policy.invalidate();
     }
 
+    #[cfg(test)]
+    pub(super) fn dirty_flags(&self) -> (bool, bool, bool) {
+        (
+            self.market_streams.dirty,
+            self.gex_consumers.dirty,
+            self.market_policy.dirty,
+        )
+    }
+
     pub(super) fn market_streams(
         &mut self,
         compute: impl FnOnce() -> Vec<StreamKind>,

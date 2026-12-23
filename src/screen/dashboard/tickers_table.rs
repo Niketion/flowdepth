@@ -84,6 +84,7 @@ pub enum Action {
     ErrorOccurred(data::InternalError),
     Fetch(Task<Message>),
     FocusWidget(iced::widget::Id),
+    MetadataUpdated(Option<Task<Message>>),
 }
 
 #[derive(Debug, Clone)]
@@ -348,12 +349,13 @@ impl TickersTable {
                     self.complete_metadata_fetch(venue);
                 }
 
-                if self.selected_exchanges.contains(&venue) {
+                let stats_fetch = if self.selected_exchanges.contains(&venue) {
                     let venues = std::iter::once(venue).collect::<FxHashSet<_>>();
-                    if let Some(task) = self.build_stats_fetch_task(venues) {
-                        return Some(Action::Fetch(task));
-                    }
-                }
+                    self.build_stats_fetch_task(venues)
+                } else {
+                    None
+                };
+                return Some(Action::MetadataUpdated(stats_fetch));
             }
             Message::MetadataFetchFailed(venue, err) => {
                 self.metadata.complete_fetch(venue);
@@ -1981,5 +1983,31 @@ mod options_filter_tests {
             Some(OptionsUnderlying::Gld),
             false
         ));
+    }
+}
+
+#[cfg(test)]
+mod metadata_action_tests {
+    use super::*;
+
+    #[test]
+    fn metadata_update_emits_metadata_updated_action() {
+        let client = reqwest::Client::new();
+        let handles = AdapterHandles::spawn_venues(&client, std::iter::empty::<Venue>(), None);
+        let (mut table, _task) = TickersTable::new_with_settings(
+            &Settings::default(),
+            handles,
+            MarketMetadata::default(),
+        );
+        let ticker = Ticker::new("BTCUSDT", Exchange::BinanceLinear);
+        let info = TickerInfo::new(ticker, 0.01, 0.001, None);
+        let entries = HashMap::from([(ticker, Some(info))]);
+
+        let action = table.update(Message::UpdateMetadata(
+            Venue::Binance,
+            entries,
+            MetadataSource::Fresh,
+        ));
+        assert!(matches!(action, Some(Action::MetadataUpdated(_))));
     }
 }

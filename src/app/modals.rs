@@ -340,6 +340,12 @@ pub(crate) fn handle_sidebar(
         Some(crate::screen::dashboard::sidebar::Action::ErrorOccurred(err)) => {
             app.notifications.push(Toast::error(err.to_string()));
         }
+        Some(crate::screen::dashboard::sidebar::Action::MetadataUpdated) => {
+            let main_window = app.main_window.id;
+            for dashboard in app.layout_manager.iter_dashboards_mut() {
+                dashboard.refresh_market_streams_after_metadata_update(main_window);
+            }
+        }
         None => {}
     }
 

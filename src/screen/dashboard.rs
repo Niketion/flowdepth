@@ -596,6 +596,7 @@ impl Dashboard {
             pending_trade_fetches: HashMap::new(),
         };
         dashboard.sync_stream_index_from_panes();
+        dashboard.rebuild_streams_from_index();
         dashboard
     }
 
@@ -673,6 +674,7 @@ impl Dashboard {
         for (window, pane) in rekeyed {
             self.popout.insert(window, pane);
         }
+        self.sync_stream_index_from_panes();
 
         Task::batch(open_tasks)
     }
@@ -1298,6 +1300,7 @@ impl Dashboard {
             return None;
         }
         self.focus = Some((main, destination));
+        let _ = self.refresh_streams(main);
         Some(destination)
     }
 
@@ -1391,6 +1394,21 @@ impl Dashboard {
                     .iter_mut()
                     .map(|(pane, state)| (*window_id, *pane, state))
             }))
+    }
+
+    fn rebuild_streams_from_index(&mut self) -> Vec<StreamKind> {
+        let new_streams = self
+            .stream_index
+            .iter_streams()
+            .copied()
+            .collect::<Vec<_>>();
+        self.streams = UniqueStreams::from(new_streams.iter());
+        new_streams
+    }
+
+    pub(crate) fn refresh_market_streams_after_metadata_update(&mut self, main_window: window::Id) {
+        self.reconcile_gex_liquidity_references(main_window);
+        let _ = self.refresh_streams(main_window);
     }
 
     fn sync_stream_index_from_panes(&mut self) {
@@ -2918,12 +2936,7 @@ impl Dashboard {
         let old_streams = streams::all_unique_streams(&self.streams, |_| None);
         self.invalidate_stream_cache();
         self.sync_stream_index_from_panes();
-        let new_streams = self
-            .stream_index
-            .iter_streams()
-            .copied()
-            .collect::<Vec<_>>();
-        self.streams = UniqueStreams::from(new_streams.iter());
+        let new_streams = self.rebuild_streams_from_index();
         let added = new_streams
             .iter()
             .filter(|stream| !old_streams.contains(stream))
@@ -4118,5 +4131,212 @@ mod backfill_trade_tests {
             .get(&(pane_id, req_id))
             .expect("pending trade fetch");
         assert_eq!(pending.rows.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod stream_invalidation_tests {
+    use super::stream_index::PaneKey;
+    use super::*;
+    use crate::connector::client::DataSources;
+    use crate::modal::pane::stream::{Message as StreamMessage, Modifier, ModifierKind};
+    use crate::windowing::WindowingMode;
+    use data::chart::Basis;
+    use exchange::{
+        Ticker, Timeframe,
+        adapter::{AdapterHandles, Exchange, StreamTicksize, Venue},
+    };
+    use iced::widget::pane_grid;
+
+    fn ticker(symbol: &str, tick_size: f32) -> TickerInfo {
+        TickerInfo::new(
+            Ticker::new(symbol, Exchange::BinanceLinear),
+            tick_size,
+            0.001,
+            None,
+        )
+    }
+
+    fn dirty_flags(dashboard: &Dashboard) -> (bool, bool, bool) {
+        dashboard
+            .stream_cache
+            .lock()
+            .expect("stream cache")
+            .dirty_flags()
+    }
+
+    fn test_data_sources() -> DataSources {
+        let client = reqwest::Client::new();
+        let exchange = AdapterHandles::spawn_venues(&client, std::iter::empty::<Venue>(), None);
+        DataSources {
+            exchange,
+            server: None,
+        }
+    }
+
+    #[test]
+    fn metadata_refresh_invalidates_all_caches_and_recomputes_market_streams() {
+        let main = window::Id::unique();
+        let layout_id = uuid::Uuid::new_v4();
+        let original = ticker("BTCUSDT", 0.01);
+        let updated = ticker("BTCUSDT", 0.1);
+        let mut pane = pane::State::default();
+        pane.streams = ResolvedStream::Ready(vec![StreamKind::Trades {
+            ticker_info: original,
+        }]);
+        let mut dashboard =
+            Dashboard::from_config(Configuration::Pane(pane), Vec::new(), layout_id);
+
+        let metadata_calls = std::cell::Cell::new(0usize);
+        let initial = dashboard.configured_market_streams(|_| {
+            metadata_calls.set(metadata_calls.get() + 1);
+            Some(original)
+        });
+        assert_eq!(
+            initial,
+            vec![StreamKind::Trades {
+                ticker_info: original
+            }]
+        );
+        assert_eq!(metadata_calls.get(), 1);
+
+        let cached = dashboard.configured_market_streams(|_| {
+            metadata_calls.set(metadata_calls.get() + 1);
+            Some(updated)
+        });
+        assert_eq!(cached, initial);
+        assert_eq!(metadata_calls.get(), 1, "cached streams must not recompute");
+
+        let _ = dashboard.gex_consumers();
+        let _ = dashboard.market_policy(main);
+        assert_eq!(dirty_flags(&dashboard), (false, false, false));
+
+        dashboard.refresh_market_streams_after_metadata_update(main);
+        assert_eq!(dirty_flags(&dashboard), (true, true, true));
+
+        let refreshed = dashboard.configured_market_streams(|_| {
+            metadata_calls.set(metadata_calls.get() + 1);
+            Some(updated)
+        });
+        assert_eq!(
+            refreshed,
+            vec![StreamKind::Trades {
+                ticker_info: updated
+            }]
+        );
+        assert_eq!(metadata_calls.get(), 2);
+    }
+
+    #[test]
+    fn redocking_popout_rekeys_stream_index_and_invalidates_caches() {
+        let main = window::Id::unique();
+        let info = ticker("ETHUSDT", 0.01);
+        let stream = StreamKind::Depth {
+            ticker_info: info,
+            depth_aggr: StreamTicksize::Client,
+            push_freq: exchange::PushFrequency::ServerDefault,
+        };
+        let mut popout_pane = pane::State::default();
+        popout_pane.streams = ResolvedStream::Ready(vec![stream]);
+        let mut dashboard = Dashboard::from_config(
+            Configuration::Pane(pane::State::new()),
+            vec![(Configuration::Pane(popout_pane), WindowSpec::default())],
+            uuid::Uuid::new_v4(),
+        );
+        let source = *dashboard.popout.keys().next().expect("popout window");
+        let source_pane = *dashboard
+            .popout
+            .get(&source)
+            .expect("popout state")
+            .0
+            .iter()
+            .next()
+            .expect("popout pane")
+            .0;
+        assert_eq!(
+            dashboard.stream_index.subscribers(&stream),
+            &[PaneKey::popout(source, source_pane)]
+        );
+        assert_eq!(dashboard.configured_market_streams(|_| None), vec![stream]);
+        let _ = dashboard.gex_consumers();
+        let _ = dashboard.market_policy(main);
+        assert_eq!(dirty_flags(&dashboard), (false, false, false));
+
+        let destination = dashboard
+            .transfer_popout(main, source, PopoutPlacement::Edge(pane_grid::Edge::Right))
+            .expect("redock pane into main grid");
+
+        assert_eq!(
+            dashboard.stream_index.subscribers(&stream),
+            &[PaneKey::main(destination)]
+        );
+        assert!(dashboard.popout.is_empty());
+        assert_eq!(dirty_flags(&dashboard), (true, true, true));
+        assert_eq!(dashboard.configured_market_streams(|_| None), vec![stream]);
+    }
+
+    #[test]
+    fn basis_change_updates_stream_index_and_invalidates_caches() {
+        let main = window::Id::unique();
+        let layout_id = uuid::Uuid::new_v4();
+        let info = ticker("BTCUSDT", 0.01);
+        let mut pane = pane::State::default();
+        let initial_streams =
+            pane.set_content_and_streams(vec![info], ContentKind::CandlestickChart);
+        let initial_kline = initial_streams
+            .iter()
+            .find(|stream| matches!(stream, StreamKind::Kline { .. }))
+            .copied()
+            .expect("initial kline stream");
+        pane.modal = Some(crate::modal::pane::Modal::StreamModifier(Modifier::new(
+            ModifierKind::Candlestick(Basis::Time(Timeframe::M15)),
+        )));
+        let mut dashboard =
+            Dashboard::from_config(Configuration::Pane(pane), Vec::new(), layout_id);
+        let pane_id = *dashboard.panes.iter().next().expect("main pane").0;
+
+        let _ = dashboard.configured_market_streams(|_| None);
+        let _ = dashboard.gex_consumers();
+        let _ = dashboard.market_policy(main);
+        assert_eq!(dirty_flags(&dashboard), (false, false, false));
+
+        let data_sources = test_data_sources();
+        let main_window = Window::new(main);
+        let target = StreamKind::Kline {
+            ticker_info: info,
+            timeframe: Timeframe::M1,
+        };
+        let (task, event) = dashboard.update(
+            Message::Pane(
+                main,
+                pane::Message::PaneEvent(
+                    pane_id,
+                    pane::Event::StreamModifierChanged(StreamMessage::BasisSelected(Basis::Time(
+                        Timeframe::M1,
+                    ))),
+                ),
+            ),
+            &main_window,
+            &layout_id,
+            &data_sources,
+            WindowingMode::platform_default(),
+        );
+        drop(task);
+        assert!(event.is_none());
+
+        assert_eq!(dirty_flags(&dashboard), (true, true, true));
+        assert_eq!(
+            dashboard.stream_index.subscribers(&target),
+            &[PaneKey::main(pane_id)]
+        );
+        assert!(
+            dashboard
+                .stream_index
+                .subscribers(&initial_kline)
+                .is_empty()
+        );
+        let market_streams = dashboard.configured_market_streams(|_| None);
+        assert!(market_streams.contains(&target));
+        assert!(!market_streams.contains(&initial_kline));
     }
 }
