@@ -2985,6 +2985,29 @@ impl Dashboard {
     pub fn market_streams_disconnected(&mut self, streams: &[StreamKind]) {
         for stream in streams {
             self.market.stream_disconnected(stream);
+            if !matches!(stream, StreamKind::Depth { .. }) {
+                continue;
+            }
+            let Self {
+                panes,
+                popout,
+                stream_index,
+                ..
+            } = self;
+            for key in stream_index.subscribers(stream) {
+                let Some(pane_state) = pane_state_mut_for_key(panes, popout, *key) else {
+                    continue;
+                };
+                if !pane_state.matches_stream(stream) {
+                    continue;
+                }
+                if let pane::Content::Heatmap {
+                    chart: Some(chart), ..
+                } = &mut pane_state.content
+                {
+                    chart.mark_depth_discontinuity();
+                }
+            }
         }
     }
 
@@ -4715,5 +4738,70 @@ mod stream_invalidation_tests {
             policy.depths.values().next(),
             Some(&data::store::DepthRetention::Heatmap)
         );
+    }
+
+    #[test]
+    fn depth_disconnect_marks_heatmap_discontinuity_without_bridging_reconnect() {
+        use exchange::depth::Depth;
+        use exchange::unit::{Price, PriceStep, Qty};
+        use std::collections::BTreeMap;
+
+        let main = window::Id::unique();
+        let info = ticker("BTCUSDT", 0.01);
+        let stream = StreamKind::Depth {
+            ticker_info: info,
+            depth_aggr: StreamTicksize::Client,
+            push_freq: exchange::PushFrequency::ServerDefault,
+        };
+        let mut pane = trade_pane(TradePaneKind::Heatmap, info);
+        pane.streams = ResolvedStream::Ready(vec![stream]);
+        let mut dashboard =
+            Dashboard::from_config(Configuration::Pane(pane), Vec::new(), uuid::Uuid::new_v4());
+
+        let base = UnixMs::new(1_800_000_000_000);
+        let reconnect = base.saturating_add(10 * 60_000);
+        let price =
+            Price::from_f64(100.0).round_to_side_step(true, PriceStep::from(info.min_ticksize));
+        let depth_at = |qty: f64| {
+            let mut bids = BTreeMap::new();
+            bids.insert(Price::from_f64(100.0), Qty::from_f64(qty));
+            std::sync::Arc::new(Depth {
+                bids,
+                asks: BTreeMap::new(),
+            })
+        };
+
+        let _ = dashboard.ingest_depth(&stream, base, &depth_at(2.0), main);
+        let chart = match &dashboard.panes.iter().next().expect("main pane").1.content {
+            pane::Content::Heatmap {
+                chart: Some(chart), ..
+            } => chart,
+            _ => panic!("expected heatmap chart pane"),
+        };
+        assert!(chart.depth_discontinuities().is_empty());
+        let pre_runs = chart.depth_runs_at(price);
+        assert_eq!(pre_runs.len(), 1);
+        assert_eq!(pre_runs[0].start_time, base);
+
+        dashboard.market_streams_disconnected(&[stream]);
+
+        let _ = dashboard.ingest_depth(&stream, reconnect, &depth_at(2.0), main);
+        let chart = match &dashboard.panes.iter().next().expect("main pane").1.content {
+            pane::Content::Heatmap {
+                chart: Some(chart), ..
+            } => chart,
+            _ => panic!("expected heatmap chart pane"),
+        };
+        let previous_until = UnixMs::new(base.as_u64() + 60_000);
+        assert_eq!(
+            chart.depth_discontinuities(),
+            &[(previous_until, reconnect)]
+        );
+        let runs = chart.depth_runs_at(price);
+        assert_eq!(runs.len(), 2, "reconnect must start a fresh run");
+        assert_eq!(runs[0].start_time, base);
+        assert_eq!(runs[0].until_time, previous_until);
+        assert_eq!(runs[1].start_time, reconnect);
+        assert_eq!(runs[1].until_time, UnixMs::new(reconnect.as_u64() + 60_000));
     }
 }

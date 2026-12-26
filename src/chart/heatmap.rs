@@ -374,6 +374,27 @@ impl HeatmapChart {
         }
     }
 
+    /// Mark historical depth as discontinuous across a depth stream disconnect.
+    ///
+    /// The next accepted depth snapshot starts fresh order runs instead of
+    /// bridging pre-disconnect and post-reconnect history.
+    pub fn mark_depth_discontinuity(&mut self) {
+        self.heatmap.mark_discontinuity();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn depth_discontinuities(&self) -> &[(UnixMs, UnixMs)] {
+        self.heatmap.discontinuities()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn depth_runs_at(&self, price: Price) -> Vec<data::chart::heatmap::OrderRun> {
+        self.heatmap
+            .iter_time_filtered(UnixMs::new(0), UnixMs::new(u64::MAX), price, price)
+            .flat_map(|(_, runs)| runs.iter().copied())
+            .collect()
+    }
+
     pub fn insert_depth(&mut self, depth: Arc<Depth>, update_t: UnixMs) {
         let rounded_depth_update = self.round_to_basis_time(update_t);
         if self

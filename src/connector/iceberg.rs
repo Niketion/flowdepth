@@ -77,12 +77,20 @@ impl IcebergDetectorRegistry {
     }
 
     pub fn ingest(&mut self, event: OrderFlowEvent) -> Vec<IcebergEvent> {
-        let ticker_info = event.ticker_info();
-        self.detectors
-            .iter_mut()
-            .filter(|(key, shared)| key.ticker_info == ticker_info && shared.consumers > 0)
-            .flat_map(|(_, shared)| shared.engine.ingest(event.clone()))
-            .collect()
+        let ticker = event.ticker_info().ticker;
+        let mut outputs = Vec::new();
+        for (key, shared) in &mut self.detectors {
+            if key.ticker_info.ticker != ticker || shared.consumers == 0 {
+                continue;
+            }
+            let engine_event = if event.ticker_info() == key.ticker_info {
+                event.clone()
+            } else {
+                retarget_orderflow_event(&event, key.ticker_info)
+            };
+            outputs.extend(shared.engine.ingest(engine_event));
+        }
+        outputs
     }
 
     pub fn collect_garbage(&mut self, now: UnixMs) {
@@ -108,10 +116,32 @@ impl IcebergDetectorRegistry {
     }
 }
 
+fn retarget_orderflow_event(event: &OrderFlowEvent, ticker_info: TickerInfo) -> OrderFlowEvent {
+    let mut retargeted = event.clone();
+    match &mut retargeted {
+        OrderFlowEvent::Trade(trade) => trade.ticker_info = ticker_info,
+        OrderFlowEvent::BookDelta(delta) => delta.ticker_info = ticker_info,
+        OrderFlowEvent::Quality {
+            ticker_info: event_info,
+            ..
+        }
+        | OrderFlowEvent::Reconnect {
+            ticker_info: event_info,
+            ..
+        } => *event_info = ticker_info,
+    }
+    retargeted
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use exchange::{Ticker, adapter::Exchange};
+    use exchange::{
+        Ticker,
+        adapter::Exchange,
+        orderflow::{AggressorSide, NormalizedTradeEvent, OrderFlowDataQuality},
+        unit::{Price, Qty},
+    };
 
     fn key() -> DetectorKey {
         let ticker_info = TickerInfo::new(
@@ -157,5 +187,59 @@ mod tests {
         registry.sync_requirements(Vec::new(), UnixMs::new(7_000));
         registry.collect_garbage(UnixMs::new(12_001));
         assert_eq!(registry.detector_count(), 0);
+    }
+
+    #[test]
+    fn gap_reaches_active_detector_across_ticker_info_metadata_updates() {
+        let registered = key();
+        let updated_info = TickerInfo::new(registered.ticker_info.ticker, 0.5, 0.001, None);
+        assert_ne!(updated_info, registered.ticker_info);
+        let mut registry = IcebergDetectorRegistry::default();
+        let config = IcebergDetectorConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        registry.sync_requirements(vec![(registered, config)], UnixMs::new(1_000));
+        assert!(registry.has_active_detectors());
+
+        let trade_at = UnixMs::new(10_000);
+        let _ = registry.ingest(OrderFlowEvent::Trade(NormalizedTradeEvent {
+            ticker_info: updated_info,
+            event_time: trade_at,
+            trade_time: trade_at,
+            receive_time: trade_at,
+            trade_id: 1,
+            price: Price::from_f64(100.0),
+            quantity: Qty::from_f64(1.0),
+            aggressor: AggressorSide::Buy,
+        }));
+        assert_eq!(
+            registry
+                .detectors
+                .values()
+                .next()
+                .expect("active detector")
+                .engine
+                .buffered_count(),
+            1,
+            "trade with updated metadata must reach the engine"
+        );
+
+        let _ = registry.ingest(OrderFlowEvent::Quality {
+            ticker_info: updated_info,
+            at: UnixMs::new(10_500),
+            quality: OrderFlowDataQuality::Gap,
+        });
+        assert_eq!(
+            registry
+                .detectors
+                .values()
+                .next()
+                .expect("active detector")
+                .engine
+                .buffered_count(),
+            0,
+            "Gap must reach the active detector across TickerInfo metadata updates"
+        );
     }
 }
