@@ -63,13 +63,31 @@ fn snapshot(observed_at: UnixMs) -> RawOptionChainSnapshot {
 
 fn seed_instruments(coordinator: &mut GexDataCoordinator, now: UnixMs) {
     let key = OptionsChainKey::deribit(OptionsUnderlying::Btc);
+    let epoch = coordinator.persistence_epoch();
     coordinator.complete(
         GexFetchResult::Instruments {
             key,
+            epoch,
             result: Ok(vec![instrument()]),
         },
         now,
     );
+}
+
+fn writer_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    super::persistence::GEX_WRITER_TEST_LOCK.lock().unwrap()
+}
+
+fn proxy_completion(
+    epoch: u64,
+    underlying: OptionsUnderlying,
+    result: Result<GexProxyHistoryResponse, Arc<str>>,
+) -> GexProxyFetchCompletion {
+    GexProxyFetchCompletion {
+        underlying,
+        epoch,
+        result,
+    }
 }
 
 #[test]
@@ -538,6 +556,7 @@ fn anonymous_quota_blocks_retries_until_the_daily_reset() {
         QuantWheelFetchCompletion {
             underlying: OptionsUnderlying::Gld,
             expiry_filter: GexExpiryFilter::SevenDays,
+            epoch: value.persistence_epoch(),
             expiration_count: 0,
             resolved_expirations: Arc::from([]),
             result: Err("daily limit reached".into()),
@@ -573,6 +592,7 @@ fn failures_backoff_and_keep_last_valid_snapshot() {
     value.complete(
         GexFetchResult::Snapshot {
             key,
+            epoch: value.persistence_epoch(),
             result: Ok(snapshot(now)),
         },
         now,
@@ -585,6 +605,7 @@ fn failures_backoff_and_keep_last_valid_snapshot() {
     value.complete(
         GexFetchResult::Snapshot {
             key,
+            epoch: value.persistence_epoch(),
             result: Err("network".into()),
         },
         now.saturating_add(MARKET_SNAPSHOT_TTL_MS),
@@ -611,6 +632,7 @@ fn config_only_changes_derived_cache_and_raw_revision_invalidates_it() {
     value.complete(
         GexFetchResult::Snapshot {
             key,
+            epoch: value.persistence_epoch(),
             result: Ok(snapshot(now)),
         },
         now,
@@ -633,6 +655,7 @@ fn config_only_changes_derived_cache_and_raw_revision_invalidates_it() {
     value.complete(
         GexFetchResult::Snapshot {
             key,
+            epoch: value.persistence_epoch(),
             result: Ok(snapshot(now.saturating_add(1))),
         },
         now.saturating_add(1),
@@ -653,6 +676,7 @@ fn reconnect_forces_refresh_and_freshness_transitions() {
     value.complete(
         GexFetchResult::Snapshot {
             key,
+            epoch: value.persistence_epoch(),
             result: Ok(snapshot(now)),
         },
         now,
@@ -699,10 +723,12 @@ fn persistent_snapshot_loads_stale_and_refreshes_with_consumer() {
     ));
     let now = UnixMs::new(1_800_000_000_000);
     let key = OptionsChainKey::deribit(OptionsUnderlying::Btc);
+    let _writer_guard = writer_test_guard();
     let mut first = GexDataCoordinator::new(path.clone());
     first.complete(
         GexFetchResult::Snapshot {
             key,
+            epoch: first.persistence_epoch(),
             result: Ok(snapshot(now)),
         },
         now,
@@ -726,6 +752,7 @@ fn persistent_snapshot_loads_stale_and_refreshes_with_consumer() {
 
 #[test]
 fn persistent_save_is_debounced_coalesced_and_atomic() {
+    let _writer_guard = writer_test_guard();
     let path = std::env::temp_dir().join(format!(
         "flowsurface-gex-debounced-{}.json",
         uuid::Uuid::new_v4()
@@ -736,6 +763,7 @@ fn persistent_save_is_debounced_coalesced_and_atomic() {
     value.complete(
         GexFetchResult::Snapshot {
             key,
+            epoch: value.persistence_epoch(),
             result: Ok(snapshot(now)),
         },
         now,
@@ -751,6 +779,7 @@ fn persistent_save_is_debounced_coalesced_and_atomic() {
     value.complete(
         GexFetchResult::Snapshot {
             key,
+            epoch: value.persistence_epoch(),
             result: Ok(snapshot(second)),
         },
         second,
@@ -792,10 +821,11 @@ fn stale_save_cannot_overwrite_newer_snapshot() {
     ));
     let older_time = UnixMs::new(1_800_000_000_000);
     let newer_time = UnixMs::new(1_800_000_000_500);
-    let newer = PendingGexSave::new(0, 2, path.clone(), vec![Arc::new(snapshot(newer_time))]);
+    let _writer_guard = writer_test_guard();
+    let newer = PendingGexSave::new(1, 0, 2, path.clone(), vec![Arc::new(snapshot(newer_time))]);
     newer.write_inner().expect("write newer snapshot");
 
-    let stale = PendingGexSave::new(0, 1, path.clone(), vec![Arc::new(snapshot(older_time))]);
+    let stale = PendingGexSave::new(1, 0, 1, path.clone(), vec![Arc::new(snapshot(older_time))]);
     stale.write_inner().expect("skip stale save");
 
     let loaded = load_persistent_snapshots(&path);
@@ -809,6 +839,7 @@ fn stale_save_cannot_overwrite_newer_snapshot() {
 
 #[test]
 fn invalidation_cancels_pending_save_and_blocks_stale_resurrection() {
+    let _writer_guard = writer_test_guard();
     let path = std::env::temp_dir().join(format!(
         "flowsurface-gex-invalidation-race-{}.json",
         uuid::Uuid::new_v4()
@@ -819,6 +850,7 @@ fn invalidation_cancels_pending_save_and_blocks_stale_resurrection() {
     value.complete(
         GexFetchResult::Snapshot {
             key,
+            epoch: value.persistence_epoch(),
             result: Ok(snapshot(now)),
         },
         now,
@@ -847,7 +879,13 @@ fn invalidation_cancels_pending_save_and_blocks_stale_resurrection() {
     value.complete_persistent_save(stale_save.epoch(), stale_save.revision(), Ok(()), due);
     assert!(!path.exists());
 
-    let stale_epoch = PendingGexSave::new(0, 99, path.clone(), vec![Arc::new(snapshot(now))]);
+    let stale_epoch = PendingGexSave::new(
+        value.persistence_owner_id(),
+        0,
+        99,
+        path.clone(),
+        vec![Arc::new(snapshot(now))],
+    );
     stale_epoch
         .write_inner()
         .expect("stale epoch write skipped");
@@ -859,6 +897,7 @@ fn invalidation_cancels_pending_save_and_blocks_stale_resurrection() {
 
 #[test]
 fn shutdown_flush_persists_dirty_snapshot_synchronously() {
+    let _writer_guard = writer_test_guard();
     let path = std::env::temp_dir().join(format!(
         "flowsurface-gex-shutdown-flush-{}.json",
         uuid::Uuid::new_v4()
@@ -869,6 +908,7 @@ fn shutdown_flush_persists_dirty_snapshot_synchronously() {
     value.complete(
         GexFetchResult::Snapshot {
             key,
+            epoch: value.persistence_epoch(),
             result: Ok(snapshot(now)),
         },
         now,
@@ -915,11 +955,14 @@ fn proxy_scheduler_is_independent_offline_bounded_and_reconnectable() {
     assert_eq!(value.due_proxy_fetches(now, true), [OptionsUnderlying::Btc]);
     assert!(value.due_proxy_fetches(now, true).is_empty());
     value.complete_proxy(
-        OptionsUnderlying::Btc,
-        Ok(GexProxyHistoryResponse {
-            points: vec![proxy_point(now.as_u64() as i64, 1.0)],
-            stale: false,
-        }),
+        proxy_completion(
+            value.persistence_epoch(),
+            OptionsUnderlying::Btc,
+            Ok(GexProxyHistoryResponse {
+                points: vec![proxy_point(now.as_u64() as i64, 1.0)],
+                stale: false,
+            }),
+        ),
         now,
     );
     assert!(
@@ -932,11 +975,14 @@ fn proxy_scheduler_is_independent_offline_bounded_and_reconnectable() {
         [OptionsUnderlying::Btc]
     );
     value.complete_proxy(
-        OptionsUnderlying::Btc,
-        Ok(GexProxyHistoryResponse {
-            points: vec![proxy_point(now.as_u64() as i64, 1.0)],
-            stale: false,
-        }),
+        proxy_completion(
+            value.persistence_epoch(),
+            OptionsUnderlying::Btc,
+            Ok(GexProxyHistoryResponse {
+                points: vec![proxy_point(now.as_u64() as i64, 1.0)],
+                stale: false,
+            }),
+        ),
         now.saturating_add(PROXY_REFRESH_MS),
     );
     value.reconnect();
@@ -955,14 +1001,18 @@ fn proxy_error_does_not_change_deribit_freshness_or_error() {
     value.complete(
         GexFetchResult::Snapshot {
             key,
+            epoch: value.persistence_epoch(),
             result: Ok(snapshot(now)),
         },
         now,
     );
     let _ = value.due_proxy_fetches(now, true);
     value.complete_proxy(
-        OptionsUnderlying::Btc,
-        Err("remote unavailable".into()),
+        proxy_completion(
+            value.persistence_epoch(),
+            OptionsUnderlying::Btc,
+            Err("remote unavailable".into()),
+        ),
         now,
     );
     assert_eq!(
@@ -981,19 +1031,25 @@ fn stale_proxy_response_never_replaces_valid_cache() {
     let now = UnixMs::new(1_800_000_000_000);
     let mut value = coordinator();
     value.complete_proxy(
-        OptionsUnderlying::Btc,
-        Ok(GexProxyHistoryResponse {
-            points: vec![proxy_point(now.as_u64() as i64, 10.0)],
-            stale: false,
-        }),
+        proxy_completion(
+            value.persistence_epoch(),
+            OptionsUnderlying::Btc,
+            Ok(GexProxyHistoryResponse {
+                points: vec![proxy_point(now.as_u64() as i64, 10.0)],
+                stale: false,
+            }),
+        ),
         now,
     );
     value.complete_proxy(
-        OptionsUnderlying::Btc,
-        Ok(GexProxyHistoryResponse {
-            points: vec![proxy_point(now.as_u64() as i64 + 1, 999.0)],
-            stale: true,
-        }),
+        proxy_completion(
+            value.persistence_epoch(),
+            OptionsUnderlying::Btc,
+            Ok(GexProxyHistoryResponse {
+                points: vec![proxy_point(now.as_u64() as i64 + 1, 999.0)],
+                stale: true,
+            }),
+        ),
         now.saturating_add(1),
     );
     let history = value.proxy_history(OptionsUnderlying::Btc, now.saturating_add(1));
@@ -1108,6 +1164,7 @@ fn derive_scheduling_is_offline_safe_overlapping_and_reconnect_forced() {
     value.complete_derive_instruments(
         DeriveInstrumentsFetchResult {
             underlying: OptionsUnderlying::Btc,
+            epoch: value.persistence_epoch(),
             result: Ok(vec![DeriveOptionInstrument {
                 instrument_name: contract.instrument_name,
                 key: exchange::options::OptionContractMatchKey::new(
@@ -1131,6 +1188,7 @@ fn derive_scheduling_is_offline_safe_overlapping_and_reconnect_forced() {
     value.complete_derive_trades(
         DeriveTradesFetchResult {
             underlying: OptionsUnderlying::Btc,
+            epoch: value.persistence_epoch(),
             result: Ok(Vec::new()),
         },
         now,
@@ -1164,6 +1222,7 @@ fn derive_backoff_and_errors_are_independent_from_deribit() {
     value.complete(
         GexFetchResult::Snapshot {
             key,
+            epoch: value.persistence_epoch(),
             result: Ok(snapshot(now)),
         },
         now,
@@ -1172,6 +1231,7 @@ fn derive_backoff_and_errors_are_independent_from_deribit() {
     value.complete_derive_instruments(
         DeriveInstrumentsFetchResult {
             underlying: OptionsUnderlying::Btc,
+            epoch: value.persistence_epoch(),
             result: Err("derive unavailable".into()),
         },
         now,
@@ -1197,6 +1257,7 @@ fn async_cache_loads_are_epoch_gated_across_persistent_invalidation() {
     let _epoch_guard = crate::connector::persistent_cache::CACHE_EPOCH_TEST_LOCK
         .lock()
         .unwrap();
+    let _writer_guard = writer_test_guard();
     let now = UnixMs::new(1_800_200_000_000);
     let mut value = coordinator();
     value.enable_persistent_cache_for_test();
@@ -1333,4 +1394,755 @@ fn async_cache_loads_are_epoch_gated_across_persistent_invalidation() {
     let proxy = value.proxy_history(OptionsUnderlying::Btc, now);
     assert_eq!(proxy.len(), 1);
     assert_eq!(proxy[0].total_gex, 20.0);
+}
+
+fn temp_cache_path(label: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!(
+        "flowsurface-gex-{label}-{}-{}.json",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ))
+}
+
+fn temp_files_for(path: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let Some(parent) = path.parent() else {
+        return Vec::new();
+    };
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return Vec::new();
+    };
+    let prefix = format!("{name}.");
+    std::fs::read_dir(parent)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|candidate| {
+            candidate
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".tmp"))
+        })
+        .collect()
+}
+
+fn poll_gex_future_once<F: std::future::Future>(
+    future: &mut std::pin::Pin<Box<F>>,
+) -> Option<F::Output> {
+    use std::task::{Context, Poll, Wake, Waker};
+    struct NoopWake;
+    impl Wake for NoopWake {
+        fn wake(self: Arc<Self>) {}
+    }
+    let waker = Waker::from(Arc::new(NoopWake));
+    let mut cx = Context::from_waker(&waker);
+    match future.as_mut().poll(&mut cx) {
+        Poll::Ready(output) => Some(output),
+        Poll::Pending => None,
+    }
+}
+
+fn block_on_gex_future<F: std::future::Future>(future: F) -> F::Output {
+    let mut future = Box::pin(future);
+    loop {
+        if let Some(output) = poll_gex_future_once(&mut future) {
+            return output;
+        }
+        std::thread::yield_now();
+    }
+}
+
+fn fill_writer_queue(fill_path: &std::path::Path, count: usize) {
+    for revision in 0..count as u64 {
+        let save = PendingGexSave::new(1, 0, revision + 2, fill_path.to_path_buf(), Vec::new());
+        let mut future = Box::pin(save.write());
+        assert!(
+            poll_gex_future_once(&mut future).is_none(),
+            "writer queue accepted {revision} of {count} fill saves"
+        );
+    }
+}
+
+fn stale_derive_trade(now: UnixMs) -> exchange::options::derive::DeriveMakerTrade {
+    exchange::options::derive::DeriveMakerTrade {
+        trade_id: "stale-trade".into(),
+        key: exchange::options::OptionContractMatchKey {
+            underlying: OptionsUnderlying::Btc,
+            expiry_utc_day: 30_000,
+            strike_cents: 10_000_000,
+            right: OptionRight::Call,
+        },
+        expiration_timestamp: UnixMs::new(2_000_000_000_000),
+        timestamp: now,
+        side: exchange::options::derive::DeriveMakerSide::Buy,
+        amount: 1.0,
+        mark_price: 0.1,
+        index_price: 100_000.0,
+    }
+}
+
+#[test]
+fn pre_invalidation_fetch_completions_are_rejected_and_active_subscribers_reschedule() {
+    let now = UnixMs::new(1_800_300_000_000);
+    let mut value = coordinator();
+    value.set_consumers([
+        GexConsumer::from(OptionsUnderlying::Btc),
+        GexConsumer::from(OptionsUnderlying::Eth),
+        GexConsumer::from(GexSource::xaut_gld()),
+    ]);
+    let btc_key = OptionsChainKey::deribit(OptionsUnderlying::Btc);
+    let eth_key = OptionsChainKey::deribit(OptionsUnderlying::Eth);
+    let initial_epoch = value.persistence_epoch();
+    seed_instruments(&mut value, now);
+
+    let contract = instrument();
+    let derive_instrument = DeriveOptionInstrument {
+        instrument_name: contract.instrument_name.clone(),
+        key: exchange::options::OptionContractMatchKey::new(
+            contract.underlying,
+            contract.expiration_timestamp,
+            contract.strike,
+            contract.right,
+        )
+        .expect("key"),
+        expiration_timestamp: contract.expiration_timestamp,
+    };
+    let epoch = value.persistence_epoch();
+    value.complete_derive_instruments(
+        DeriveInstrumentsFetchResult {
+            underlying: OptionsUnderlying::Btc,
+            epoch,
+            result: Ok(vec![derive_instrument.clone()]),
+        },
+        now,
+    );
+
+    value.reconnect();
+    let deribit_due = value.due_fetches(now, true);
+    assert!(deribit_due.contains(&GexFetchKind::Snapshot(btc_key)));
+    assert!(deribit_due.contains(&GexFetchKind::Instruments(eth_key)));
+    assert!(value.due_fetches(now, true).is_empty());
+
+    let proxy_due = value.due_proxy_fetches(now, true);
+    assert!(proxy_due.contains(&OptionsUnderlying::Btc));
+    assert!(value.due_proxy_fetches(now, true).is_empty());
+
+    let derive_instrument_due = value.due_derive_instrument_fetches(now, true);
+    assert!(derive_instrument_due.contains(&OptionsUnderlying::Btc));
+    assert!(value.due_derive_instrument_fetches(now, true).is_empty());
+
+    let derive_trade_due = value.due_derive_trade_fetches(now, true);
+    assert!(
+        derive_trade_due
+            .iter()
+            .any(|request| request.underlying == OptionsUnderlying::Btc)
+    );
+    assert!(value.due_derive_trade_fetches(now, true).is_empty());
+
+    let quantwheel_due = value.due_quantwheel_fetches(now, true);
+    assert!(
+        quantwheel_due
+            .iter()
+            .any(|(underlying, _)| *underlying == OptionsUnderlying::Gld)
+    );
+    assert!(value.due_quantwheel_fetches(now, true).is_empty());
+
+    let invalidation = value.begin_persistent_invalidation();
+    let new_epoch = invalidation.epoch();
+    assert!(new_epoch > initial_epoch);
+    drop(invalidation);
+
+    value.complete(
+        GexFetchResult::Instruments {
+            key: eth_key,
+            epoch: initial_epoch,
+            result: Ok(vec![instrument()]),
+        },
+        now,
+    );
+    value.complete(
+        GexFetchResult::Snapshot {
+            key: btc_key,
+            epoch: initial_epoch,
+            result: Ok(snapshot(now)),
+        },
+        now,
+    );
+    value.complete_proxy(
+        proxy_completion(
+            initial_epoch,
+            OptionsUnderlying::Btc,
+            Ok(GexProxyHistoryResponse {
+                points: vec![proxy_point(now.as_u64() as i64, 99.0)],
+                stale: false,
+            }),
+        ),
+        now,
+    );
+    value.complete_derive_instruments(
+        DeriveInstrumentsFetchResult {
+            underlying: OptionsUnderlying::Eth,
+            epoch: initial_epoch,
+            result: Ok(vec![derive_instrument]),
+        },
+        now,
+    );
+    value.complete_derive_trades(
+        DeriveTradesFetchResult {
+            underlying: OptionsUnderlying::Btc,
+            epoch: initial_epoch,
+            result: Ok(vec![stale_derive_trade(now)]),
+        },
+        now,
+    );
+    value.complete_quantwheel_fetch(
+        QuantWheelFetchCompletion {
+            underlying: OptionsUnderlying::Gld,
+            expiry_filter: GexExpiryFilter::SevenDays,
+            epoch: initial_epoch,
+            expiration_count: 1,
+            resolved_expirations: Arc::from(["2026-01-01".to_string()]),
+            result: Ok(quantwheel_source(now)),
+            quota: None,
+            rate_limited: false,
+        },
+        now,
+    );
+
+    assert!(value.instruments_for(eth_key).is_empty());
+    assert!(!value.raw_snapshots.contains_key(&btc_key));
+    assert!(
+        value
+            .take_persistent_save(now.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS))
+            .is_none()
+    );
+    assert!(value.proxy_history(OptionsUnderlying::Btc, now).is_empty());
+    assert!(
+        value
+            .derive_instruments_for(OptionsUnderlying::Eth)
+            .is_empty()
+    );
+    assert_eq!(
+        value.derive_freshness(OptionsUnderlying::Btc, now),
+        GexFreshness::Loading
+    );
+    assert!(
+        value
+            .mapped_quantwheel(
+                OptionsUnderlying::Gld,
+                GexExpiryFilter::SevenDays,
+                xaut_ticker(),
+                4_000.0
+            )
+            .is_none()
+    );
+    assert_eq!(
+        value.quantwheel_freshness(OptionsUnderlying::Gld, now),
+        GexFreshness::Loading
+    );
+
+    let deribit_after = value.due_fetches(now, true);
+    assert!(deribit_after.contains(&GexFetchKind::Instruments(eth_key)));
+    assert!(deribit_after.contains(&GexFetchKind::Snapshot(btc_key)));
+    let proxy_after = value.due_proxy_fetches(now, true);
+    assert!(proxy_after.contains(&OptionsUnderlying::Btc));
+    let derive_instrument_after = value.due_derive_instrument_fetches(now, true);
+    assert!(derive_instrument_after.contains(&OptionsUnderlying::Btc));
+    let derive_trade_after = value.due_derive_trade_fetches(now, true);
+    assert!(
+        derive_trade_after
+            .iter()
+            .any(|request| request.underlying == OptionsUnderlying::Btc)
+    );
+    let quantwheel_after = value.due_quantwheel_fetches(now, true);
+    assert!(
+        quantwheel_after
+            .iter()
+            .any(|(underlying, _)| *underlying == OptionsUnderlying::Gld)
+    );
+
+    value.complete(
+        GexFetchResult::Snapshot {
+            key: btc_key,
+            epoch: new_epoch,
+            result: Ok(snapshot(now)),
+        },
+        now,
+    );
+    assert!(value.raw_snapshots.contains_key(&btc_key));
+}
+
+#[test]
+fn coordinator_recreation_same_path_saves_after_writes_and_after_invalidation() {
+    let _writer_guard = writer_test_guard();
+    let path = temp_cache_path("recreation");
+    let now = UnixMs::new(1_800_700_000_000);
+    let key = OptionsChainKey::deribit(OptionsUnderlying::Btc);
+    let mut first = GexDataCoordinator::new(path.clone());
+    let epoch = first.persistence_epoch();
+    first.complete(
+        GexFetchResult::Snapshot {
+            key,
+            epoch,
+            result: Ok(snapshot(now)),
+        },
+        now,
+    );
+    let due1 = now.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS);
+    let save1 = first.take_persistent_save(due1).expect("first save");
+    save1.write_inner().expect("first write");
+    first.complete_persistent_save(save1.epoch(), save1.revision(), Ok(()), due1);
+    assert_eq!(load_persistent_snapshots(&path)[0].observed_at, now);
+
+    let mut second = GexDataCoordinator::new(path.clone());
+    let t2 = now.saturating_add(10_000);
+    let epoch = second.persistence_epoch();
+    second.complete(
+        GexFetchResult::Snapshot {
+            key,
+            epoch,
+            result: Ok(snapshot(t2)),
+        },
+        t2,
+    );
+    let due2 = t2.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS);
+    let save2 = second.take_persistent_save(due2).expect("recreated save");
+    assert!(save2.epoch() > save1.epoch());
+    save2
+        .write_inner()
+        .expect("recreated coordinator save must not be skipped");
+    second.complete_persistent_save(save2.epoch(), save2.revision(), Ok(()), due2);
+    assert_eq!(load_persistent_snapshots(&path)[0].observed_at, t2);
+
+    let invalidation = second.begin_persistent_invalidation();
+    assert!(invalidation.epoch() > save2.epoch());
+    invalidation.write_inner().expect("invalidate");
+    assert!(!path.exists());
+
+    let mut third = GexDataCoordinator::new(path.clone());
+    let t3 = now.saturating_add(20_000);
+    let epoch = third.persistence_epoch();
+    third.complete(
+        GexFetchResult::Snapshot {
+            key,
+            epoch,
+            result: Ok(snapshot(t3)),
+        },
+        t3,
+    );
+    let due3 = t3.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS);
+    let save3 = third
+        .take_persistent_save(due3)
+        .expect("post-invalidation save");
+    save3
+        .write_inner()
+        .expect("coordinator recreated after invalidation must save");
+    third.complete_persistent_save(save3.epoch(), save3.revision(), Ok(()), due3);
+    assert_eq!(load_persistent_snapshots(&path)[0].observed_at, t3);
+
+    let stale = PendingGexSave::new(
+        first.persistence_owner_id(),
+        first.persistence_epoch(),
+        99,
+        path.clone(),
+        vec![Arc::new(snapshot(now))],
+    );
+    stale
+        .write_inner()
+        .expect("stale older-coordinator write skipped");
+    assert_eq!(load_persistent_snapshots(&path)[0].observed_at, t3);
+    first
+        .invalidate_persistent()
+        .expect("stale older-coordinator invalidation skipped");
+    assert!(path.exists());
+    assert_eq!(load_persistent_snapshots(&path)[0].observed_at, t3);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn stale_save_acknowledgments_do_not_clear_newer_dirty_or_in_flight_state() {
+    let now = UnixMs::new(1_800_800_000_000);
+    let key = OptionsChainKey::deribit(OptionsUnderlying::Btc);
+    let mut value = coordinator();
+    let epoch = value.persistence_epoch();
+    value.complete(
+        GexFetchResult::Snapshot {
+            key,
+            epoch,
+            result: Ok(snapshot(now)),
+        },
+        now,
+    );
+    let due = now.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS);
+    let first = value.take_persistent_save(due).expect("first save");
+    let latest = now.saturating_add(500);
+    let epoch = value.persistence_epoch();
+    value.complete(
+        GexFetchResult::Snapshot {
+            key,
+            epoch,
+            result: Ok(snapshot(latest)),
+        },
+        latest,
+    );
+
+    value.complete_persistent_save(
+        first.epoch().saturating_sub(1),
+        first.revision(),
+        Ok(()),
+        latest,
+    );
+    assert!(
+        value
+            .take_persistent_save(latest.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS))
+            .is_none(),
+        "stale epoch acknowledgment must not clear in-flight tracking"
+    );
+    value.complete_persistent_save(
+        first.epoch(),
+        first.revision().saturating_add(1),
+        Ok(()),
+        latest,
+    );
+    assert!(
+        value
+            .take_persistent_save(latest.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS))
+            .is_none(),
+        "stale revision acknowledgment must not clear in-flight tracking"
+    );
+
+    value.complete_persistent_save(first.epoch(), first.revision(), Ok(()), latest);
+    let second = value
+        .take_persistent_save(latest.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS))
+        .expect("newer dirty state must remain after first acknowledgment");
+    assert_eq!(second.revision(), first.revision() + 1);
+
+    value.complete_persistent_save(
+        second.epoch(),
+        second.revision(),
+        Err("disk full".into()),
+        latest,
+    );
+    assert!(
+        value
+            .take_persistent_save(latest.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS - 1))
+            .is_none()
+    );
+    let retry = value
+        .take_persistent_save(latest.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS))
+        .expect("failed save remains dirty for retry");
+    assert_eq!(retry.revision(), second.revision());
+    value.complete_persistent_save(
+        retry.epoch(),
+        retry.revision(),
+        Ok(()),
+        latest.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS),
+    );
+    assert!(
+        value
+            .take_persistent_save(latest.saturating_add(2 * PERSISTENT_SAVE_DEBOUNCE_MS))
+            .is_none()
+    );
+}
+
+#[test]
+fn atomic_replacement_failure_preserves_previous_valid_cache_and_cleans_temp_files() {
+    let _writer_guard = writer_test_guard();
+    let path = temp_cache_path("atomic-fault");
+    let initial = UnixMs::new(1_800_600_000_000);
+    let updated = UnixMs::new(1_800_600_001_000);
+    PendingGexSave::new(1, 0, 1, path.clone(), vec![Arc::new(snapshot(initial))])
+        .write_inner()
+        .expect("initial save");
+    let original = std::fs::read(&path).expect("previous cache");
+    super::persistence::arm_atomic_replace_failure_for_test(&path);
+    let failed =
+        PendingGexSave::new(1, 0, 2, path.clone(), vec![Arc::new(snapshot(updated))]).write_inner();
+    assert!(failed.is_err(), "injected replacement failure must surface");
+    assert_eq!(
+        std::fs::read(&path).expect("cache still readable"),
+        original,
+        "previous valid cache must remain byte-for-byte"
+    );
+    assert!(
+        temp_files_for(&path).is_empty(),
+        "failed replacement must remove its temp file"
+    );
+    PendingGexSave::new(1, 0, 3, path.clone(), vec![Arc::new(snapshot(updated))])
+        .write_inner()
+        .expect("later replacement succeeds");
+    let loaded = load_persistent_snapshots(&path);
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].observed_at, updated);
+    assert!(temp_files_for(&path).is_empty());
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn writer_queue_saturation_reports_error_and_retains_dirty_state_for_retry() {
+    let _writer_guard = writer_test_guard();
+    let now = UnixMs::new(1_800_400_000_000);
+    let gate_path = temp_cache_path("queue-gate");
+    let fill_path = temp_cache_path("queue-fill");
+    let coord_path = temp_cache_path("queue-coord");
+    let gate = super::persistence::arm_writer_gate_for_test(&gate_path);
+    let sentinel_path = gate_path.clone();
+    let sentinel = std::thread::spawn(move || {
+        PendingGexSave::new(1, 0, 1, sentinel_path, Vec::new()).write_inner()
+    });
+    gate.wait_started();
+    fill_writer_queue(&fill_path, super::persistence::GEX_WRITER_QUEUE_CAPACITY);
+
+    let overflow = PendingGexSave::new(1, 0, 999, fill_path.clone(), Vec::new());
+    let overflow_error = block_on_gex_future(overflow.write())
+        .expect_err("full writer queue must report an error cleanly");
+    assert!(overflow_error.to_string().contains("queue is full"));
+
+    let key = OptionsChainKey::deribit(OptionsUnderlying::Btc);
+    let mut value = GexDataCoordinator::new(coord_path.clone());
+    let epoch = value.persistence_epoch();
+    value.complete(
+        GexFetchResult::Snapshot {
+            key,
+            epoch,
+            result: Ok(snapshot(now)),
+        },
+        now,
+    );
+    let due = now.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS);
+    let save = value.take_persistent_save(due).expect("dirty save");
+    let save_epoch = save.epoch();
+    let save_revision = save.revision();
+    let error = block_on_gex_future(save.write()).expect_err("queue is still saturated");
+    assert!(error.to_string().contains("queue is full"));
+    value.complete_persistent_save(save_epoch, save_revision, Err(error.to_string()), due);
+    assert!(
+        value
+            .take_persistent_save(due.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS - 1))
+            .is_none()
+    );
+    let retry = value
+        .take_persistent_save(due.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS))
+        .expect("dirty state retained for retry");
+    assert_eq!(retry.revision(), save_revision);
+
+    gate.release();
+    sentinel
+        .join()
+        .expect("sentinel thread")
+        .expect("sentinel save");
+    retry
+        .write_inner()
+        .expect("retry succeeds after queue drains");
+    value.complete_persistent_save(
+        retry.epoch(),
+        retry.revision(),
+        Ok(()),
+        due.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS),
+    );
+    assert!(
+        value
+            .take_persistent_save(due.saturating_add(2 * PERSISTENT_SAVE_DEBOUNCE_MS))
+            .is_none()
+    );
+    let loaded = load_persistent_snapshots(&coord_path);
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].observed_at, now);
+    let _ = std::fs::remove_file(coord_path);
+    let _ = std::fs::remove_file(fill_path);
+    let _ = std::fs::remove_file(gate_path);
+}
+
+#[test]
+fn async_invalidation_waits_for_queue_space_and_removes_cache_under_saturation() {
+    let _writer_guard = writer_test_guard();
+    let now = UnixMs::new(1_800_400_500_000);
+    let cache_path = temp_cache_path("invalidate-sat");
+    let gate_path = temp_cache_path("invalidate-gate");
+    let fill_path = temp_cache_path("invalidate-fill");
+    let key = OptionsChainKey::deribit(OptionsUnderlying::Btc);
+    let mut value = GexDataCoordinator::new(cache_path.clone());
+    let epoch = value.persistence_epoch();
+    value.complete(
+        GexFetchResult::Snapshot {
+            key,
+            epoch,
+            result: Ok(snapshot(now)),
+        },
+        now,
+    );
+    let save = value
+        .take_persistent_save(now.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS))
+        .expect("initial save");
+    save.write_inner().expect("initial cache write");
+    value.complete_persistent_save(
+        save.epoch(),
+        save.revision(),
+        Ok(()),
+        now.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS),
+    );
+    assert!(cache_path.exists());
+
+    let gate = super::persistence::arm_writer_gate_for_test(&gate_path);
+    let sentinel_path = gate_path.clone();
+    let sentinel = std::thread::spawn(move || {
+        PendingGexSave::new(1, 0, 1, sentinel_path, Vec::new()).write_inner()
+    });
+    gate.wait_started();
+    fill_writer_queue(&fill_path, super::persistence::GEX_WRITER_QUEUE_CAPACITY);
+
+    let invalidation = value.begin_persistent_invalidation();
+    let mut invalidation_future = Box::pin(invalidation.write());
+    assert!(
+        poll_gex_future_once(&mut invalidation_future).is_none(),
+        "invalidation must wait for queue space instead of failing"
+    );
+    gate.release();
+    block_on_gex_future(invalidation_future)
+        .expect("invalidation admitted by writer wakeup and succeeded");
+    assert!(!cache_path.exists());
+    sentinel
+        .join()
+        .expect("sentinel thread")
+        .expect("sentinel save");
+    let _ = std::fs::remove_file(cache_path);
+    let _ = std::fs::remove_file(fill_path);
+    let _ = std::fs::remove_file(gate_path);
+}
+
+#[test]
+fn shutdown_drains_in_flight_async_save_and_persists_latest_dirty_state() {
+    let _writer_guard = writer_test_guard();
+    let path = temp_cache_path("shutdown-drain");
+    let now = UnixMs::new(1_800_500_000_000);
+    let key = OptionsChainKey::deribit(OptionsUnderlying::Btc);
+    let mut value = GexDataCoordinator::new(path.clone());
+    let epoch = value.persistence_epoch();
+    value.complete(
+        GexFetchResult::Snapshot {
+            key,
+            epoch,
+            result: Ok(snapshot(now)),
+        },
+        now,
+    );
+    let due = now.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS);
+    let in_flight_save = value.take_persistent_save(due).expect("first save");
+    let mut in_flight_future = Box::pin(in_flight_save.write());
+    if let Some(result) = poll_gex_future_once(&mut in_flight_future) {
+        result.expect("in-flight save");
+    }
+    let latest = now.saturating_add(500);
+    let epoch = value.persistence_epoch();
+    value.complete(
+        GexFetchResult::Snapshot {
+            key,
+            epoch,
+            result: Ok(snapshot(latest)),
+        },
+        latest,
+    );
+
+    value.flush_and_drain().expect("shutdown flush and drain");
+    let loaded = load_persistent_snapshots(&path);
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].observed_at, latest);
+    assert!(
+        value
+            .take_persistent_save(latest.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS))
+            .is_none()
+    );
+    drop(in_flight_future);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn writer_panic_is_contained_and_writer_continues_processing() {
+    let _writer_guard = writer_test_guard();
+    let path = temp_cache_path("writer-panic");
+    let now = UnixMs::new(1_801_000_000_000);
+    super::persistence::arm_writer_panic_for_test(&path);
+    let failed =
+        PendingGexSave::new(7, 0, 1, path.clone(), vec![Arc::new(snapshot(now))]).write_inner();
+    assert!(
+        failed.is_err(),
+        "panicked command must report worker failure"
+    );
+    assert!(!path.exists());
+    PendingGexSave::new(7, 0, 2, path.clone(), vec![Arc::new(snapshot(now))])
+        .write_inner()
+        .expect("writer must stay alive after panic");
+    assert_eq!(load_persistent_snapshots(&path).len(), 1);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn concurrent_saves_invalidations_and_recreations_on_same_path_remain_consistent() {
+    let _writer_guard = writer_test_guard();
+    let path = temp_cache_path("concurrency");
+    let now = UnixMs::new(1_800_900_000_000);
+    let barrier = Arc::new(std::sync::Barrier::new(3));
+    let mut handles = Vec::new();
+    for worker in 0..3u64 {
+        let path = path.clone();
+        let barrier = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            barrier.wait();
+            for iteration in 0..5u64 {
+                let mut value = GexDataCoordinator::new(path.clone());
+                let observed_at = now.saturating_add(worker * 1_000 + iteration * 10);
+                let key = OptionsChainKey::deribit(OptionsUnderlying::Btc);
+                let epoch = value.persistence_epoch();
+                value.complete(
+                    GexFetchResult::Snapshot {
+                        key,
+                        epoch,
+                        result: Ok(snapshot(observed_at)),
+                    },
+                    observed_at,
+                );
+                let due = observed_at.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS);
+                if let Some(save) = value.take_persistent_save(due) {
+                    let epoch = save.epoch();
+                    let revision = save.revision();
+                    let result = save.write_inner();
+                    value.complete_persistent_save(
+                        epoch,
+                        revision,
+                        result.map_err(|error| error.to_string()),
+                        due,
+                    );
+                }
+                if iteration % 2 == 1 {
+                    let invalidation = value.begin_persistent_invalidation();
+                    let _ = invalidation.write_inner();
+                }
+            }
+        }));
+    }
+    for handle in handles {
+        handle.join().expect("worker thread");
+    }
+
+    let final_time = now.saturating_add(100_000);
+    let key = OptionsChainKey::deribit(OptionsUnderlying::Btc);
+    let mut fresh = GexDataCoordinator::new(path.clone());
+    let epoch = fresh.persistence_epoch();
+    fresh.complete(
+        GexFetchResult::Snapshot {
+            key,
+            epoch,
+            result: Ok(snapshot(final_time)),
+        },
+        final_time,
+    );
+    let due = final_time.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS);
+    let save = fresh.take_persistent_save(due).expect("fresh final save");
+    save.write_inner()
+        .expect("fresh coordinator save after concurrency");
+    fresh.complete_persistent_save(save.epoch(), save.revision(), Ok(()), due);
+    let loaded = load_persistent_snapshots(&path);
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].observed_at, final_time);
+    let _ = std::fs::remove_file(path);
 }

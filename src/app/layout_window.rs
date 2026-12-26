@@ -247,7 +247,7 @@ pub(crate) fn handle_dock_peer_result(
 }
 
 fn flush_persistent_cache(app: &mut Flowsurface) {
-    if let Err(error) = app.gex_coordinator.flush_pending_save() {
+    if let Err(error) = app.gex_coordinator.flush_and_drain() {
         log::warn!("GEX pending save flush failed: {error}");
     }
 }

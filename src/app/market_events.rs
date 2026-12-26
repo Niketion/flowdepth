@@ -1,7 +1,5 @@
 //! Market WebSocket events and GEX fetch completions.
 
-use std::sync::Arc;
-
 use crate::{Flowsurface, Message, Toast};
 use iced::Task;
 
@@ -226,13 +224,10 @@ pub(crate) fn handle_quantwheel_gex_fetch_completed(
 
 pub(crate) fn handle_gex_proxy_fetch_completed(
     app: &mut Flowsurface,
-    (underlying, result): (
-        exchange::options::OptionsUnderlying,
-        Result<exchange::options::gex_monitor::GexProxyHistoryResponse, Arc<str>>,
-    ),
+    completion: crate::connector::gex::GexProxyFetchCompletion,
 ) -> Task<Message> {
     let now = exchange::UnixMs::now();
-    app.gex_coordinator.complete_proxy(underlying, result, now);
+    app.gex_coordinator.complete_proxy(completion, now);
     app.sync_gex_dashboard(now);
     Task::none()
 }

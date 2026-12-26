@@ -28,11 +28,19 @@ pub const DERIVE_INITIAL_BACKFILL_MS: u64 = 2 * 60 * 60 * 1_000;
 pub struct QuantWheelFetchCompletion {
     pub underlying: OptionsUnderlying,
     pub expiry_filter: GexExpiryFilter,
+    pub epoch: u64,
     pub expiration_count: usize,
     pub resolved_expirations: Arc<[String]>,
     pub result: Result<QuantWheelGexSnapshot, Arc<str>>,
     pub quota: Option<QuantWheelQuota>,
     pub rate_limited: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct GexProxyFetchCompletion {
+    pub underlying: OptionsUnderlying,
+    pub epoch: u64,
+    pub result: Result<GexProxyHistoryResponse, Arc<str>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -120,23 +128,35 @@ impl GexFetchKind {
 pub enum GexFetchResult {
     Instruments {
         key: OptionsChainKey,
+        epoch: u64,
         result: Result<Vec<OptionInstrument>, Arc<str>>,
     },
     Snapshot {
         key: OptionsChainKey,
+        epoch: u64,
         result: Result<RawOptionChainSnapshot, Arc<str>>,
     },
+}
+
+impl GexFetchResult {
+    pub fn epoch(&self) -> u64 {
+        match self {
+            Self::Instruments { epoch, .. } | Self::Snapshot { epoch, .. } => *epoch,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct DeriveInstrumentsFetchResult {
     pub underlying: OptionsUnderlying,
+    pub epoch: u64,
     pub result: Result<Vec<DeriveOptionInstrument>, Arc<str>>,
 }
 
 #[derive(Debug, Clone)]
 pub struct DeriveTradesFetchResult {
     pub underlying: OptionsUnderlying,
+    pub epoch: u64,
     pub result: Result<Vec<DeriveMakerTrade>, Arc<str>>,
 }
 
@@ -151,11 +171,13 @@ pub async fn execute_fetch(
     client: DeribitOptionsClient,
     request: GexFetchKind,
     instruments: Arc<[OptionInstrument]>,
+    epoch: u64,
 ) -> GexFetchResult {
     let key = request.key();
     match request {
         GexFetchKind::Instruments(_) => GexFetchResult::Instruments {
             key,
+            epoch,
             result: client
                 .fetch_instruments(key.underlying)
                 .await
@@ -163,6 +185,7 @@ pub async fn execute_fetch(
         },
         GexFetchKind::Snapshot(_) => GexFetchResult::Snapshot {
             key,
+            epoch,
             result: client
                 .fetch_chain(key.underlying, &instruments)
                 .await
@@ -174,18 +197,24 @@ pub async fn execute_fetch(
 pub async fn execute_proxy_fetch(
     client: GexMonitorClient,
     underlying: OptionsUnderlying,
-) -> (OptionsUnderlying, Result<GexProxyHistoryResponse, Arc<str>>) {
+    epoch: u64,
+) -> GexProxyFetchCompletion {
     let result = client
         .fetch_history(underlying)
         .await
         .map_err(|error| Arc::from(error.to_string()));
-    (underlying, result)
+    GexProxyFetchCompletion {
+        underlying,
+        epoch,
+        result,
+    }
 }
 
 pub async fn execute_quantwheel_fetch(
     client: QuantWheelGexClient,
     underlying: OptionsUnderlying,
     expiry_filter: GexExpiryFilter,
+    epoch: u64,
 ) -> QuantWheelFetchCompletion {
     match client
         .fetch_gex(underlying, quantwheel_expiry_selection(expiry_filter))
@@ -194,6 +223,7 @@ pub async fn execute_quantwheel_fetch(
         Ok(response) => QuantWheelFetchCompletion {
             underlying,
             expiry_filter,
+            epoch,
             expiration_count: response.expirations.len(),
             resolved_expirations: response
                 .expirations
@@ -208,6 +238,7 @@ pub async fn execute_quantwheel_fetch(
         Err(error) => QuantWheelFetchCompletion {
             underlying,
             expiry_filter,
+            epoch,
             expiration_count: 0,
             resolved_expirations: Arc::from([]),
             quota: error.quota(),
@@ -220,9 +251,11 @@ pub async fn execute_quantwheel_fetch(
 pub async fn execute_derive_instruments_fetch(
     client: DeriveOptionsClient,
     underlying: OptionsUnderlying,
+    epoch: u64,
 ) -> DeriveInstrumentsFetchResult {
     DeriveInstrumentsFetchResult {
         underlying,
+        epoch,
         result: client
             .fetch_instruments(underlying)
             .await
@@ -234,9 +267,11 @@ pub async fn execute_derive_trades_fetch(
     client: DeriveOptionsClient,
     request: DeriveTradeFetchRequest,
     instruments: Arc<[DeriveOptionInstrument]>,
+    epoch: u64,
 ) -> DeriveTradesFetchResult {
     DeriveTradesFetchResult {
         underlying: request.underlying,
+        epoch,
         result: client
             .fetch_trade_history(request.underlying, request.from, request.to, &instruments)
             .await

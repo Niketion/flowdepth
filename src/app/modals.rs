@@ -18,15 +18,15 @@ use iced::Task;
 pub(crate) fn handle_invalidate_market_data_cache(app: &mut Flowsurface) -> Task<Message> {
     app.confirm_dialog = None;
 
-    let gex_result = app
-        .gex_coordinator
-        .invalidate_persistent()
-        .map_err(|error| error.to_string());
+    let invalidation = app.gex_coordinator.begin_persistent_invalidation();
     Task::perform(
         async move {
-            connector::persistent_cache::clear_market_cache_async()
+            let gex_result = invalidation
+                .write()
                 .await
-                .and(gex_result)
+                .map_err(|error| error.to_string());
+            let market_result = connector::persistent_cache::clear_market_cache_async().await;
+            market_result.and(gex_result)
         },
         Message::InvalidateMarketDataCacheCompleted,
     )

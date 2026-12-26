@@ -303,12 +303,7 @@ enum Message {
     QuantWheelGexFetchCompleted(connector::gex::QuantWheelFetchCompletion),
     DeriveInstrumentsFetchCompleted(connector::gex::DeriveInstrumentsFetchResult),
     DeriveTradesFetchCompleted(connector::gex::DeriveTradesFetchResult),
-    GexProxyFetchCompleted(
-        (
-            exchange::options::OptionsUnderlying,
-            Result<exchange::options::gex_monitor::GexProxyHistoryResponse, Arc<str>>,
-        ),
-    ),
+    GexProxyFetchCompleted(connector::gex::GexProxyFetchCompletion),
     WindowEvent(window::Event),
     #[cfg(target_os = "windows")]
     DockPopout(window::docking::ConfirmedDrop),

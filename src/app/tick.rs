@@ -106,6 +106,7 @@ pub(crate) fn handle(app: &mut Flowsurface, now: Instant) -> Task<Message> {
         );
     }
 
+    let gex_fetch_epoch = app.gex_coordinator.persistence_epoch();
     let gex_tasks = if let Some(client) = app.deribit_options_client.clone() {
         app.gex_coordinator
             .due_fetches(gex_now, true)
@@ -113,7 +114,12 @@ pub(crate) fn handle(app: &mut Flowsurface, now: Instant) -> Task<Message> {
             .map(|request| {
                 let instruments = app.gex_coordinator.instruments_for(request.key());
                 Task::perform(
-                    connector::gex::execute_fetch(client.clone(), request, instruments),
+                    connector::gex::execute_fetch(
+                        client.clone(),
+                        request,
+                        instruments,
+                        gex_fetch_epoch,
+                    ),
                     Message::GexFetchCompleted,
                 )
             })
@@ -127,7 +133,11 @@ pub(crate) fn handle(app: &mut Flowsurface, now: Instant) -> Task<Message> {
             .into_iter()
             .map(|underlying| {
                 Task::perform(
-                    connector::gex::execute_proxy_fetch(client.clone(), underlying),
+                    connector::gex::execute_proxy_fetch(
+                        client.clone(),
+                        underlying,
+                        gex_fetch_epoch,
+                    ),
                     Message::GexProxyFetchCompleted,
                 )
             })
@@ -145,6 +155,7 @@ pub(crate) fn handle(app: &mut Flowsurface, now: Instant) -> Task<Message> {
                         client.clone(),
                         underlying,
                         expiry_filter,
+                        gex_fetch_epoch,
                     ),
                     Message::QuantWheelGexFetchCompleted,
                 )
@@ -159,7 +170,11 @@ pub(crate) fn handle(app: &mut Flowsurface, now: Instant) -> Task<Message> {
             .into_iter()
             .map(|underlying| {
                 Task::perform(
-                    connector::gex::execute_derive_instruments_fetch(client.clone(), underlying),
+                    connector::gex::execute_derive_instruments_fetch(
+                        client.clone(),
+                        underlying,
+                        gex_fetch_epoch,
+                    ),
                     Message::DeriveInstrumentsFetchCompleted,
                 )
             })
@@ -180,6 +195,7 @@ pub(crate) fn handle(app: &mut Flowsurface, now: Instant) -> Task<Message> {
                         client.clone(),
                         request,
                         instruments,
+                        gex_fetch_epoch,
                     ),
                     Message::DeriveTradesFetchCompleted,
                 )

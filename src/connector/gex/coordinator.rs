@@ -9,7 +9,7 @@ use exchange::{
         GexSource, OptionContractMatchKey, OptionInstrument, OptionsProvider, OptionsUnderlying,
         RawOptionChainSnapshot,
         derive::{DeriveMakerTrade, DeriveOptionInstrument},
-        gex_monitor::{GexProxyHistoryPoint, GexProxyHistoryResponse},
+        gex_monitor::GexProxyHistoryPoint,
         quantwheel::{QuantWheelGexSnapshot, QuantWheelQuota},
     },
 };
@@ -20,14 +20,15 @@ use super::fetch::{
     DERIVE_FETCH_OVERLAP_MS, DERIVE_INITIAL_BACKFILL_MS, DERIVE_INSTRUMENT_REFRESH_MS,
     DERIVE_RETENTION_MS, DERIVE_TRADE_REFRESH_MS, DeriveInstrumentsFetchResult,
     DeriveTradeFetchRequest, DeriveTradesFetchResult, EXPIRED_THRESHOLD_MS, FRESH_THRESHOLD_MS,
-    GexConsumer, GexFetchKind, GexFetchResult, INSTRUMENT_TTL_MS, MARKET_SNAPSHOT_TTL_MS,
-    OptionsChainKey, PROXY_REFRESH_MS, QUANTWHEEL_REFRESH_MS, QuantWheelFetchCompletion,
-    expiry_filter_days,
+    GexConsumer, GexFetchKind, GexFetchResult, GexProxyFetchCompletion, INSTRUMENT_TTL_MS,
+    MARKET_SNAPSHOT_TTL_MS, OptionsChainKey, PROXY_REFRESH_MS, QUANTWHEEL_REFRESH_MS,
+    QuantWheelFetchCompletion, expiry_filter_days,
 };
 use super::persistence::{
-    CACHE_FILENAME, DerivedGexSeriesKey, PERSISTENT_SAVE_DEBOUNCE_MS, PendingGexSave,
-    derive_cache_key, invalidate_persistent_cache, legacy_series_cache_key,
-    load_persistent_snapshots, normalize_proxy_points, proxy_cache_key, series_cache_key,
+    CACHE_FILENAME, DerivedGexSeriesKey, PERSISTENT_SAVE_DEBOUNCE_MS, PendingGexInvalidation,
+    PendingGexSave, derive_cache_key, drain_gex_writer, legacy_series_cache_key,
+    load_persistent_snapshots, next_persistence_epoch, next_persistence_owner,
+    normalize_proxy_points, proxy_cache_key, series_cache_key,
 };
 use crate::connector::persistent_cache::{
     GexHistoryCacheRead, current_cache_epoch, estimate_derive_trades_bytes,
@@ -158,6 +159,7 @@ pub struct GexDataCoordinator {
     next_revision: u64,
     cache_path: PathBuf,
     persist_heatmap: bool,
+    owner_id: u64,
     persistence_epoch: u64,
     pending_cache_loads: Vec<GexCacheLoadRequest>,
     save_revision: u64,
@@ -306,6 +308,8 @@ impl Default for GexDataCoordinator {
 impl GexDataCoordinator {
     pub fn new(cache_path: PathBuf) -> Self {
         let persist_heatmap = cache_path == data::data_path(Some(CACHE_FILENAME));
+        let owner_id = next_persistence_owner();
+        let persistence_epoch = next_persistence_epoch();
         let mut coordinator = Self {
             instruments: FxHashMap::default(),
             raw_snapshots: FxHashMap::default(),
@@ -349,7 +353,8 @@ impl GexDataCoordinator {
             next_revision: 1,
             cache_path,
             persist_heatmap,
-            persistence_epoch: 0,
+            owner_id,
+            persistence_epoch,
             pending_cache_loads: Vec::new(),
             save_revision: 0,
             saved_revision: 0,
@@ -366,6 +371,15 @@ impl GexDataCoordinator {
     #[cfg(test)]
     pub(super) fn enable_persistent_cache_for_test(&mut self) {
         self.persist_heatmap = true;
+    }
+
+    pub(crate) fn persistence_epoch(&self) -> u64 {
+        self.persistence_epoch
+    }
+
+    #[cfg(test)]
+    pub(super) fn persistence_owner_id(&self) -> u64 {
+        self.owner_id
     }
 
     pub fn set_consumers<I>(&mut self, consumers: I)
@@ -559,6 +573,14 @@ impl GexDataCoordinator {
         now: UnixMs,
     ) {
         let underlying = completion.underlying;
+        if completion.epoch != self.persistence_epoch {
+            log::debug!(
+                "GEX FetchCompletionIgnored | kind=quantwheel underlying={underlying} epoch={} current_epoch={}",
+                completion.epoch,
+                self.persistence_epoch
+            );
+            return;
+        }
         if completion.expiry_filter != self.quantwheel_expiry_filter(underlying) {
             self.quantwheel_in_flight.remove(&underlying);
             if self
@@ -834,12 +856,19 @@ impl GexDataCoordinator {
         due
     }
 
-    pub fn complete_proxy(
-        &mut self,
-        underlying: OptionsUnderlying,
-        result: Result<GexProxyHistoryResponse, Arc<str>>,
-        now: UnixMs,
-    ) {
+    pub fn complete_proxy(&mut self, completion: GexProxyFetchCompletion, now: UnixMs) {
+        let GexProxyFetchCompletion {
+            underlying,
+            epoch,
+            result,
+        } = completion;
+        if epoch != self.persistence_epoch {
+            log::debug!(
+                "GEX FetchCompletionIgnored | kind=proxy underlying={underlying} epoch={epoch} current_epoch={}",
+                self.persistence_epoch
+            );
+            return;
+        }
         self.proxy_in_flight.remove(&underlying);
         self.proxy_force_refresh.remove(&underlying);
         match result {
@@ -1081,10 +1110,21 @@ impl GexDataCoordinator {
         completion: DeriveInstrumentsFetchResult,
         now: UnixMs,
     ) {
-        let underlying = completion.underlying;
+        let DeriveInstrumentsFetchResult {
+            underlying,
+            epoch,
+            result,
+        } = completion;
+        if epoch != self.persistence_epoch {
+            log::debug!(
+                "GEX FetchCompletionIgnored | kind=derive_instruments underlying={underlying} epoch={epoch} current_epoch={}",
+                self.persistence_epoch
+            );
+            return;
+        }
         self.derive_instruments_in_flight.remove(&underlying);
         self.derive_force_instruments.remove(&underlying);
-        match completion.result {
+        match result {
             Ok(values) if !values.is_empty() => {
                 log::info!(
                     "Derive InstrumentsRefreshed underlying={underlying} count={} refreshed_at={now}",
@@ -1106,10 +1146,21 @@ impl GexDataCoordinator {
     }
 
     pub fn complete_derive_trades(&mut self, completion: DeriveTradesFetchResult, now: UnixMs) {
-        let underlying = completion.underlying;
+        let DeriveTradesFetchResult {
+            underlying,
+            epoch,
+            result,
+        } = completion;
+        if epoch != self.persistence_epoch {
+            log::debug!(
+                "GEX FetchCompletionIgnored | kind=derive_trades underlying={underlying} epoch={epoch} current_epoch={}",
+                self.persistence_epoch
+            );
+            return;
+        }
         self.derive_trades_in_flight.remove(&underlying);
         self.derive_force_trades.remove(&underlying);
-        match completion.result {
+        match result {
             Ok(values) => {
                 let received = values.len();
                 let mut by_id = self
@@ -1321,8 +1372,16 @@ impl GexDataCoordinator {
     }
 
     pub fn complete(&mut self, completion: GexFetchResult, now: UnixMs) {
+        let epoch = completion.epoch();
+        if epoch != self.persistence_epoch {
+            log::debug!(
+                "GEX FetchCompletionIgnored | kind=deribit epoch={epoch} current_epoch={}",
+                self.persistence_epoch
+            );
+            return;
+        }
         match completion {
-            GexFetchResult::Instruments { key, result } => {
+            GexFetchResult::Instruments { key, result, .. } => {
                 self.in_flight.remove(&GexFetchKind::Instruments(key));
                 match result {
                     Ok(values) if !values.is_empty() => {
@@ -1340,7 +1399,7 @@ impl GexDataCoordinator {
                     Err(error) => self.record_failure(key, error, now),
                 }
             }
-            GexFetchResult::Snapshot { key, result } => {
+            GexFetchResult::Snapshot { key, result, .. } => {
                 self.in_flight.remove(&GexFetchKind::Snapshot(key));
                 self.force_refresh.remove(&key);
                 match result {
@@ -1686,8 +1745,8 @@ impl GexDataCoordinator {
             .map(|failure| failure.last_error.as_ref())
     }
 
-    pub fn invalidate_persistent(&mut self) -> std::io::Result<()> {
-        self.persistence_epoch = self.persistence_epoch.saturating_add(1);
+    pub(crate) fn begin_persistent_invalidation(&mut self) -> PendingGexInvalidation {
+        self.persistence_epoch = next_persistence_epoch();
         self.raw_snapshots.clear();
         self.derived_snapshots.clear();
         self.derived_history.clear();
@@ -1702,10 +1761,26 @@ impl GexDataCoordinator {
         self.derive_watermarks.clear();
         self.derive_stale.clear();
         self.derive_trades_refreshed_at.clear();
+        self.quantwheel_snapshots.clear();
+        self.quantwheel_source_history.clear();
+        self.quantwheel_mapped_history.clear();
+        self.in_flight.clear();
+        self.proxy_in_flight.clear();
+        self.quantwheel_in_flight.clear();
+        self.derive_instruments_in_flight.clear();
+        self.derive_trades_in_flight.clear();
         self.saved_revision = self.save_revision;
         self.persistent_dirty_since = None;
         self.persistent_in_flight = None;
-        invalidate_persistent_cache(self.persistence_epoch, &self.cache_path)
+        PendingGexInvalidation::new(
+            self.owner_id,
+            self.persistence_epoch,
+            self.cache_path.clone(),
+        )
+    }
+
+    pub fn invalidate_persistent(&mut self) -> std::io::Result<()> {
+        self.begin_persistent_invalidation().write_inner()
     }
 
     /// Returns a background save request once the debounce interval elapses.
@@ -1726,6 +1801,7 @@ impl GexDataCoordinator {
             .collect();
         self.persistent_in_flight = Some((epoch, revision));
         Some(PendingGexSave::new(
+            self.owner_id,
             epoch,
             revision,
             self.cache_path.clone(),
@@ -1768,32 +1844,40 @@ impl GexDataCoordinator {
         }
     }
 
-    /// Writes a dirty snapshot synchronously through the ordered GEX writer.
-    pub fn flush_pending_save(&mut self) -> std::io::Result<()> {
-        if self.save_revision <= self.saved_revision {
-            return Ok(());
-        }
+    /// Writes dirty snapshots synchronously and drains the ordered writer, including
+    /// any already-in-flight async save, before returning.
+    pub fn flush_and_drain(&mut self) -> std::io::Result<()> {
         let epoch = self.persistence_epoch;
         let revision = self.save_revision;
-        let snapshots = self
-            .raw_snapshots
-            .values()
-            .map(|cached| cached.value.clone())
-            .collect();
-        let result =
-            PendingGexSave::new(epoch, revision, self.cache_path.clone(), snapshots).write_inner();
-        if result.is_ok() && self.persistence_epoch == epoch {
-            self.saved_revision = self.saved_revision.max(revision);
-            if self.save_revision <= self.saved_revision {
-                self.persistent_dirty_since = None;
+        if self.save_revision > self.saved_revision || self.persistent_in_flight.is_some() {
+            let snapshots = self
+                .raw_snapshots
+                .values()
+                .map(|cached| cached.value.clone())
+                .collect();
+            let result = PendingGexSave::new(
+                self.owner_id,
+                epoch,
+                revision,
+                self.cache_path.clone(),
+                snapshots,
+            )
+            .write_inner();
+            if result.is_ok() && self.persistence_epoch == epoch {
+                self.saved_revision = self.saved_revision.max(revision);
+                if self.save_revision <= self.saved_revision {
+                    self.persistent_dirty_since = None;
+                }
+                self.persistent_in_flight = None;
             }
-            self.persistent_in_flight = None;
+            result?;
         }
-        result
+        drain_gex_writer()?;
+        Ok(())
     }
 
-    pub fn flush_persistent(&mut self) -> std::io::Result<()> {
-        self.flush_pending_save()
+    pub fn flush_pending_save(&mut self) -> std::io::Result<()> {
+        self.flush_and_drain()
     }
 
     fn record_failure(&mut self, key: OptionsChainKey, error: Arc<str>, now: UnixMs) {
