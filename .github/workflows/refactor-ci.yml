@@ -1,0 +1,96 @@
+name: Refactor CI
+
+on:
+  push:
+    branches:
+      - 'refactor/**'
+
+  pull_request:
+    branches:
+      - 'refactor/**'
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+
+jobs:
+  quality:
+    name: Quality gate (${{ matrix.os }})
+    if: >-
+      github.event_name != 'push' ||
+      !contains(join(github.event.commits.*.message, ' '), '[skip-ci]')
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+          - macos-15-intel
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            pkg-config \
+            libasound2-dev
+
+      - name: Install configured Rust toolchain
+        run: |
+          rustup show
+          rustup component add rustfmt clippy
+
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Cargo check (default features)
+        run: cargo check --workspace --all-targets --locked
+
+      - name: Cargo check (all features)
+        run: cargo check --workspace --all-targets --all-features --locked
+
+      - name: Cargo clippy (default features)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Cargo clippy (all features)
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+      - name: Run all tests (default features)
+        run: cargo test --workspace --all-targets --locked
+
+      - name: Run all tests (all features)
+        run: cargo test --workspace --all-targets --all-features --locked
+
+      - name: Run doctests (default features)
+        run: cargo test --workspace --doc --locked
+
+      - name: Run doctests (all features)
+        run: cargo test --workspace --doc --all-features --locked
+
+      - name: Validate bundled indicator sources
+        run: cargo run --locked -p flowsurface-indicator-engine --bin flowsurface-indicator -- test data/indicators/sources --namespace core
+
+      - name: Validate catalog indicator sources
+        run: cargo run --locked -p flowsurface-indicator-engine --bin flowsurface-indicator -- test indicators/sources --namespace catalog
