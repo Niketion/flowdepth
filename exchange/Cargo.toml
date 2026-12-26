@@ -9,10 +9,10 @@ homepage.workspace = true
 
 [features]
 default = []
-# Use an unbounded mpsc channel for event delivery instead of the default
-# bounded-512.  When enabled, events are never dropped under load — the
-# channel grows to whatever heap the device has.  Useful for database
-# ingestion or audit trails where every tick matters.
+# Use unbounded pass-through channels for raw WebSocket frames and events
+# instead of the default bounded queues. When enabled, no coalescing, drops,
+# or backpressure overflow occur: the queues grow to whatever heap the device
+# has. Useful for database ingestion or audit trails where every tick matters.
 unbounded-channel = []
 
 [dependencies]
