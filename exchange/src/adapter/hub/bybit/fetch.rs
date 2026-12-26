@@ -12,7 +12,7 @@ use super::{
 use crate::adapter::Venue;
 use crate::adapter::http::{gather_items, gather_metadata};
 use crate::adapter::hub::AdapterError;
-use crate::adapter::{KlinePage, kline_page_end};
+use crate::adapter::{KlinePage, kline_page_end, oi_request_limit};
 use futures::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::Value;
@@ -408,12 +408,6 @@ pub(super) async fn fetch_historical_oi(
     }
 
     Ok(open_interest)
-}
-
-fn oi_request_limit(start: u64, end: u64, interval_ms: u64, maximum: u64) -> u64 {
-    end.saturating_sub(start)
-        .div_ceil(interval_ms)
-        .clamp(1, maximum)
 }
 
 #[cfg(test)]

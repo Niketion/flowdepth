@@ -748,6 +748,13 @@ fn kline_page_end(
         .min(to))
 }
 
+/// Number of open-interest intervals to request for a range, bounded by the venue's page limit.
+fn oi_request_limit(start: u64, end: u64, interval_ms: u64, maximum: u64) -> u64 {
+    end.saturating_sub(start)
+        .div_ceil(interval_ms)
+        .clamp(1, maximum)
+}
+
 #[cfg(test)]
 mod kline_page_tests {
     use super::*;

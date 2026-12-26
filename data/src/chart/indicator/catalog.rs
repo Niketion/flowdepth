@@ -222,6 +222,30 @@ pub fn for_market(market: MarketKind) -> &'static [KlineIndicator] {
 mod tests {
     use super::*;
     #[test]
+    fn every_variant_is_registered_once_with_text_and_matching_placement() {
+        for kind in KlineIndicator::ALL {
+            let registrations = DEFINITIONS
+                .iter()
+                .filter(|entry| entry.kind == kind)
+                .count();
+            assert_eq!(registrations, 1, "{kind:?} must be registered exactly once");
+            let entry = definition(kind);
+            assert_eq!(entry.kind, kind);
+            assert!(!entry.name.trim().is_empty(), "{kind:?} needs a name");
+            assert!(
+                !entry.description.trim().is_empty(),
+                "{kind:?} needs a description"
+            );
+            assert_eq!(
+                entry.placement == IndicatorPlacement::Overlay,
+                matches!(entry.runtime, Runtime::Overlay),
+                "{kind:?} placement must follow its runtime"
+            );
+        }
+        assert_eq!(DEFINITIONS.len(), KlineIndicator::ALL.len());
+    }
+
+    #[test]
     fn every_serializable_indicator_has_one_complete_registration() {
         let variants = enum_map::EnumMap::<KlineIndicator, ()>::default();
         assert_eq!(variants.len(), DEFINITIONS.len());

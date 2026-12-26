@@ -42,6 +42,22 @@ impl Indicator for KlineIndicator {
 }
 
 impl KlineIndicator {
+    pub const ALL: [Self; 13] = [
+        Self::Volume,
+        Self::BarAnalysis,
+        Self::CumulativeDelta,
+        Self::OpenInterest,
+        Self::VolumeBubbles,
+        Self::SessionVolumeProfile,
+        Self::Vwap,
+        Self::GexLevels,
+        Self::Rsi,
+        Self::Atr,
+        Self::Macd,
+        Self::Adx,
+        Self::Tpo,
+    ];
+
     pub fn definition(self) -> &'static catalog::Definition {
         catalog::definition(self)
     }
