@@ -11,6 +11,10 @@ use std::collections::BTreeMap;
 
 pub const CLEANUP_THRESHOLD: usize = 4800;
 
+/// Hard cap for recorded discontinuity intervals so memory stays bounded even
+/// when many pause/overflow cycles occur without cleanup.
+const MAX_RECORDED_DISCONTINUITIES: usize = 256;
+
 /// Heatmaps aggregate on time buckets. Recover incompatible persisted bases
 /// by selecting the exchange's default supported heatmap timeframe.
 pub fn normalize_basis(basis: Basis, ticker_info: TickerInfo) -> (Basis, Timeframe) {
@@ -284,6 +288,19 @@ impl OrderRun {
     }
 }
 
+/// Time-aggregated order-book depth history.
+///
+/// Each price level stores ordered [`OrderRun`]s. Normal sparse snapshots keep
+/// the existing continuity behavior: a same-quantity run may extend across a
+/// gap smaller than the snapshot schedule allows, and a same-quantity update
+/// within the aggregation window extends the current run.
+///
+/// A caller that knows data was dropped (for example a bounded pause buffer
+/// overflow) calls [`Self::mark_discontinuity`]. The next accepted snapshot
+/// never bridges or extends a pre-gap run. It starts fresh runs at the post-gap
+/// timestamp and records the missing interval `(previous_until, next_time)` when
+/// `previous_until < next_time`. Out-of-order snapshots are ignored and leave a
+/// pending discontinuity untouched.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HistoricalDepth {
     price_levels: BTreeMap<Price, Vec<OrderRun>>,
@@ -291,6 +308,8 @@ pub struct HistoricalDepth {
     tick_size: PriceStep,
     min_order_qty: MinQtySize,
     last_snapshot_time: Option<UnixMs>,
+    pending_discontinuity: bool,
+    discontinuities: Vec<(UnixMs, UnixMs)>,
 }
 
 impl HistoricalDepth {
@@ -301,12 +320,52 @@ impl HistoricalDepth {
             tick_size,
             min_order_qty,
             last_snapshot_time: None,
+            pending_discontinuity: false,
+            discontinuities: Vec::new(),
         }
     }
 
     #[inline]
     pub fn aggr_time_ms(&self) -> u64 {
         self.aggr_time.to_milliseconds()
+    }
+
+    /// Timestamp of the latest accepted depth snapshot.
+    pub fn last_snapshot_time(&self) -> Option<UnixMs> {
+        self.last_snapshot_time
+    }
+
+    /// Mark the next accepted snapshot as discontinuous from earlier history.
+    ///
+    /// Pre-gap runs stay untouched. The next accepted snapshot at a newer time
+    /// starts fresh runs at that timestamp instead of bridging the gap, and
+    /// records `(previous_until, next_time)` when the interval is non-empty.
+    /// Out-of-order snapshots are ignored without consuming this mark.
+    pub fn mark_discontinuity(&mut self) {
+        self.pending_discontinuity = true;
+    }
+
+    /// Recorded missing intervals, ordered by time as `(previous_until, next_time)`.
+    pub fn discontinuities(&self) -> &[(UnixMs, UnixMs)] {
+        &self.discontinuities
+    }
+
+    /// Return true when a recorded discontinuity overlaps `[earliest, latest]`.
+    pub fn has_discontinuity_in_range(&self, earliest: UnixMs, latest: UnixMs) -> bool {
+        self.discontinuities
+            .iter()
+            .any(|&(start, end)| start <= latest && end >= earliest)
+    }
+
+    fn record_discontinuity(&mut self, previous_until: UnixMs, next_time: UnixMs) {
+        if previous_until >= next_time {
+            return;
+        }
+        if self.discontinuities.len() >= MAX_RECORDED_DISCONTINUITIES {
+            let remove = self.discontinuities.len() + 1 - MAX_RECORDED_DISCONTINUITIES;
+            self.discontinuities.drain(..remove);
+        }
+        self.discontinuities.push((previous_until, next_time));
     }
 
     pub fn insert_latest_depth(&mut self, depth: &Depth, time: UnixMs) {
@@ -317,12 +376,37 @@ impl HistoricalDepth {
         }
 
         let aggr_time = self.aggr_time_ms();
-        let has_snapshot_gap = self
+        let previous_until = self
             .last_snapshot_time
-            .is_some_and(|prev_time| time > prev_time.saturating_add(aggr_time));
+            .map(|prev_time| prev_time.saturating_add(aggr_time));
+        let starts_after_discontinuity =
+            self.pending_discontinuity && previous_until.is_some_and(|until| until < time);
+        if self.pending_discontinuity {
+            self.pending_discontinuity = false;
+            if starts_after_discontinuity && let Some(previous_until) = previous_until {
+                self.record_discontinuity(previous_until, time);
+            }
+        }
 
-        self.process_side(&depth.bids, time, true, has_snapshot_gap);
-        self.process_side(&depth.asks, time, false, has_snapshot_gap);
+        let has_snapshot_gap = !starts_after_discontinuity
+            && self
+                .last_snapshot_time
+                .is_some_and(|prev_time| time > prev_time.saturating_add(aggr_time));
+
+        self.process_side(
+            &depth.bids,
+            time,
+            true,
+            has_snapshot_gap,
+            starts_after_discontinuity,
+        );
+        self.process_side(
+            &depth.asks,
+            time,
+            false,
+            has_snapshot_gap,
+            starts_after_discontinuity,
+        );
         self.last_snapshot_time = Some(time);
     }
 
@@ -332,6 +416,7 @@ impl HistoricalDepth {
         time: UnixMs,
         is_bid: bool,
         has_snapshot_gap: bool,
+        starts_after_discontinuity: bool,
     ) {
         let mut current_price = None;
         let mut current_qty = Qty::ZERO;
@@ -344,7 +429,14 @@ impl HistoricalDepth {
                 current_qty += *qty;
             } else {
                 if let Some(price) = current_price {
-                    self.update_price_level(time, price, current_qty, is_bid, has_snapshot_gap);
+                    self.update_price_level(
+                        time,
+                        price,
+                        current_qty,
+                        is_bid,
+                        has_snapshot_gap,
+                        starts_after_discontinuity,
+                    );
                 }
                 current_price = Some(rounded_price);
                 current_qty = *qty;
@@ -352,7 +444,14 @@ impl HistoricalDepth {
         }
 
         if let Some(price) = current_price {
-            self.update_price_level(time, price, current_qty, is_bid, has_snapshot_gap);
+            self.update_price_level(
+                time,
+                price,
+                current_qty,
+                is_bid,
+                has_snapshot_gap,
+                starts_after_discontinuity,
+            );
         }
     }
 
@@ -363,14 +462,25 @@ impl HistoricalDepth {
         qty: Qty,
         is_bid: bool,
         has_snapshot_gap: bool,
+        starts_after_discontinuity: bool,
     ) {
         let aggr_time = self.aggr_time;
+        let last_discontinuity = self.discontinuities.last().copied();
         let price_level = self.price_levels.entry(price).or_default();
+
+        if starts_after_discontinuity {
+            price_level.push(OrderRun::new(time, aggr_time, qty, is_bid));
+            return;
+        }
 
         match price_level.last_mut() {
             Some(last_run) if last_run.is_bid == is_bid => {
                 if time > last_run.until_time {
-                    if has_snapshot_gap {
+                    let bridges_discontinuity = has_snapshot_gap
+                        && last_discontinuity.is_some_and(|(gap_start, _)| {
+                            last_run.until_time <= gap_start && time > gap_start
+                        });
+                    if has_snapshot_gap && !bridges_discontinuity {
                         if qty == last_run.qty {
                             last_run.until_time = time.saturating_add(aggr_time.to_milliseconds());
                             return;
@@ -447,6 +557,8 @@ impl HistoricalDepth {
         });
 
         self.price_levels.retain(|_, runs| !runs.is_empty());
+        self.discontinuities
+            .retain(|&(_, next_time)| next_time >= oldest_time);
     }
 
     pub fn coalesced_runs(
@@ -835,6 +947,244 @@ impl std::fmt::Display for ProfileKind {
             ProfileKind::FixedWindow(_) => write!(f, "Fixed window"),
             ProfileKind::VisibleRange => write!(f, "Visible range"),
         }
+    }
+}
+
+#[cfg(test)]
+mod depth_tests {
+    use super::*;
+    use exchange::adapter::MarketKind;
+    use exchange::unit::{MinQtySize, PriceStep};
+
+    const AGGR_MS: u64 = 60_000;
+
+    fn step() -> PriceStep {
+        PriceStep { units: 1 }
+    }
+
+    fn new_heatmap() -> HistoricalDepth {
+        HistoricalDepth::new(MinQtySize::from(0.001_f64), step(), Timeframe::M1)
+    }
+
+    fn depth(bid_qty: f64, ask_qty: f64) -> Depth {
+        let mut bids = BTreeMap::new();
+        bids.insert(Price::from_f64(100.0), Qty::from_f64(bid_qty));
+        let mut asks = BTreeMap::new();
+        asks.insert(Price::from_f64(101.0), Qty::from_f64(ask_qty));
+        Depth { bids, asks }
+    }
+
+    fn bid_price() -> Price {
+        Price::from_f64(100.0).round_to_side_step(true, step())
+    }
+
+    fn depth_with_bids(bids: &[(f64, f64)], ask_qty: f64) -> Depth {
+        let mut bid_levels = BTreeMap::new();
+        for &(price, qty) in bids {
+            bid_levels.insert(Price::from_f64(price), Qty::from_f64(qty));
+        }
+        let mut asks = BTreeMap::new();
+        asks.insert(Price::from_f64(101.0), Qty::from_f64(ask_qty));
+        Depth {
+            bids: bid_levels,
+            asks,
+        }
+    }
+
+    fn runs_at_price(heatmap: &HistoricalDepth, price: Price) -> Vec<OrderRun> {
+        heatmap
+            .price_levels
+            .get(&price)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn bid_runs(heatmap: &HistoricalDepth) -> Vec<OrderRun> {
+        runs_at_price(heatmap, bid_price())
+    }
+
+    #[test]
+    fn mark_discontinuity_preserves_pre_gap_runs_without_bridging_same_qty() {
+        let mut heatmap = new_heatmap();
+        let t0 = UnixMs::new(1_800_000_000_000);
+        let t1 = t0.saturating_add(10 * AGGR_MS);
+
+        heatmap.insert_latest_depth(&depth(2.0, 3.0), t0);
+        let pre_gap = bid_runs(&heatmap);
+        assert_eq!(pre_gap.len(), 1);
+        assert_eq!(pre_gap[0].start_time, t0);
+        assert_eq!(pre_gap[0].until_time, UnixMs::new(t0.as_u64() + AGGR_MS));
+        assert!(heatmap.discontinuities().is_empty());
+
+        heatmap.mark_discontinuity();
+        assert!(heatmap.discontinuities().is_empty());
+
+        // The same quantity after the gap must still start a fresh run.
+        heatmap.insert_latest_depth(&depth(2.0, 3.0), t1);
+        let runs = bid_runs(&heatmap);
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].start_time, t0);
+        assert_eq!(
+            runs[0].until_time,
+            UnixMs::new(t0.as_u64() + AGGR_MS),
+            "pre-gap run must not extend into the gap"
+        );
+        assert_eq!(runs[1].start_time, t1);
+        assert_eq!(runs[1].until_time, UnixMs::new(t1.as_u64() + AGGR_MS));
+        assert_eq!(runs[1].qty, Qty::from_f64(2.0));
+
+        let previous_until = UnixMs::new(t0.as_u64() + AGGR_MS);
+        assert_eq!(heatmap.discontinuities(), &[(previous_until, t1)]);
+        assert!(heatmap.has_discontinuity_in_range(t0, t1));
+        assert!(heatmap.has_discontinuity_in_range(
+            UnixMs::new(t0.as_u64() + AGGR_MS + 1),
+            UnixMs::new(t1.as_u64() - 1),
+        ));
+        assert!(!heatmap.has_discontinuity_in_range(t0, UnixMs::new(t0.as_u64() + AGGR_MS - 1)));
+        assert_eq!(heatmap.last_snapshot_time(), Some(t1));
+    }
+
+    #[test]
+    fn absent_pre_gap_level_reappearing_in_later_sparse_snapshot_does_not_bridge_gap() {
+        let mut heatmap = new_heatmap();
+        let t0 = UnixMs::new(1_800_000_000_000);
+        let t1 = t0.saturating_add(10 * AGGR_MS);
+        let t2 = t1.saturating_add(5 * AGGR_MS);
+
+        heatmap.insert_latest_depth(&depth_with_bids(&[(100.0, 2.0), (99.0, 5.0)], 3.0), t0);
+        heatmap.mark_discontinuity();
+        heatmap.insert_latest_depth(&depth_with_bids(&[(100.0, 2.0)], 3.0), t1);
+
+        let level_two = Price::from_f64(99.0).round_to_side_step(true, step());
+        let pre_gap_runs = runs_at_price(&heatmap, level_two);
+        assert_eq!(pre_gap_runs.len(), 1);
+        assert_eq!(pre_gap_runs[0].start_time, t0);
+        assert_eq!(
+            pre_gap_runs[0].until_time,
+            UnixMs::new(t0.as_u64() + AGGR_MS)
+        );
+
+        // The level is absent at t1 and returns in a sparse snapshot after the gap
+        // with the same quantity as before. It must start a fresh run at t2.
+        heatmap.insert_latest_depth(&depth_with_bids(&[(100.0, 2.0), (99.0, 5.0)], 3.0), t2);
+        let runs = runs_at_price(&heatmap, level_two);
+        assert_eq!(runs.len(), 2);
+        assert_eq!(
+            runs[0].until_time,
+            UnixMs::new(t0.as_u64() + AGGR_MS),
+            "pre-gap run must not bridge across the recorded discontinuity"
+        );
+        assert_eq!(runs[1].start_time, t2);
+        assert_eq!(runs[1].until_time, UnixMs::new(t2.as_u64() + AGGR_MS));
+        assert_eq!(runs[1].qty, Qty::from_f64(5.0));
+        assert_eq!(
+            heatmap.discontinuities(),
+            &[(UnixMs::new(t0.as_u64() + AGGR_MS), t1)]
+        );
+    }
+
+    #[test]
+    fn coalesced_runs_do_not_merge_across_a_discontinuity() {
+        let mut heatmap = new_heatmap();
+        let t0 = UnixMs::new(1_800_000_000_000);
+        let t1 = t0.saturating_add(10 * AGGR_MS);
+
+        heatmap.insert_latest_depth(&depth(2.0, 3.0), t0);
+        heatmap.mark_discontinuity();
+        heatmap.insert_latest_depth(&depth(2.0, 3.0), t1);
+
+        let runs = heatmap.coalesced_runs(
+            t0,
+            UnixMs::new(t1.as_u64() + AGGR_MS),
+            Price::from_f64(110.0),
+            Price::from_f64(90.0),
+            MarketKind::LinearPerps,
+            0.0,
+            CoalesceKind::Average(1.0),
+        );
+        let bid_runs: Vec<OrderRun> = runs
+            .into_iter()
+            .filter(|(price, _)| *price == bid_price())
+            .map(|(_, run)| run)
+            .collect();
+
+        assert_eq!(
+            bid_runs.len(),
+            2,
+            "pre-gap and post-gap runs must not coalesce"
+        );
+        assert_eq!(bid_runs[0].start_time, t0);
+        assert_eq!(bid_runs[0].until_time, UnixMs::new(t0.as_u64() + AGGR_MS));
+        assert_eq!(bid_runs[1].start_time, t1);
+        assert_eq!(bid_runs[1].until_time, UnixMs::new(t1.as_u64() + AGGR_MS));
+    }
+
+    #[test]
+    fn cleanup_prunes_old_discontinuities_and_caps_their_count() {
+        let mut heatmap = new_heatmap();
+        let base = UnixMs::new(1_800_000_000_000);
+        let t0 = base;
+        let t1 = base.saturating_add(10 * AGGR_MS);
+        let t2 = base.saturating_add(20 * AGGR_MS);
+
+        heatmap.insert_latest_depth(&depth(2.0, 3.0), t0);
+        heatmap.mark_discontinuity();
+        heatmap.insert_latest_depth(&depth(2.0, 3.0), t1);
+        heatmap.mark_discontinuity();
+        heatmap.insert_latest_depth(&depth(2.0, 3.0), t2);
+
+        let first = (UnixMs::new(t0.as_u64() + AGGR_MS), t1);
+        let second = (UnixMs::new(t1.as_u64() + AGGR_MS), t2);
+        assert_eq!(heatmap.discontinuities(), &[first, second]);
+
+        heatmap.cleanup_old_price_levels(UnixMs::new(t1.as_u64() + 1));
+        assert_eq!(heatmap.discontinuities(), &[second]);
+        assert!(!heatmap.has_discontinuity_in_range(t0, t1));
+        assert!(heatmap.has_discontinuity_in_range(t1, t2));
+
+        let mut capped = new_heatmap();
+        let mut time = UnixMs::new(1_800_000_000_000);
+        capped.insert_latest_depth(&depth(2.0, 3.0), time);
+        for _ in 0..(MAX_RECORDED_DISCONTINUITIES + 12) {
+            time = UnixMs::new(time.as_u64() + 10 * AGGR_MS);
+            capped.mark_discontinuity();
+            capped.insert_latest_depth(&depth(2.0, 3.0), time);
+        }
+        assert_eq!(capped.discontinuities().len(), MAX_RECORDED_DISCONTINUITIES);
+        assert_eq!(
+            capped.discontinuities().last().copied().map(|(_, end)| end),
+            Some(time)
+        );
+    }
+
+    #[test]
+    fn out_of_order_snapshots_are_ignored_without_corrupting_discontinuity_state() {
+        let mut heatmap = new_heatmap();
+        let t0 = UnixMs::new(1_800_000_000_000);
+        let stale_t = UnixMs::new(t0.as_u64() - AGGR_MS);
+        let t1 = t0.saturating_add(5 * AGGR_MS);
+
+        heatmap.insert_latest_depth(&depth(2.0, 3.0), t0);
+        let runs_before = bid_runs(&heatmap);
+        heatmap.mark_discontinuity();
+
+        heatmap.insert_latest_depth(&depth(9.0, 7.0), stale_t);
+        assert_eq!(bid_runs(&heatmap), runs_before);
+        assert_eq!(heatmap.last_snapshot_time(), Some(t0));
+        assert!(heatmap.discontinuities().is_empty());
+        assert!(heatmap.pending_discontinuity);
+
+        heatmap.insert_latest_depth(&depth(2.0, 3.0), t1);
+        let expected = [(UnixMs::new(t0.as_u64() + AGGR_MS), t1)];
+        assert_eq!(heatmap.discontinuities(), &expected);
+        assert_eq!(bid_runs(&heatmap).len(), 2);
+
+        let post_gap_runs = bid_runs(&heatmap);
+        let stale_after_t1 = UnixMs::new(t1.as_u64() - 1);
+        heatmap.insert_latest_depth(&depth(8.0, 6.0), stale_after_t1);
+        assert_eq!(bid_runs(&heatmap), post_gap_runs);
+        assert_eq!(heatmap.last_snapshot_time(), Some(t1));
+        assert_eq!(heatmap.discontinuities(), &expected);
     }
 }
 
