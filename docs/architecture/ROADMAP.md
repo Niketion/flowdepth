@@ -2,30 +2,31 @@
 
 Living tracker for the enterprise refactoring of Flowdepth. Started from `931e6bd` on branch
 `refactor/enterprise-reengineering`. Currently realigned with `origin/develop` at `af06eb9`
-(M8, merge commit `338343f`). Latest verified code commit: `2cd9e24` (M9 Done & Verified).
-M10 deep architectural re-engineering is the next active milestone (In progress).
+(M8, merge commit `338343f`). Latest verified code commit: `49fd1e3` (M10 Done & Verified).
+M11 final qualification is In progress: local Windows qualification is complete; remote
+Linux/macOS CI and the optional manual GUI check are still pending.
 Upstream reference: `upstream/main` at `1db6b67` (tag `v0.9.1`).
 
-Status values: `Planned`, `In progress`, `Done`, `Blocked`.
-Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [UPSTREAM.md](UPSTREAM.md), [BENCHMARKS.md](BENCHMARKS.md).
+Status values: `Planned`, `In progress`, `Done`, `Done & Verified`, `Blocked`.
+Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [UPSTREAM.md](UPSTREAM.md), [BENCHMARKS.md](BENCHMARKS.md), [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md).
 
 ## Milestones
 
-| ID | Milestone | Main deliverables | Exit criteria | Status |
-| --- | --- | --- | --- | --- |
-| M1 | Branch setup, architecture documentation, characterization tests and release performance baseline | Docs, integration tests, doctests, zero-dependency release benchmarks | Full quality gate passes, benchmarks recorded, branch history clean | Done |
-| M2 | Exchange layer generalization and hot-path optimization | Shared `DepthSyncMachine` with venue policies, deduplicated interval parsing and `AdapterHandles` dispatch, bounded-channel drop telemetry, measured `depth`/`DeOrder` hot-path optimization | Unit tests + characterization tests pass in both feature configs; clippy/fmt clean; before/after benchmarks recorded | Done |
-| M3 | Data crate decomposition and GEX hot-path optimization | Split `data/src/chart/gex.rs` into `chart/gex/` modules; extract saved-state persistence, migration/sanitization and cleanup into `persistence/`; optimize the GEX scenario hot path with measured results | Public `data` exports/import paths preserved; saved-state v1/backup semantics unchanged; fmt/clippy/tests/doctests clean; before/after benchmarks recorded and docs updated | Done |
-| M4 | Kline chart and overlay modularization | Extract FlowDepth GEX, VWAP and Session Profile overlays from `src/chart/kline.rs` (8,104 LOC) into `src/chart/kline/overlay/{mod,gex,vwap,session_profile}.rs` (2,553 LOC); keep `src/chart/kline.rs` at its upstream path; replace raw parameter bags with shared render contexts | Public kline APIs unchanged; existing kline tests pass; fmt/clippy clean; overlay `too_many_arguments` allows removed | Done |
-| M5 | Dashboard routing, application shell decomposition and hot-path cleanup | Extract dashboard stream routing/cache modules and `src/app/` handlers from `Flowsurface::update`; box large pane content variants; remove stale `large_enum_variant` allows; skip iceberg orderflow clones when inactive | Public dashboard/pane APIs unchanged; fmt/clippy/tests pass; `src/main.rs` 2,905 → 1,839 LOC; `Flowsurface::update` 1,163 → 101 LOC; no `large_enum_variant` allows remain | Done |
-| M6 | Non-blocking persistence, cache I/O and heatmap buffer optimization | Split `src/connector/gex.rs` into `gex/{coordinator,fetch,persistence,tests}.rs`; debounced background atomic GEX snapshot writes; worker-thread redb cache reads/writes and async cache clear; bounded `Arc<Depth>` heatmap pause buffer | GEX v1 JSON schema and atomic writes preserved; UI/async workers never run redb I/O; fmt/clippy/tests pass; pause buffer stays bounded and replays | Done |
-| M7 | Hardening, observability, release qualification and upstream merge readiness | ADRs, upstream merge simulation and compatibility report, CI default-features check and workspace doctests, final architecture/roadmap consolidation, full workspace quality gate | All 8 quality-gate commands pass; merge-tree conflicts measured before/after and documented; contracts and lockfile/indicator-engine invariance confirmed | Done |
-| M8 | Upstream realignment and post-merge reconciliation (Phase II) | Merge `origin/develop` (`af06eb9`): resolve library and `src/` conflicts; keep kline overlay modules, `src/app/` handlers, offloaded redb cache and `StreamIndex`/`StreamCache`; integrate `TickerStore`/`MarketData`, partial-coverage fetches, unified kline sync, native popout docking and `modal::settings` | fmt/check/clippy/tests pass; clean merge commit `338343f`; architecture and roadmap updated | Done |
-| M9 | Correctness, stability and performance (Phase II) | Done & Verified: M9A `04cc9d8`, `42e4928`, `37ca5fd`, `7f08286`; M9B `75f18ce`, `4ca47d4`; M9C `2cd9e24`. 11-command workspace quality gate passed with `RUSTFLAGS="-D warnings"` in default and `--all-features` (631 passed, 0 failed, 11 ignored; 6/6 doctests; 9/9 core + 27/27 catalog `.ind` sources). M9B bounded WS transport and event-aware backpressure; M9C post-M9B release benchmarks, `origin/develop` (`af06eb9`) comparison and end-to-end replay benchmarks recorded in `BENCHMARKS.md` with regression thresholds | All workspace quality gates pass in default and `--all-features`; backpressure/resync has deterministic concurrency tests; release and replay benchmarks recorded in `BENCHMARKS.md`; M9A, M9B and M9C verified | Done |
-| M10 | Deep architectural re-engineering (Phase II) | Fresh discovery across `data/src/store/`, `src/docking/`, `src/widget/chart/`, `src/screen/dashboard/pane.rs`, `src/connector/fetcher.rs` and `exchange/src/adapter/hub/*`; implement approved modularization, generalization and extensibility improvements while preserving contracts and upstream mergeability | Discovery and approved improvements complete; fmt/clippy/tests/doctests/indicator validation pass in default and `--all-features`; upstream compatibility preserved | In progress |
-| M11 | Final qualification and upstream compatibility (Phase II) | Final validation, architecture/ADR/benchmark docs and upstream sync; isolated merge-tree simulation against `upstream/main` at `1db6b67` (tag `v0.9.1`); functional compatibility checks with `origin/develop` and upstream; complete workspace and multi-platform release checks | Complete 11-command workspace quality gate passes; upstream compatibility report against `1db6b67` current; release checklist and runbooks complete | Planned |
+| ID | Milestone | Verified commits | Main deliverables | Exit criteria | Status |
+| --- | --- | --- | --- | --- | --- |
+| M1 | Branch setup, architecture documentation, characterization tests and release performance baseline | `d83ce64`, `130cd69`, `0302187`, `a365795`, `e92bd50`, `1371863` | Docs, integration tests, doctests, zero-dependency release benchmarks | Full quality gate passes, benchmarks recorded, branch history clean | Done & Verified |
+| M2 | Exchange layer generalization and hot-path optimization | `ce384f3`, `6daf4ca`, `1fb7636`, `23801a2`, `4d2d684`, `3a4004f` | Shared `DepthSyncMachine` with venue policies, deduplicated interval parsing and `AdapterHandles` dispatch, bounded-channel drop telemetry, measured `depth`/`DeOrder` hot-path optimization | Unit tests + characterization tests pass in both feature configs; clippy/fmt clean; before/after benchmarks recorded | Done & Verified |
+| M3 | Data crate decomposition and GEX hot-path optimization | `09627a9`, `f45bdcb`, `8ec2af5`, `7116c20`, `421a617` | Split `data/src/chart/gex.rs` into `chart/gex/` modules; extract saved-state persistence, migration/sanitization and cleanup into `persistence/`; optimize the GEX scenario hot path with measured results | Public `data` exports/import paths preserved; saved-state v1/backup semantics unchanged; fmt/clippy/tests/doctests clean; before/after benchmarks recorded and docs updated | Done & Verified |
+| M4 | Kline chart and overlay modularization | `51dc592`, `2f4e2ce`, `2ba816c` | Extract FlowDepth GEX, VWAP and Session Profile overlays from `src/chart/kline.rs` (8,104 LOC) into `src/chart/kline/overlay/{mod,gex,vwap,session_profile}.rs` (2,553 LOC); keep `src/chart/kline.rs` at its upstream path; replace raw parameter bags with shared render contexts | Public kline APIs unchanged; existing kline tests pass; fmt/clippy clean; overlay `too_many_arguments` allows removed | Done & Verified |
+| M5 | Dashboard routing, application shell decomposition and hot-path cleanup | `1afedbb`, `e998174`, `8dc7c1b`, `8b75807`, `2b2fe70`, `dd222a3`, `168aa13` | Extract dashboard stream routing/cache modules and `src/app/` handlers from `Flowsurface::update`; box large pane content variants; remove stale `large_enum_variant` allows; skip iceberg orderflow clones when inactive | Public dashboard/pane APIs unchanged; fmt/clippy/tests pass; `src/main.rs` 2,905 → 1,839 LOC; `Flowsurface::update` 1,163 → 101 LOC; no `large_enum_variant` allows remain | Done & Verified |
+| M6 | Non-blocking persistence, cache I/O and heatmap buffer optimization | `8dc7cd9`, `b1e34e8`, `8fd2bb5`, `03403f0`, `4ae852c`, `e3bbaee` | Split `src/connector/gex.rs` into `gex/{coordinator,fetch,persistence,tests}.rs`; debounced background atomic GEX snapshot writes; worker-thread redb cache reads/writes and async cache clear; bounded `Arc<Depth>` heatmap pause buffer | GEX v1 JSON schema and atomic writes preserved; UI/async workers never run redb I/O; fmt/clippy/tests pass; pause buffer stays bounded and replays | Done & Verified |
+| M7 | Hardening, observability, release qualification and upstream merge readiness | `7b2ce01`, `5ba8b61` | ADRs, upstream merge simulation and compatibility report, CI default-features check and workspace doctests, final architecture/roadmap consolidation, full workspace quality gate | All 8 quality-gate commands pass; merge-tree conflicts measured before/after and documented; contracts and lockfile/indicator-engine invariance confirmed | Done & Verified |
+| M8 | Upstream realignment and post-merge reconciliation (Phase II) | `338343f`, `6965b0b` | Merge `origin/develop` (`af06eb9`): resolve library and `src/` conflicts; keep kline overlay modules, `src/app/` handlers, offloaded redb cache and `StreamIndex`/`StreamCache`; integrate `TickerStore`/`MarketData`, partial-coverage fetches, unified kline sync, native popout docking and `modal::settings` | fmt/check/clippy/tests pass; clean merge commit `338343f`; architecture and roadmap updated | Done & Verified |
+| M9 | Correctness, stability and performance (Phase II) | `04cc9d8`, `42e4928`, `37ca5fd`, `7f08286`, `406c283`, `75f18ce`, `4ca47d4`, `2cd9e24`, `3a8bde7` | M9A canonical identity, bounded cache worker, atomic GEX persistence and heatmap discontinuities; M9B bounded WS transport and event-aware backpressure; M9C release and end-to-end replay benchmarks with `origin/develop` (`af06eb9`) comparison and regression thresholds. M9A closure gate passed with `RUSTFLAGS="-D warnings"` in default and `--all-features` (631 passed, 0 failed, 11 ignored; 6/6 doctests; 9/9 core + 27/27 catalog `.ind` sources) | All workspace quality gates pass in default and `--all-features`; backpressure/resync has deterministic concurrency tests; release and replay benchmarks recorded in `BENCHMARKS.md`; M9A, M9B and M9C verified | Done & Verified |
+| M10 | Deep architectural re-engineering (Phase II) | `4e91140`, `f37d22b`, `f3e989b`, `15453b9`, `49fd1e3` | Dashboard reconnect backfill module, fetcher format/policy submodules, volume bubbles overlay, shared `oi_request_limit`, `KlineIndicator::ALL` catalog contract and cross-platform quality-only CI workflow | Discovery and approved improvements complete; fmt/clippy/tests/doctests/indicator validation pass in default and `--all-features`; upstream compatibility preserved | Done & Verified |
+| M11 | Final qualification and upstream compatibility (Phase II) | Pending final documentation commit | Final validation, architecture/ADR/benchmark docs and upstream sync; isolated merge-tree simulation against `upstream/main` at `1db6b67` (tag `v0.9.1`); local 11-command gate on `49fd1e3` (659 passed default / 647 all-features, 0 failed; 6 doctests; 9 core + 27 catalog); [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) and runbook | Local Windows qualification complete; upstream compatibility report against `1db6b67` current; release checklist complete; remote Linux/macOS CI and optional manual GUI check pending | In progress (Local Windows qualification complete; awaiting remote Linux/macOS CI + optional manual GUI check) |
 
-## Milestone 1 — detailed checklist
+## Milestone 1 — detailed checklist (Done & Verified)
 
 - [x] Create branch `refactor/enterprise-reengineering` from `931e6bd`.
 - [x] Add `docs/architecture/ARCHITECTURE.md` (AS-IS, TO-BE, boundaries, data flows, directory plan).
@@ -40,7 +41,7 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [UPSTRE
 - [x] Run release benchmarks and record baseline in `docs/architecture/BENCHMARKS.md`.
 - [x] Run the full quality gate and record results in the milestone report.
 
-## Milestone 2 — detailed checklist
+## Milestone 2 — detailed checklist (Done & Verified)
 
 - [x] Extract `DepthSyncMachine` + `DepthSyncPolicy` to `exchange/src/adapter/depth_sync.rs`;
       migrate Binance and MEXC; add unit tests for buffering, gap detection, duplicate/stale
@@ -59,7 +60,7 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [UPSTRE
 - [x] Run the quality gate in both default and `--all-features` configurations and check
       the downstream `flowsurface-data` crate.
 
-## Milestone 3 — detailed checklist
+## Milestone 3 — detailed checklist (Done & Verified)
 
 - [x] Split `data/src/chart/gex.rs` (4,481 LOC) into cohesive submodules under
       `data/src/chart/gex/` (`mod.rs`, `types.rs`, `config.rs`, `calc.rs`, `metrics.rs`,
@@ -79,7 +80,7 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [UPSTRE
       `--all-features` and `-D warnings`, doctests with `TEMP`/`TMP=target/tmp`, and the
       `domain_hotpaths` release benchmark.
 
-## Milestone 4 — detailed checklist
+## Milestone 4 — detailed checklist (Done & Verified)
 
 - [x] Extract GEX overlay construction, drawing, tooltips, markers, hit-testing and unit tests
       into `src/chart/kline/overlay/gex.rs`, with `overlay::gex` delegation calls in
@@ -100,7 +101,7 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [UPSTRE
       --locked -- -D warnings`, and `cargo test --bin flowsurface --all-features --locked kline`
       (53 tests pass).
 
-## Milestone 5 — detailed checklist
+## Milestone 5 — detailed checklist (Done & Verified)
 
 - [x] Extract stream-to-pane routing index and dirty-flag stream/GEX consumer cache from
       `src/screen/dashboard.rs` into `stream_index.rs` and `streams.rs`, and box large
@@ -117,7 +118,7 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [UPSTRE
 - [x] Run the quality gate: `cargo fmt --all -- --check`, clippy with `--tests --all-features
       --locked -- -D warnings`, and `cargo test --bin flowsurface --all-features --locked`.
 
-## Milestone 6 — detailed checklist
+## Milestone 6 — detailed checklist (Done & Verified)
 
 - [x] Split `src/connector/gex.rs` (2,854 LOC) into `src/connector/gex.rs` with
       `gex/{coordinator,fetch,persistence,tests}.rs`, preserving all public exports (`8dc7cd9`).
@@ -133,7 +134,7 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [UPSTRE
 - [x] Run the quality gate: `cargo fmt --all -- --check`, clippy with `--tests --all-features
       --locked -- -D warnings`, and `cargo test --bin flowsurface --all-features --locked`.
 
-## Milestone 7 — detailed checklist
+## Milestone 7 — detailed checklist (Done & Verified)
 
 - [x] Add `docs/architecture/ADR.md` covering the major M1–M7 decisions
       (upstream paths, depth sync/`DeOrder`, GEX split/math, stream index/cache,
@@ -156,7 +157,7 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [UPSTRE
 
 ## Phase II — post-merge roadmap (M8–M11)
 
-### Milestone 8 — detailed checklist (Done)
+### Milestone 8 — detailed checklist (Done & Verified)
 
 - [x] Merge `origin/develop` (`af06eb9`) into `refactor/enterprise-reengineering` and
       resolve the four `src/` conflicts (`src/chart/kline.rs`, `src/connector/fetcher.rs`,
@@ -184,25 +185,32 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [UPSTRE
   - [x] `42e4928` `fix(cache): bound persistent cache worker resources, epoch gating, and async GEX cache I/O`
   - [x] `37ca5fd` `fix(gex): harden persistence epochs, async invalidation, and atomic replacement`
   - [x] `7f08286` `fix(heatmap): preserve depth history across pause overflow with explicit discontinuities and bounded replay`
+  - [x] `406c283` `docs(roadmap): record verified M9A completion and updated upstream reference`
 - [x] Complete the 11-command workspace quality gate with `RUSTFLAGS="-D warnings"` in default and `--all-features` configurations: 631 passed, 0 failed, 11 ignored; 6 doctests; 9 core + 27 catalog `.ind` sources; `Cargo.lock` and `indicator-engine/` unchanged.
 - [x] **M9B — End-to-end market-data backpressure (Done & Verified):** bounded WS channel priority/coalescing/resync policy in `exchange/src/adapter/ws.rs`; critical control/state events remain distinct from high-rate coalescible depth/trade events; drops signal gaps or resync instead of silent desynchronization; deterministic concurrency tests pass under both default features and `--all-features`. Commits: `75f18ce` `feat(exchange): enforce bounded WS transport and event-aware backpressure`; `4ca47d4` `fix(dashboard): propagate orderflow gaps and depth discontinuities downstream`.
-- [x] **M9C — Release and replay benchmarks (Done & Verified):** re-ran existing `exchange` and `data` release benchmarks; added end-to-end `TickerStore` + `StreamIndex` routing + depth/trade/kline bursts + GEX replay benchmarks with median/p95/p99 latency, throughput, frame-budget impact and memory footprint; recorded in [BENCHMARKS.md](BENCHMARKS.md) with the `origin/develop` (`af06eb9`) comparison and regression thresholds. Commit: `2cd9e24` `perf(bench): add deterministic end-to-end replay, backpressure, and saturation benchmarks`.
-- [x] **M9 Done & Verified** — commits `04cc9d8`, `42e4928`, `37ca5fd`, `7f08286`, `75f18ce`, `4ca47d4`, `2cd9e24`; M9A, M9B and M9C verified.
+- [x] **M9C — Release and replay benchmarks (Done & Verified):** re-ran existing `exchange` and `data` release benchmarks; added end-to-end `TickerStore` + `StreamIndex` routing + depth/trade/kline bursts + GEX replay benchmarks with median/p95/p99 latency, throughput, frame-budget impact and memory footprint; recorded in [BENCHMARKS.md](BENCHMARKS.md) with the `origin/develop` (`af06eb9`) comparison and regression thresholds. Commits: `2cd9e24` `perf(bench): add deterministic end-to-end replay, backpressure, and saturation benchmarks`; `3a8bde7` `docs(benchmarks): record M9C replay benchmarks, develop comparison, and thresholds`.
+- [x] **M9 Done & Verified** — commits `04cc9d8`, `42e4928`, `37ca5fd`, `7f08286`, `406c283`, `75f18ce`, `4ca47d4`, `2cd9e24`, `3a8bde7`; M9A, M9B and M9C verified.
 
-### Milestone 10 — detailed checklist (In progress — next active milestone)
+### Milestone 10 — detailed checklist (Done & Verified)
 
-- [ ] Perform fresh discovery across the post-M8/M9A codebase (`data/src/store/`, `src/docking/`, `src/widget/chart/`, `src/screen/dashboard/pane.rs`, `src/connector/fetcher.rs`, `exchange/src/adapter/hub/*`).
-- [ ] Identify and implement high-impact modularization, generalization and extensibility improvements for overlays, rendering pipelines, indicators, exchange adapters, `TickerStore`/`MarketData`, aggregation, persistence and visualizations while preserving contracts and upstream mergeability.
-- [ ] Extend this roadmap with additional milestones uncovered during M10 discovery.
+- [x] Perform fresh discovery across the post-M8/M9A codebase (`data/src/store/`, `src/docking/`, `src/widget/chart/`, `src/screen/dashboard/pane.rs`, `src/connector/fetcher.rs`, `exchange/src/adapter/hub/*`).
+- [x] **M10-1 (M10B) `4e91140`** `refactor(dashboard): extract reconnect backfill state and policies into dashboard::backfill`.
+- [x] **M10-2 (M10D) `f37d22b`** `refactor(fetcher): extract diagnostic formatters and pure fetch policies into submodules`.
+- [x] **M10-3 (M10C) `f3e989b`** `refactor(charts): extract volume bubbles overlay from kline into kline::overlay::bubbles`.
+- [x] **M10-4 (CI + M10E + M10F) `15453b9`, `49fd1e3`** `ci(quality): add cross-platform quality-only workflow for refactor branches`; `refactor(exchange): share OI limit helper and verify indicator catalog invariants`.
+- [x] Preserve contracts and upstream mergeability; the final local 11-command gate is verified on `49fd1e3` (details in M11 and [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md)).
+- [x] Update [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [BENCHMARKS.md](BENCHMARKS.md), [UPSTREAM.md](UPSTREAM.md) and this roadmap for Phase II.
 
-### Milestone 11 — detailed checklist (Planned)
+### Milestone 11 — detailed checklist (In progress — local Windows qualification complete; awaiting remote Linux/macOS CI + optional manual GUI check)
 
-- [ ] Update [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [BENCHMARKS.md](BENCHMARKS.md) and this roadmap.
-- [ ] Re-run the isolated `git merge-tree --write-tree` simulation against `upstream/main` at `1db6b67` (tag `v0.9.1`) and refresh [UPSTREAM.md](UPSTREAM.md).
-- [ ] Verify functional compatibility with `origin/develop` and `upstream/main` at `1db6b67` (tag `v0.9.1`), and document automated versus manual verification clearly.
-- [ ] Verify toggle/all-feature builds and non-Windows compilation of docking guards.
-- [ ] Run the complete 11-command CI quality gate (`fmt`, default/all-features check, clippy `-D warnings`, workspace test, workspace `--doc`, indicator `core` + `catalog` validation) and multi-platform release checks.
-- [ ] Finalize release checklist and runbooks; remove or archive root `TODO.md` before the final PR if not meant to stay.
+- [x] Update [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [BENCHMARKS.md](BENCHMARKS.md), [UPSTREAM.md](UPSTREAM.md), [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) and this roadmap (pending final documentation commit).
+- [x] Re-run the isolated `git merge-tree --write-tree` simulation against `upstream/main` at `1db6b67` (tag `v0.9.1`) and refresh [UPSTREAM.md](UPSTREAM.md): 116 conflicting paths / 118 notices vs `origin/develop` 113 / 115, +3 content conflicts, zero removed.
+- [x] Verify automated compatibility with `origin/develop` (`af06eb9`): `Cargo.lock` and `indicator-engine/` diffs are empty; saved-state v1, `market.redb` schema 3 / `FSCACHE1`, `gex_option_chain_v1.json` schema 1, template v1 and indicator catalog v1 preserved; see [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md).
+- [x] Verify default-features and `--all-features` builds locally on Windows x64 and run the complete 11-command CI quality gate on `49fd1e3` (`rustc 1.95.0`, `RUSTFLAGS="-D warnings"`): fmt/check/clippy passed; default tests 659 passed / 0 failed / 13 ignored; all-features tests 647 passed / 0 failed / 12 ignored; doctests 6 passed / 0 failed in both configs; indicator sources 9/9 core + 27/27 catalog.
+- [x] Finalize release checklist and runbooks in [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md), including the AGY review log, telemetry playbook and isolated-data test steps.
+- [ ] Push to run the remote Linux (`ubuntu-latest`) and macOS (`macos-15-intel`) runners in `.github/workflows/refactor-ci.yml`; verify non-Windows compilation of docking guards and multi-platform release checks.
+- [ ] Optional manual GUI smoke test with isolated `FLOWSURFACE_DATA_PATH` (not launched per `AGENTS.md`).
+- [ ] Remove or archive root `TODO.md` before the final PR if not meant to stay.
 
 ## Decisions
 
@@ -233,15 +241,11 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [UPSTRE
 ## Open questions and follow-ups
 
 - Post-M7: regression thresholds are defined in [BENCHMARKS.md](BENCHMARKS.md) from M9C measurements; automate the +30% median alert in CI.
-- Post-M7: onboard `upstream/main` by resolving the 61 pre-existing merge-tree conflicts plus
-  the `data/src/lib.rs` facade seam documented in [UPSTREAM.md](UPSTREAM.md).
-- Post-M7: port upstream `KlineChart` rewrite features (presets, catalog browser, multi-ticker
-  Time and Sales, shader heatmap studies) and add fuzz/property-test suites.
-- Post-M7: verify the CI quality gate on all hosting-platform runners.
-- Post-M9A (M11): refresh the isolated upstream merge-tree report and ADRs against
-  `upstream/main` at `1db6b67` (tag `v0.9.1`).
-- Post-M9A: confirm metadata refresh invalidates `StreamCache::market_streams` and
-  `MarketPolicy` when trade-ticker resolution changes.
+- M11: push to trigger `.github/workflows/refactor-ci.yml` on Linux `ubuntu-latest` and macOS `macos-15-intel`; verify the CI quality gate on all hosting-platform runners.
+- M11: decide whether to remove or archive root `TODO.md` before the final PR.
+- M11: optional manual GUI smoke test with isolated `FLOWSURFACE_DATA_PATH` (not launched per `AGENTS.md`).
+- Upstream onboarding: resolve the 113 pre-existing merge-tree conflicts from `origin/develop` (`af06eb9`) plus the 3 added content conflicts documented in [UPSTREAM.md](UPSTREAM.md) against `upstream/main` at `1db6b67` (tag `v0.9.1`).
+- Post-M7: port upstream `KlineChart` rewrite features (presets, catalog browser, multi-ticker Time and Sales, shader heatmap studies) and add fuzz/property-test suites.
 - Post-M9A: validate native popout docking/redocking paths and non-Windows builds.
 - Post-M9A: upstream `af06eb9` has no `Deferred<T>` type; revisit if upstream adds one.
 
@@ -291,3 +295,14 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [UPSTRE
   release benchmarks, the `origin/develop` (`af06eb9`) comparison and regression
   thresholds are recorded in [BENCHMARKS.md](BENCHMARKS.md). M10 deep architectural
   re-engineering is In progress (next active milestone); M11 remains Planned.
+- 2026-12-26 — M10 done & verified: `4e91140` (`dashboard::backfill`), `f37d22b`
+  (`fetcher::{format,policy}`), `f3e989b` (`kline::overlay::bubbles`), `15453b9`
+  (cross-platform quality-only workflow) and `49fd1e3` (shared `oi_request_limit`
+  and indicator catalog invariants). Local 11-command gate on `49fd1e3` (Windows x64,
+  `rustc 1.95.0`): 659 passed / 0 failed / 13 ignored default, 647 passed / 0 failed /
+  12 ignored all-features, 6 doctests, 9/9 core + 27/27 catalog sources.
+- 2026-12-26 — M11 in progress: refreshed `ARCHITECTURE.md`, `ADR.md` (ADR-09–13) and
+  `UPSTREAM.md` (merge-tree simulation against `1db6b67`); added `RELEASE_CHECKLIST.md`
+  with runbook and AGY review log; reconciled `ROADMAP.md`/`TODO.md` (pending final
+  documentation commit). Local Windows qualification complete; remote Linux/macOS CI
+  and optional manual GUI check pending.

@@ -164,6 +164,105 @@ post-M7 follow-up.
 
 **Evidence.** `e92bd50`, `23801a2`, `4d2d684`, `8ec2af5`.
 
+## ADR-09 — Canonical market-data identity
+
+**Status:** Accepted (M9A, M9B)
+
+**Context.** Routing, store identity, depth retention, iceberg detection and
+backfill watermarks must agree on one canonical market-data identity.
+
+**Decision.** Use `StreamRouteKey` in `StreamIndex`, key `TickerStore` by
+`Ticker`, merge depth retention in `MarketPolicy` with `max`, match canonical
+tickers in `IcebergDetectorRegistry` with retargeting, and use canonical
+backfill watermarks.
+
+**Consequences.** Routing, storage, retention, iceberg detection and backfill
+share one canonical identity model.
+
+**Evidence.** `04cc9d8`, `4ca47d4`, `4e91140`.
+
+## ADR-10 — Bounded persistent cache worker and atomic GEX persistence
+
+**Status:** Accepted (M9A)
+
+**Context.** Persistent cache work must stay off the UI thread, remain bounded
+under load and reject stale work. GEX snapshot writes must not block the UI and
+must keep a valid file if a write is interrupted.
+
+**Decision.** Use an event-driven bounded persistent cache worker with
+`CACHE_WORKER_QUEUE_CAPACITY`, a byte budget, `Notify` + `Semaphore` control
+invalidation, epoch gating, panic isolation, shutdown drain and zero direct UI
+redb calls. Persist GEX snapshots with `(owner_id, epoch)` ownership,
+epoch-tagged fetches, non-blocking UI invalidation and cross-platform atomic
+replacement that preserves the prior valid file.
+
+**Consequences.** Cache queues, byte usage and worker lifetime are bounded.
+Epoch gating rejects stale work, panic isolation contains worker failures,
+shutdown drains pending work and the UI makes no direct redb calls. GEX
+persistence rejects stale owners and epochs and keeps the prior valid file on
+interrupted replacement.
+
+**Evidence.** `42e4928`, `37ca5fd`.
+
+## ADR-11 — Heatmap discontinuities and bounded incremental pause replay
+
+**Status:** Accepted (M9A, M9B)
+
+**Context.** Paused heatmap replay and depth disconnects can hide gaps in the
+depth sequence when buffered history is limited.
+
+**Decision.** Track discontinuities explicitly in `HistoricalDepth` with an O(1)
+gap-bridging guard and bounded discontinuity history. Replay paused snapshots
+incrementally in timestamp order with `MAX_PAUSE_BUFFER_SNAPSHOTS = 2,048` and
+`MAX_PAUSE_REPLAY_PER_STEP = 256`. Propagate depth-disconnect discontinuities
+downstream.
+
+**Consequences.** Gaps are explicit in the historical depth sequence, replay is
+bounded and timestamp-ordered, and downstream consumers receive depth-disconnect
+discontinuities.
+
+**Evidence.** `7f08286`, `4ca47d4`.
+
+## ADR-12 — Bounded WebSocket transport and event-aware backpressure
+
+**Status:** Accepted (M9B)
+
+**Context.** WebSocket feeds can produce frames faster than the application
+consumes them. Transport buffers and event queues need bounds, while the
+connection must stay alive under backpressure.
+
+**Decision.** Bound WebSocket transport with `RAW_FRAME_QUEUE_CAPACITY = 512`, an
+`8 MiB` byte cap and empty-queue oversized-frame admission. Use a
+heartbeat-preserving backpressure timeout, non-blocking `OpCode::Ping`, an
+`AbortOnDrop` child I/O task guard and per-event bounded `EventQueue`. Keep and
+document the `unbounded-channel` opt-in.
+
+**Consequences.** Raw-frame buffering is bounded by count and bytes, oversized
+frames are admitted when the queue is empty, heartbeats continue under
+backpressure, child I/O tasks stop when dropped and event queues are bounded
+per event. The unbounded path remains an explicit opt-in.
+
+**Evidence.** `75f18ce`.
+
+## ADR-13 — Phase II cohesive modularization, replay benchmarks and cross-platform CI
+
+**Status:** Accepted (M9C, M10, M11)
+
+**Context.** Phase II adds smaller cohesive modules, repeatable end-to-end replay
+benchmarks and cross-platform quality checks.
+
+**Decision.** Split cohesive modules into `dashboard/backfill.rs`,
+`fetcher/{format,policy}.rs` and `kline/overlay/bubbles.rs`; share
+`oi_request_limit`; enforce the `KlineIndicator::ALL` catalog contract. Add
+zero-dependency end-to-end replay benchmarks and a quality-only cross-platform
+CI workflow in `.github/workflows/refactor-ci.yml`.
+
+**Consequences.** Phase II modules are cohesive, replay benchmarks run without
+new dependencies, and Windows, Linux and macOS quality checks are configured in
+`.github/workflows/refactor-ci.yml`.
+
+**Evidence.** `2cd9e24`, `4e91140`, `f37d22b`, `f3e989b`, `15453b9`, `49fd1e3`.
+
 ## Supporting decisions
 
 | Area | Decision | Evidence |
