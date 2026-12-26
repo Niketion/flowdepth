@@ -643,6 +643,11 @@ impl KlineChart {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn raw_trade_count(&self) -> usize {
+        self.raw_trades.len()
+    }
+
     pub fn sync_live_trades(
         &mut self,
         store: &data::TickerStore,

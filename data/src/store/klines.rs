@@ -324,7 +324,7 @@ impl TickerStore {
         let start = current.offset_by_timeframe(timeframe, -60);
         let Some(series) = self
             .entries
-            .get(&ticker_info)
+            .get(&ticker_info.ticker)
             .and_then(|entry| entry.klines.0.get(&timeframe))
         else {
             return current;
@@ -362,7 +362,7 @@ impl TickerStore {
         ticker: TickerInfo,
         timeframe: Timeframe,
     ) -> (Option<&DirectKlineSeries>, Option<&DirectKlineSeries>) {
-        let Some(entry) = self.entries.get(&ticker) else {
+        let Some(entry) = self.entries.get(&ticker.ticker) else {
             return (None, None);
         };
         let series = |tf| entry.klines.0.get(&tf).filter(|s| !s.bars.is_empty());
@@ -430,7 +430,12 @@ impl TickerStore {
         ticker: TickerInfo,
         timeframe: Timeframe,
     ) -> Option<DirectOiSeries> {
-        self.entries.get(&ticker)?.oi.0.get(&timeframe).cloned()
+        self.entries
+            .get(&ticker.ticker)?
+            .oi
+            .0
+            .get(&timeframe)
+            .cloned()
     }
 
     fn kline_version(&self, ticker: TickerInfo, timeframe: Timeframe) -> Option<(u64, u64)> {
@@ -451,7 +456,7 @@ impl TickerStore {
             return Vec::new();
         }
 
-        let Some(entry) = self.entries.get(&ticker_info) else {
+        let Some(entry) = self.entries.get(&ticker_info.ticker) else {
             return vec![(start, end)];
         };
 
@@ -474,7 +479,7 @@ impl TickerStore {
 
         let Some(series) = self
             .entries
-            .get(&ticker_info)
+            .get(&ticker_info.ticker)
             .and_then(|entry| entry.oi.0.get(&timeframe))
         else {
             return vec![(from, to)];

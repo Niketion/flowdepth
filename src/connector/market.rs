@@ -26,10 +26,28 @@ pub struct MarketPolicy {
 }
 
 impl MarketPolicy {
+    /// Records retention for a depth route, merging metadata variants and
+    /// keeping the stronger retention requirement.
+    pub fn set_depth_retention(
+        &mut self,
+        subscription: DepthSubscription,
+        retention: DepthRetention,
+    ) {
+        if let Some((_, existing)) = self.depths.iter_mut().find(|(existing, _)| {
+            existing.ticker_info.ticker == subscription.ticker_info.ticker
+                && existing.depth_aggr == subscription.depth_aggr
+                && existing.push_freq == subscription.push_freq
+        }) {
+            *existing = (*existing).max(retention);
+        } else {
+            self.depths.insert(subscription, retention);
+        }
+    }
+
     pub fn retain_heatmap(&mut self, ticker: TickerInfo, depth: Option<DepthSubscription>) {
         self.heatmap_trades.insert(ticker);
         if let Some(depth) = depth {
-            self.depths.insert(depth, DepthRetention::Heatmap);
+            self.set_depth_retention(depth, DepthRetention::Heatmap);
         }
     }
 }

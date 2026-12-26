@@ -18,7 +18,7 @@ pub(crate) use trades::TradeChange;
 pub use trades::{LiveTradeCursor, TradeAnchor, TradeRevision};
 
 use depth::StoredDepths;
-use exchange::{TickerInfo, UnixMs, adapter::StreamKind};
+use exchange::{Ticker, TickerInfo, UnixMs, adapter::StreamKind};
 pub(crate) use klines::DirectOiSeries;
 use klines::{StoredKlines, StoredOi};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -29,8 +29,8 @@ const HEATMAP_HISTORY_MS: u64 = 4_096_000;
 
 #[derive(Debug, Default)]
 pub struct TickerStore {
-    entries: FxHashMap<TickerInfo, TickerEntry>,
-    pinned: FxHashSet<TickerInfo>,
+    entries: FxHashMap<Ticker, TickerEntry>,
+    pinned: FxHashSet<Ticker>,
     seq: u64,
 }
 
@@ -42,7 +42,7 @@ impl TickerStore {
 
     fn entry_mut(&mut self, ticker: TickerInfo) -> (&mut TickerEntry, u64) {
         let seq = self.next_seq();
-        let entry = self.entries.entry(ticker).or_default();
+        let entry = self.entries.entry(ticker.ticker).or_default();
         entry.last_accessed = seq;
         (entry, seq)
     }
@@ -63,7 +63,8 @@ impl TickerStore {
 
     pub fn set_pinned(&mut self, tickers: impl IntoIterator<Item = TickerInfo>) {
         self.pinned.clear();
-        self.pinned.extend(tickers);
+        self.pinned
+            .extend(tickers.into_iter().map(|info| info.ticker));
     }
 
     pub fn enforce_budget(&mut self, keep: Option<TickerInfo>) {
@@ -79,7 +80,9 @@ impl TickerStore {
         let mut candidates: Vec<_> = self
             .entries
             .iter()
-            .filter(|(ticker, _)| Some(**ticker) != keep && !self.pinned.contains(*ticker))
+            .filter(|(ticker, _)| {
+                Some(**ticker) != keep.map(|info| info.ticker) && !self.pinned.contains(*ticker)
+            })
             .map(|(&ticker, entry)| (entry.last_accessed, ticker))
             .collect();
         candidates.sort_unstable();

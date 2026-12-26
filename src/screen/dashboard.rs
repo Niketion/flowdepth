@@ -10,7 +10,7 @@ mod streams;
 mod redocking_tests;
 
 pub use sidebar::Sidebar;
-use stream_index::{PaneKey, StreamIndex, ready_streams};
+use stream_index::{PaneKey, StreamIndex, StreamRouteKey, ready_streams};
 use streams::StreamCache;
 
 use super::DashboardError;
@@ -106,8 +106,9 @@ enum PopoutPlacement {
 /// compute the real offline gap (last_seen → reconnect_time).
 struct PendingDisconnect {
     disconnected_at: UnixMs,
-    /// Per-stream last live timestamp at the time of disconnect.
-    stream_last_seen: HashMap<StreamKind, UnixMs>,
+    /// Per-route last live timestamp at the time of disconnect, with a
+    /// representative stream for backfill dispatch.
+    stream_last_seen: HashMap<StreamRouteKey, (StreamKind, UnixMs)>,
 }
 
 struct PendingTradeFetch {
@@ -128,13 +129,13 @@ pub struct Dashboard {
     stream_index: StreamIndex,
     stream_cache: Mutex<StreamCache>,
     layout_id: uuid::Uuid,
-    /// Last live timestamp received per stream (trades & klines only).
+    /// Last live timestamp received per canonical route (trades & klines only).
     /// Used for historical gap backfill after WS disconnects.
-    last_live_t: HashMap<StreamKind, UnixMs>,
+    last_live_t: HashMap<StreamRouteKey, UnixMs>,
     /// Tracks recently-queued backfill ranges to prevent duplicate fetches
-    /// on repeated disconnects. Key is `(stream, from_ms, to_ms)`, value is
+    /// on repeated disconnects. Key is `(route, from_ms, to_ms)`, value is
     /// the `Instant` when the entry was inserted so stale entries can expire.
-    pending_backfills: HashMap<(StreamKind, u64, u64), std::time::Instant>,
+    pending_backfills: HashMap<(StreamRouteKey, u64, u64), std::time::Instant>,
     /// Abort handles for active backfill trade tasks. Stored to prevent
     /// the tasks from being aborted when the handle is dropped prematurely.
     backfill_handles: Vec<iced::task::Handle>,
@@ -674,6 +675,7 @@ impl Dashboard {
         for (window, pane) in rekeyed {
             self.popout.insert(window, pane);
         }
+        self.invalidate_stream_cache();
         self.sync_stream_index_from_panes();
 
         Task::batch(open_tasks)
@@ -2371,7 +2373,11 @@ impl Dashboard {
 
         let removed = self
             .pending_backfills
-            .remove(&(stream, from.as_u64(), to.as_u64()))
+            .remove(&(
+                StreamRouteKey::from_stream(&stream),
+                from.as_u64(),
+                to.as_u64(),
+            ))
             .is_some();
         log::debug!(
             "BACKFILL ClearPending | stream={} range={} removed={removed}",
@@ -2454,15 +2460,16 @@ impl Dashboard {
     ) -> Task<Message> {
         self.market.insert_kline(stream, *kline);
         // Track last live timestamp for backfill on disconnect.
-        let previous_last_live_t = self.last_live_t.get(stream).copied();
+        let route = StreamRouteKey::from_stream(stream);
+        let previous_last_live_t = self.last_live_t.get(&route).copied();
         if self
             .last_live_t
-            .get(stream)
+            .get(&route)
             .is_none_or(|&prev| kline.time > prev)
         {
-            self.last_live_t.insert(*stream, kline.time);
+            self.last_live_t.insert(route, kline.time);
         }
-        let new_last_live_t = self.last_live_t.get(stream).copied();
+        let new_last_live_t = self.last_live_t.get(&route).copied();
 
         let mut found_match = false;
         let mut matched_panes = 0usize;
@@ -2651,15 +2658,16 @@ impl Dashboard {
     ) -> Task<Message> {
         // Track last live timestamp for backfill on disconnect.
         let last_trade_t = buffer.last().map_or(update_t, |t| t.time);
-        let previous_last_live_t = self.last_live_t.get(stream).copied();
+        let route = StreamRouteKey::from_stream(stream);
+        let previous_last_live_t = self.last_live_t.get(&route).copied();
         if self
             .last_live_t
-            .get(stream)
+            .get(&route)
             .is_none_or(|&prev| last_trade_t > prev)
         {
-            self.last_live_t.insert(*stream, last_trade_t);
+            self.last_live_t.insert(route, last_trade_t);
         }
-        let new_last_live_t = self.last_live_t.get(stream).copied();
+        let new_last_live_t = self.last_live_t.get(&route).copied();
 
         let live_trade_floor = self.market.store().live_trade_cursor();
         let mut found_match = false;
@@ -3187,9 +3195,7 @@ impl Dashboard {
             let streams = pane.streams.ready_iter().into_iter().flatten();
             for stream in streams {
                 if let Some(subscription) = data::store::DepthSubscription::from_stream(stream) {
-                    policy
-                        .depths
-                        .insert(subscription, data::store::DepthRetention::Live);
+                    policy.set_depth_retention(subscription, data::store::DepthRetention::Live);
                 }
             }
             // Heatmaps and the live tape need extended live-trade retention.
@@ -3346,13 +3352,24 @@ impl Dashboard {
         let mut fetch_tasks: Vec<Task<Message>> = Vec::new();
         let mut new_backfill_handles: Vec<iced::task::Handle> = Vec::new();
 
+        // Canonicalize disconnect watermarks so lookups survive trade metadata
+        // updates in the pane or event streams.
+        let mut disconnect_last_seen_by_route: HashMap<StreamRouteKey, UnixMs> = HashMap::new();
+        for (stream, &last_t) in disconnect_last_seen {
+            disconnect_last_seen_by_route
+                .entry(StreamRouteKey::from_stream(stream))
+                .and_modify(|existing| *existing = (*existing).min(last_t))
+                .or_insert(last_t);
+        }
+
         for stream in streams {
+            let route = StreamRouteKey::from_stream(stream);
             // Depth streams are stateful snapshots — no historical gap to fill.
             if matches!(stream, StreamKind::Depth { .. }) {
                 log::info!(
                     "BACKFILL Decision | stream={} has_last_seen={} last_seen=- full_from=- full_to={} gap_ms=0 capped=false grouped_panes=0 registered_panes=0 reason=depth_not_supported",
                     fetcher::format_stream(stream),
-                    self.last_live_t.contains_key(stream),
+                    self.last_live_t.contains_key(&route),
                     fetcher::format_time_short(now)
                 );
                 continue;
@@ -3364,7 +3381,7 @@ impl Dashboard {
                 log::info!(
                     "BACKFILL Decision | stream={} has_last_seen={} last_seen=- full_from=- full_to={} gap_ms=0 capped=false grouped_panes=0 registered_panes=0 reason=trade_fetch_disabled",
                     fetcher::format_stream(stream),
-                    self.last_live_t.contains_key(stream),
+                    self.last_live_t.contains_key(&route),
                     fetcher::format_time_short(now)
                 );
                 continue;
@@ -3374,7 +3391,7 @@ impl Dashboard {
             // groups may reconnect and emit live events before the aggregate
             // connection is complete; using the current last_live_t here would
             // skip that stream's actual offline interval.
-            let last_t = match disconnect_last_seen.get(stream) {
+            let last_t = match disconnect_last_seen_by_route.get(&route) {
                 Some(&t) => t,
                 None => {
                     log::info!(
@@ -3511,7 +3528,7 @@ impl Dashboard {
 
                 for (chunk_from, chunk_to) in chunk_ranges {
                     let pending_overlap = self.pending_backfills.keys().find(|(s, ef, et)| {
-                        *s == *stream && *ef <= chunk_to.as_u64() && *et >= chunk_from.as_u64()
+                        *s == route && *ef <= chunk_to.as_u64() && *et >= chunk_from.as_u64()
                     });
 
                     if let Some((_, ef, et)) = pending_overlap {
@@ -3529,7 +3546,7 @@ impl Dashboard {
                         continue;
                     }
 
-                    let dedupe_key = (*stream, chunk_from.as_u64(), chunk_to.as_u64());
+                    let dedupe_key = (route, chunk_from.as_u64(), chunk_to.as_u64());
                     self.pending_backfills
                         .insert(dedupe_key, std::time::Instant::now());
 
@@ -3631,7 +3648,8 @@ impl Dashboard {
                 );
                 continue;
             }
-            match self.last_live_t.get(stream) {
+            let route = StreamRouteKey::from_stream(stream);
+            match self.last_live_t.get(&route) {
                 Some(&last_t) => {
                     log::info!(
                         "BACKFILL PendingGap | stream={} last_seen={} disconnected_at={}",
@@ -3639,7 +3657,7 @@ impl Dashboard {
                         fetcher::format_time_short(last_t),
                         fetcher::format_time_short(disconnected_at),
                     );
-                    newly_disconnected.push((*stream, last_t));
+                    newly_disconnected.push((*stream, route, last_t));
                 }
                 None => {
                     log::info!(
@@ -3658,12 +3676,12 @@ impl Dashboard {
                 stream_last_seen: HashMap::new(),
             });
         pending.disconnected_at = pending.disconnected_at.min(disconnected_at);
-        for (stream, last_t) in newly_disconnected {
+        for (stream, route, last_t) in newly_disconnected {
             pending
                 .stream_last_seen
-                .entry(stream)
-                .and_modify(|existing| *existing = (*existing).min(last_t))
-                .or_insert(last_t);
+                .entry(route)
+                .and_modify(|(_, existing)| *existing = (*existing).min(last_t))
+                .or_insert((stream, last_t));
         }
     }
 
@@ -3687,10 +3705,19 @@ impl Dashboard {
             fetcher::format_time_short(reconnect_time),
         );
 
-        let streams: Vec<StreamKind> = pending.stream_last_seen.keys().copied().collect();
+        let streams: Vec<StreamKind> = pending
+            .stream_last_seen
+            .values()
+            .map(|(stream, _)| *stream)
+            .collect();
         if streams.is_empty() {
             return Task::none();
         }
+        let last_seen: HashMap<StreamKind, UnixMs> = pending
+            .stream_last_seen
+            .values()
+            .map(|(stream, last_t)| (*stream, *last_t))
+            .collect();
 
         // Delegate to existing backfill logic with reconnect_time as "now".
         // This computes gap = reconnect_time - last_seen for each stream,
@@ -3699,7 +3726,7 @@ impl Dashboard {
             data_sources,
             main_window,
             &streams,
-            &pending.stream_last_seen,
+            &last_seen,
             reconnect_time,
             "reconnect_gap",
         )
@@ -4338,5 +4365,355 @@ mod stream_invalidation_tests {
         let market_streams = dashboard.configured_market_streams(|_| None);
         assert!(market_streams.contains(&target));
         assert!(!market_streams.contains(&initial_kline));
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum TradePaneKind {
+        Tape,
+        Ladder,
+        Kline,
+        Heatmap,
+    }
+
+    fn test_trade(time: UnixMs, price: f64, qty: f64) -> Trade {
+        Trade {
+            id: None,
+            time,
+            is_sell: false,
+            price: exchange::unit::Price::from_f64(price),
+            qty: exchange::unit::Qty::from_f64(qty),
+        }
+    }
+
+    fn trade_pane(kind: TradePaneKind, info: TickerInfo) -> pane::State {
+        let content = match kind {
+            TradePaneKind::Tape => pane::Content::TimeAndSales(Some(
+                crate::screen::dashboard::panel::timeandsales::TimeAndSales::new(None, &[info]),
+            )),
+            TradePaneKind::Ladder => {
+                pane::Content::Ladder(Some(crate::screen::dashboard::panel::ladder::Ladder::new(
+                    None,
+                    info,
+                    exchange::unit::PriceStep::from(info.min_ticksize),
+                )))
+            }
+            TradePaneKind::Kline => {
+                let chart = crate::chart::kline::KlineChart::new(
+                    data::chart::ViewConfig::default(),
+                    Basis::Time(Timeframe::M5),
+                    exchange::unit::PriceStep::from(info.min_ticksize),
+                    &[],
+                    Vec::new(),
+                    &[],
+                    info,
+                    &data::chart::KlineChartKind::Candles,
+                    None,
+                );
+                pane::Content::Kline {
+                    chart: Some(Box::new(chart)),
+                    indicators: Vec::new(),
+                    layout: data::chart::ViewConfig::default(),
+                    kind: data::chart::KlineChartKind::Candles,
+                    drawings: Vec::new(),
+                }
+            }
+            TradePaneKind::Heatmap => {
+                let indicator = data::chart::indicator::HeatmapIndicator::Volume;
+                let chart = crate::chart::heatmap::HeatmapChart::new(
+                    data::chart::ViewConfig::default(),
+                    Basis::Time(Timeframe::M1),
+                    exchange::unit::PriceStep::from(info.min_ticksize),
+                    &[indicator],
+                    info,
+                    None,
+                    Vec::new(),
+                );
+                pane::Content::Heatmap {
+                    chart: Some(Box::new(chart)),
+                    indicators: vec![indicator],
+                    layout: data::chart::ViewConfig::default(),
+                    studies: Vec::new(),
+                }
+            }
+        };
+        let mut state = pane::State::from_config(
+            content,
+            Vec::new(),
+            data::layout::pane::Settings::default(),
+            None,
+        );
+        state.streams = ResolvedStream::Ready(vec![StreamKind::Trades { ticker_info: info }]);
+        state
+    }
+
+    fn assert_pane_received_trade(state: &pane::State, kind: TradePaneKind) {
+        match (&state.content, kind) {
+            (pane::Content::TimeAndSales(Some(panel)), TradePaneKind::Tape) => {
+                assert!(
+                    !crate::screen::dashboard::panel::Panel::is_empty(panel),
+                    "tape panel must receive the routed trade"
+                );
+            }
+            (pane::Content::Ladder(Some(panel)), TradePaneKind::Ladder) => {
+                assert!(
+                    !crate::screen::dashboard::panel::Panel::is_empty(panel),
+                    "ladder panel must receive the routed trade"
+                );
+            }
+            (
+                pane::Content::Kline {
+                    chart: Some(chart), ..
+                },
+                TradePaneKind::Kline,
+            ) => {
+                assert_eq!(
+                    chart.raw_trade_count(),
+                    1,
+                    "kline chart must receive the routed trade"
+                );
+            }
+            (
+                pane::Content::Heatmap {
+                    chart: Some(chart), ..
+                },
+                TradePaneKind::Heatmap,
+            ) => {
+                assert_eq!(
+                    chart.grouped_trade_count(),
+                    1,
+                    "heatmap chart must receive the routed trade"
+                );
+            }
+            _ => panic!("unexpected pane content for {kind:?}"),
+        }
+    }
+
+    fn prime_stream_caches(dashboard: &Dashboard, main: window::Id) {
+        let _ = dashboard.configured_market_streams(|_| None);
+        let _ = dashboard.gex_consumers();
+        let _ = dashboard.market_policy(main);
+        assert_eq!(dirty_flags(dashboard), (false, false, false));
+    }
+
+    fn store_trade_count(dashboard: &Dashboard, ticker_info: TickerInfo) -> usize {
+        let mut cursor = data::store::LiveTradeCursor::default();
+        dashboard
+            .market
+            .store()
+            .live_trades(ticker_info, &mut cursor)
+            .map(|(_, rows)| rows.len())
+            .sum()
+    }
+
+    #[test]
+    fn ingest_trades_routes_across_metadata_updates_in_main_window() {
+        let main = window::Id::unique();
+        let old = ticker("BTCUSDT", 0.01);
+        let updated = ticker("BTCUSDT", 0.1);
+        let updated_stream = StreamKind::Trades {
+            ticker_info: updated,
+        };
+        for kind in [
+            TradePaneKind::Tape,
+            TradePaneKind::Ladder,
+            TradePaneKind::Kline,
+            TradePaneKind::Heatmap,
+        ] {
+            let mut dashboard = Dashboard::from_config(
+                Configuration::Pane(trade_pane(kind, old)),
+                Vec::new(),
+                uuid::Uuid::new_v4(),
+            );
+            prime_stream_caches(&dashboard, main);
+
+            let buffer =
+                vec![test_trade(UnixMs::now().saturating_sub(500), 100.0, 2.0)].into_boxed_slice();
+            let _ = dashboard.ingest_trades(&updated_stream, buffer, UnixMs::now(), main);
+
+            assert_eq!(
+                dirty_flags(&dashboard),
+                (false, false, false),
+                "routing must not fall back to refresh_streams for {kind:?}"
+            );
+            let state = dashboard.panes.iter().next().expect("main pane").1;
+            assert_pane_received_trade(state, kind);
+            assert_eq!(store_trade_count(&dashboard, old), 1);
+            assert_eq!(store_trade_count(&dashboard, updated), 1);
+        }
+    }
+
+    #[test]
+    fn ingest_trades_routes_across_metadata_updates_in_popout_window() {
+        let main = window::Id::unique();
+        let old = ticker("BTCUSDT", 0.01);
+        let updated = ticker("BTCUSDT", 0.1);
+        let updated_stream = StreamKind::Trades {
+            ticker_info: updated,
+        };
+        for kind in [
+            TradePaneKind::Tape,
+            TradePaneKind::Ladder,
+            TradePaneKind::Kline,
+            TradePaneKind::Heatmap,
+        ] {
+            let mut dashboard = Dashboard::from_config(
+                Configuration::Pane(pane::State::new()),
+                vec![(
+                    Configuration::Pane(trade_pane(kind, old)),
+                    WindowSpec::default(),
+                )],
+                uuid::Uuid::new_v4(),
+            );
+            prime_stream_caches(&dashboard, main);
+
+            let buffer =
+                vec![test_trade(UnixMs::now().saturating_sub(500), 100.0, 2.0)].into_boxed_slice();
+            let _ = dashboard.ingest_trades(&updated_stream, buffer, UnixMs::now(), main);
+
+            assert_eq!(
+                dirty_flags(&dashboard),
+                (false, false, false),
+                "popout routing must not fall back to refresh_streams for {kind:?}"
+            );
+            let state = dashboard
+                .popout
+                .values()
+                .next()
+                .expect("popout")
+                .0
+                .iter()
+                .next()
+                .expect("popout pane")
+                .1;
+            assert_pane_received_trade(state, kind);
+            assert_eq!(store_trade_count(&dashboard, old), 1);
+        }
+    }
+
+    #[test]
+    fn ingest_trades_routes_across_metadata_updates_after_redock() {
+        let main = window::Id::unique();
+        let old = ticker("BTCUSDT", 0.01);
+        let updated = ticker("BTCUSDT", 0.1);
+        let updated_stream = StreamKind::Trades {
+            ticker_info: updated,
+        };
+        for kind in [
+            TradePaneKind::Tape,
+            TradePaneKind::Ladder,
+            TradePaneKind::Kline,
+            TradePaneKind::Heatmap,
+        ] {
+            let mut dashboard = Dashboard::from_config(
+                Configuration::Pane(pane::State::new()),
+                vec![(
+                    Configuration::Pane(trade_pane(kind, old)),
+                    WindowSpec::default(),
+                )],
+                uuid::Uuid::new_v4(),
+            );
+            let source = *dashboard.popout.keys().next().expect("popout window");
+            let destination = dashboard
+                .transfer_popout(main, source, PopoutPlacement::Edge(pane_grid::Edge::Right))
+                .expect("redock pane into main grid");
+            assert!(dashboard.popout.is_empty());
+            prime_stream_caches(&dashboard, main);
+
+            let buffer =
+                vec![test_trade(UnixMs::now().saturating_sub(500), 100.0, 2.0)].into_boxed_slice();
+            let _ = dashboard.ingest_trades(&updated_stream, buffer, UnixMs::now(), main);
+
+            assert_eq!(
+                dirty_flags(&dashboard),
+                (false, false, false),
+                "redocked routing must not fall back to refresh_streams for {kind:?}"
+            );
+            let state = dashboard.panes.get(destination).expect("redocked pane");
+            assert_pane_received_trade(state, kind);
+            assert_eq!(store_trade_count(&dashboard, old), 1);
+        }
+    }
+
+    #[test]
+    fn trade_watermarks_survive_metadata_updates_across_disconnect() {
+        let main = window::Id::unique();
+        let old = ticker("BTCUSDT", 0.01);
+        let updated = ticker("BTCUSDT", 0.1);
+        let old_stream = StreamKind::Trades { ticker_info: old };
+        let updated_stream = StreamKind::Trades {
+            ticker_info: updated,
+        };
+        let mut dashboard = Dashboard::from_config(
+            Configuration::Pane(trade_pane(TradePaneKind::Tape, old)),
+            Vec::new(),
+            uuid::Uuid::new_v4(),
+        );
+        let now = UnixMs::now();
+        let first_t = now.saturating_sub(3_000);
+        let second_t = now.saturating_sub(2_000);
+
+        let _ = dashboard.ingest_trades(
+            &old_stream,
+            vec![test_trade(first_t, 100.0, 1.0)].into_boxed_slice(),
+            first_t,
+            main,
+        );
+        let _ = dashboard.ingest_trades(
+            &updated_stream,
+            vec![test_trade(second_t, 101.0, 1.0)].into_boxed_slice(),
+            second_t,
+            main,
+        );
+
+        let route = StreamRouteKey::from_stream(&old_stream);
+        assert_eq!(dashboard.last_live_t.len(), 1);
+        assert_eq!(dashboard.last_live_t.get(&route), Some(&second_t));
+
+        let disconnect_at = now.saturating_add(1_000);
+        dashboard.record_pending_disconnect_gaps(&[old_stream], disconnect_at);
+        dashboard
+            .record_pending_disconnect_gaps(&[updated_stream], disconnect_at.saturating_add(50));
+
+        let pending = dashboard
+            .pending_disconnect
+            .as_ref()
+            .expect("pending disconnect");
+        assert_eq!(pending.stream_last_seen.len(), 1);
+        let (_, last_seen) = pending
+            .stream_last_seen
+            .get(&route)
+            .expect("canonical pending watermark");
+        assert_eq!(*last_seen, second_t);
+
+        let _ = dashboard.execute_reconnect_backfill(
+            &test_data_sources(),
+            main,
+            disconnect_at.saturating_add(2_000),
+        );
+        assert!(dashboard.pending_disconnect.is_none());
+    }
+
+    #[test]
+    fn market_policy_merges_depth_retention_across_metadata_updates() {
+        let old = ticker("BTCUSDT", 0.01);
+        let updated = ticker("BTCUSDT", 0.1);
+        let old_sub = data::store::DepthSubscription {
+            ticker_info: old,
+            depth_aggr: StreamTicksize::Client,
+            push_freq: exchange::PushFrequency::ServerDefault,
+        };
+        let updated_sub = data::store::DepthSubscription {
+            ticker_info: updated,
+            ..old_sub
+        };
+        let mut policy = crate::connector::market::MarketPolicy::default();
+        policy.set_depth_retention(old_sub, data::store::DepthRetention::Live);
+        policy.retain_heatmap(updated, Some(updated_sub));
+
+        assert_eq!(policy.depths.len(), 1);
+        assert_eq!(
+            policy.depths.values().next(),
+            Some(&data::store::DepthRetention::Heatmap)
+        );
     }
 }

@@ -11,7 +11,7 @@ pub(crate) struct TickSessionCursor {
 
 impl TickerStore {
     pub(crate) fn initial_tick_anchor(&self, ticker: TickerInfo) -> Option<TradeAnchor> {
-        let minutes = &self.entries.get(&ticker)?.trades.history.minutes;
+        let minutes = &self.entries.get(&ticker.ticker)?.trades.history.minutes;
         let (&latest_min, latest_block) = minutes.iter().rev().find(|(_, b)| !b.rows.is_empty())?;
         let latest_time = latest_block.rows.last()?.time;
         let live = self.active_live_span(ticker);
@@ -60,7 +60,7 @@ impl TickerStore {
 
     pub(crate) fn contains_tick_anchor(&self, ticker: TickerInfo, anchor: TradeAnchor) -> bool {
         self.entries
-            .get(&ticker)
+            .get(&ticker.ticker)
             .map(|entry| &entry.trades.history.minutes)
             .and_then(|minutes| minutes.get(&anchor.time.floor_to(Timeframe::M1)))
             .is_some_and(|block| {
@@ -87,7 +87,11 @@ impl TickerStore {
 
         let mut previous = cursor.revision;
         if !previous.is_same_generation(current) {
-            let Some(history) = self.entries.get(&ticker).map(|entry| &entry.trades.history) else {
+            let Some(history) = self
+                .entries
+                .get(&ticker.ticker)
+                .map(|entry| &entry.trades.history)
+            else {
                 return TradeChange::Rebuild;
             };
             let start = cursor.anchor.time.floor_to(Timeframe::M1);

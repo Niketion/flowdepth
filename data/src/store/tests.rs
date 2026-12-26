@@ -676,3 +676,267 @@ fn trim_rows_advances_store_sequence_for_history_corrections() {
         "changed minute must be reported after a trimmed revision"
     );
 }
+
+fn metadata_variant(min_ticksize: f32) -> TickerInfo {
+    TickerInfo::new(
+        Ticker::new("BTCUSDT", Exchange::BinanceLinear),
+        min_ticksize,
+        0.001,
+        None,
+    )
+}
+
+#[test]
+fn trades_and_klines_are_shared_across_ticker_metadata_variants() {
+    let mut store = TickerStore::default();
+    let old = ticker();
+    let updated = metadata_variant(0.1);
+    assert_ne!(old, updated);
+    let now = UnixMs::now();
+
+    store.push_trades(
+        updated,
+        vec![trade(now.saturating_sub(1_000), 101.0, 2.0)].into_boxed_slice(),
+    );
+    let mut cursor = LiveTradeCursor::default();
+    let rows = store
+        .live_trades(old, &mut cursor)
+        .map(|(_, rows)| rows.len())
+        .sum::<usize>();
+    assert_eq!(
+        rows, 1,
+        "old metadata must read trades pushed with updated metadata"
+    );
+    let (_, snapshot) = store.live_trade_snapshot(old, UnixMs::ZERO);
+    assert_eq!(snapshot.iter().map(|rows| rows.len()).sum::<usize>(), 1);
+
+    store.push_trades(
+        old,
+        vec![trade(now.saturating_sub(500), 102.0, 3.0)].into_boxed_slice(),
+    );
+    let fresh = store
+        .live_trades(updated, &mut LiveTradeCursor::default())
+        .map(|(_, rows)| rows.len())
+        .sum::<usize>();
+    assert_eq!(
+        fresh, 2,
+        "updated metadata must read trades pushed with old metadata"
+    );
+
+    let base = now.saturating_sub(120_000).floor_to(Timeframe::M1);
+    store.insert_trade_history(
+        old,
+        base,
+        base.saturating_add(60_000),
+        vec![trade(base.saturating_add(1_000), 100.0, 1.0)],
+        store.live_trade_cursor(),
+    );
+    assert_eq!(
+        store
+            .trades_in_range(updated, base, base.saturating_add(60_000))
+            .count(),
+        1,
+        "trade history must be readable across metadata variants"
+    );
+
+    store.insert_kline_batch(updated, Timeframe::M1, &[bar(base, 101.0)]);
+    assert!(
+        store
+            .candles(old, Timeframe::M1)
+            .is_some_and(|candles| candles.latest.close == Price::from_f64(101.0)),
+        "klines must be readable across metadata variants"
+    );
+    store.upsert_live_kline(old, Timeframe::M1, bar(base.saturating_add(60_000), 102.0));
+    assert!(
+        store
+            .candles(updated, Timeframe::M1)
+            .is_some_and(|candles| candles.latest.close == Price::from_f64(102.0)),
+        "live klines must be readable across metadata variants"
+    );
+    let eth = TickerInfo::new(
+        Ticker::new("ETHUSDT", Exchange::BinanceLinear),
+        0.01,
+        0.001,
+        None,
+    );
+    assert!(store.candles(eth, Timeframe::M1).is_none());
+}
+
+#[test]
+fn pinned_metadata_variant_protects_entries_filled_with_updated_metadata() {
+    let mut store = TickerStore::default();
+    let old = ticker();
+    let updated = metadata_variant(0.1);
+    let other = TickerInfo::new(
+        Ticker::new("ETHUSDT", Exchange::BinanceLinear),
+        0.01,
+        0.001,
+        None,
+    );
+    let mut historical = FxHashSet::default();
+    historical.insert(old);
+    historical.insert(other);
+    store.set_historical_trade_tickers(historical);
+    store.set_pinned([old]);
+    let now = UnixMs::now();
+
+    store.push_trades(
+        updated,
+        vec![trade(now.saturating_sub(1_000), 100.0, 2.0)].into_boxed_slice(),
+    );
+    store.push_trades(
+        other,
+        vec![trade(now.saturating_sub(1_000), 50.0, 2.0)].into_boxed_slice(),
+    );
+
+    store.enforce_limit(None, 1);
+
+    let mut cursor = LiveTradeCursor::default();
+    let protected = store
+        .live_trades(old, &mut cursor)
+        .map(|(_, rows)| rows.len())
+        .sum::<usize>();
+    assert_eq!(
+        protected, 1,
+        "pinning with old metadata must protect an entry fed with updated metadata"
+    );
+    assert_eq!(
+        store
+            .live_trades(other, &mut LiveTradeCursor::default())
+            .count(),
+        0,
+        "unpinned entries must still be reclaimed"
+    );
+}
+
+#[test]
+fn depth_retention_merges_across_metadata_variants() {
+    let old = ticker();
+    let updated = metadata_variant(0.1);
+    let inserted = metadata_variant(0.5);
+    let live_sub = DepthSubscription {
+        ticker_info: old,
+        depth_aggr: StreamTicksize::Client,
+        push_freq: PushFrequency::ServerDefault,
+    };
+    let heat_sub = DepthSubscription {
+        ticker_info: updated,
+        depth_aggr: StreamTicksize::Client,
+        push_freq: PushFrequency::ServerDefault,
+    };
+    let inserted_sub = DepthSubscription {
+        ticker_info: inserted,
+        ..live_sub
+    };
+    let mut store = TickerStore::default();
+    let time = UnixMs::now();
+    store.insert_depth(inserted_sub, Arc::new(Depth::default()), time);
+
+    let mut active = FxHashMap::default();
+    active.insert(live_sub, DepthRetention::Live);
+    active.insert(heat_sub, DepthRetention::Heatmap);
+    store.set_depth_subscriptions(active);
+
+    assert_eq!(
+        store.depth_retention(live_sub),
+        Some(DepthRetention::Heatmap),
+        "heatmap retention must win when variants disagree"
+    );
+    assert_eq!(
+        store.depth_retention(heat_sub),
+        Some(DepthRetention::Heatmap)
+    );
+    assert_eq!(
+        store.depth_retention(inserted_sub),
+        Some(DepthRetention::Heatmap),
+        "entries inserted with another variant must share the merged retention"
+    );
+
+    let other_aggr = DepthSubscription {
+        depth_aggr: StreamTicksize::ServerSide(exchange::TickMultiplier(100)),
+        ..live_sub
+    };
+    assert_eq!(store.depth_retention(other_aggr), None);
+}
+
+#[test]
+fn metadata_canonicalization_keeps_symbols_and_exchanges_isolated() {
+    let mut store = TickerStore::default();
+    let btc_linear = ticker();
+    let btc_bybit = TickerInfo::new(
+        Ticker::new("BTCUSDT", Exchange::BybitLinear),
+        0.01,
+        0.001,
+        None,
+    );
+    let eth_linear = TickerInfo::new(
+        Ticker::new("ETHUSDT", Exchange::BinanceLinear),
+        0.01,
+        0.001,
+        None,
+    );
+    let now = UnixMs::now();
+
+    for (info, price) in [(btc_linear, 100.0), (btc_bybit, 200.0), (eth_linear, 300.0)] {
+        store.push_trades(
+            info,
+            vec![trade(now.saturating_sub(1_000), price, 1.0)].into_boxed_slice(),
+        );
+    }
+
+    for (old, updated, price) in [
+        (btc_linear, metadata_variant(0.1), 100.0),
+        (
+            btc_bybit,
+            TickerInfo::new(
+                Ticker::new("BTCUSDT", Exchange::BybitLinear),
+                0.1,
+                0.001,
+                None,
+            ),
+            200.0,
+        ),
+        (
+            eth_linear,
+            TickerInfo::new(
+                Ticker::new("ETHUSDT", Exchange::BinanceLinear),
+                0.1,
+                0.001,
+                None,
+            ),
+            300.0,
+        ),
+    ] {
+        for info in [old, updated] {
+            let rows: Vec<_> = store
+                .live_trades(info, &mut LiveTradeCursor::default())
+                .flat_map(|(_, rows)| rows.iter())
+                .collect();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].price, Price::from_f64(price));
+        }
+    }
+
+    let mut active = FxHashMap::default();
+    store.set_depth_subscriptions({
+        active.insert(
+            DepthSubscription {
+                ticker_info: btc_linear,
+                depth_aggr: StreamTicksize::Client,
+                push_freq: PushFrequency::ServerDefault,
+            },
+            DepthRetention::Live,
+        );
+        active
+    });
+    assert!(
+        store
+            .depth_retention(DepthSubscription {
+                ticker_info: btc_bybit,
+                depth_aggr: StreamTicksize::Client,
+                push_freq: PushFrequency::ServerDefault,
+            })
+            .is_none(),
+        "depth policies must stay isolated per exchange and symbol"
+    );
+}

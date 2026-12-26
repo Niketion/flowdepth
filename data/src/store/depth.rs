@@ -1,6 +1,6 @@
 use super::TickerStore;
 use exchange::{
-    PushFrequency, TickerInfo, Timeframe, UnixMs,
+    PushFrequency, Ticker, TickerInfo, Timeframe, UnixMs,
     adapter::{StreamKind, StreamTicksize},
     depth::Depth,
     unit::{Price, PriceStep, Qty},
@@ -731,7 +731,7 @@ impl TickerStore {
 
     pub fn depth_history(&self, subscription: DepthSubscription) -> Option<DepthHistoryView<'_>> {
         self.entries
-            .get(&subscription.ticker_info)?
+            .get(&subscription.ticker_info.ticker)?
             .depths
             .0
             .get(&(subscription.depth_aggr, subscription.push_freq))?
@@ -748,7 +748,7 @@ impl TickerStore {
     pub(super) fn break_depth_coverage(&mut self, subscription: DepthSubscription) {
         if let Some(stored) = self
             .entries
-            .get_mut(&subscription.ticker_info)
+            .get_mut(&subscription.ticker_info.ticker)
             .and_then(|e| {
                 e.depths
                     .0
@@ -763,27 +763,52 @@ impl TickerStore {
 
     pub fn set_depth_subscriptions(
         &mut self,
-        mut active: FxHashMap<DepthSubscription, DepthRetention>,
+        active: FxHashMap<DepthSubscription, DepthRetention>,
     ) {
-        for (&ticker_info, entry) in &mut self.entries {
+        // Canonicalize subscriptions to `Ticker` so metadata refreshes keep
+        // retention attached to the same stored depth streams.
+        let mut active_by_route: FxHashMap<
+            (Ticker, StreamTicksize, PushFrequency),
+            DepthRetention,
+        > = FxHashMap::default();
+        for (subscription, retention) in active {
+            active_by_route
+                .entry((
+                    subscription.ticker_info.ticker,
+                    subscription.depth_aggr,
+                    subscription.push_freq,
+                ))
+                .and_modify(|r| *r = (*r).max(retention))
+                .or_insert(retention);
+        }
+        for (&ticker, entry) in &mut self.entries {
             entry.depths.0.retain(|&(depth_aggr, push_freq), stream| {
-                stream.set_retention(active.remove(&DepthSubscription {
-                    ticker_info,
-                    depth_aggr,
-                    push_freq,
-                }));
+                stream.set_retention(active_by_route.remove(&(ticker, depth_aggr, push_freq)));
                 stream.retention.is_some() || stream.history.is_some()
             });
         }
 
-        for (subscription, retention) in active {
-            let entry = self.entries.entry(subscription.ticker_info).or_default();
+        for ((ticker, depth_aggr, push_freq), retention) in active_by_route {
+            let entry = self.entries.entry(ticker).or_default();
             entry
                 .depths
                 .0
-                .entry((subscription.depth_aggr, subscription.push_freq))
+                .entry((depth_aggr, push_freq))
                 .or_default()
                 .set_retention(Some(retention));
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn depth_retention(
+        &self,
+        subscription: DepthSubscription,
+    ) -> Option<DepthRetention> {
+        self.entries
+            .get(&subscription.ticker_info.ticker)?
+            .depths
+            .0
+            .get(&(subscription.depth_aggr, subscription.push_freq))?
+            .retention
     }
 }

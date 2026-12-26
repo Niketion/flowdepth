@@ -313,6 +313,15 @@ impl HeatmapChart {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn grouped_trade_count(&self) -> usize {
+        self.trades
+            .datapoints
+            .values()
+            .map(|datapoint| datapoint.grouped_trades.len())
+            .sum()
+    }
+
     pub fn sync_live_trades(
         &mut self,
         store: &data::TickerStore,

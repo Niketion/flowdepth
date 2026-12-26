@@ -1,5 +1,5 @@
 use super::TickerStore;
-use exchange::{TickerInfo, Timeframe, Trade, UnixMs};
+use exchange::{Ticker, TickerInfo, Timeframe, Trade, UnixMs};
 use rustc_hash::FxHashSet;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -590,7 +590,8 @@ fn subtract_span(spans: &mut Vec<(UnixMs, UnixMs)>, from: UnixMs, to: UnixMs) {
 }
 
 impl TickerStore {
-    pub fn set_heatmap_trades(&mut self, mut tickers: FxHashSet<TickerInfo>) {
+    pub fn set_heatmap_trades(&mut self, tickers: FxHashSet<TickerInfo>) {
+        let mut tickers: FxHashSet<Ticker> = tickers.into_iter().map(|info| info.ticker).collect();
         for (ticker, entry) in &mut self.entries {
             let live = &mut entry.trades.live;
             let heatmap = tickers.remove(ticker);
@@ -605,6 +606,7 @@ impl TickerStore {
     }
 
     pub fn set_historical_trade_tickers(&mut self, tickers: FxHashSet<TickerInfo>) {
+        let tickers: FxHashSet<Ticker> = tickers.into_iter().map(|info| info.ticker).collect();
         for (ticker, entry) in &mut self.entries {
             if entry.trades.retain_history && !tickers.contains(ticker) {
                 entry.trades.retain_history = false;
@@ -625,7 +627,7 @@ impl TickerStore {
         ticker: TickerInfo,
         cutoff: UnixMs,
     ) -> (LiveTradeCursor, Vec<Arc<[Trade]>>) {
-        let Some(entry) = self.entries.get(&ticker) else {
+        let Some(entry) = self.entries.get(&ticker.ticker) else {
             return Default::default();
         };
         let batches = &entry.trades.live.batches;
@@ -640,7 +642,7 @@ impl TickerStore {
 
     pub fn live_trades_evicted(&self, ticker: TickerInfo, cursor: LiveTradeCursor) -> bool {
         self.entries
-            .get(&ticker)
+            .get(&ticker.ticker)
             .is_some_and(|entry| entry.trades.live.evicted_through > cursor.0)
     }
 
@@ -651,7 +653,7 @@ impl TickerStore {
         cursor: &mut LiveTradeCursor,
     ) -> impl Iterator<Item = (u64, &'a [Trade])> + use<'a> {
         self.entries
-            .get(&ticker)
+            .get(&ticker.ticker)
             .map(|entry| {
                 let prev = cursor.0;
                 if let Some(latest) = entry.trades.live.batches.back() {
@@ -664,7 +666,7 @@ impl TickerStore {
     }
 
     pub(super) fn begin_live_trade_session(&mut self, ticker: TickerInfo, now: UnixMs) {
-        if let Some(entry) = self.entries.get_mut(&ticker)
+        if let Some(entry) = self.entries.get_mut(&ticker.ticker)
             && entry.trades.retain_history
         {
             entry.trades.history.break_live_coverage();
@@ -673,7 +675,7 @@ impl TickerStore {
     }
 
     pub(super) fn break_live_trade_coverage(&mut self, ticker: TickerInfo) {
-        if let Some(entry) = self.entries.get_mut(&ticker) {
+        if let Some(entry) = self.entries.get_mut(&ticker.ticker) {
             entry.trades.history.break_live_coverage();
         }
     }
@@ -683,7 +685,7 @@ impl TickerStore {
         ticker: TickerInfo,
         previous: TradeRevision,
     ) -> Option<impl Iterator<Item = UnixMs> + '_> {
-        let history = &self.entries.get(&ticker)?.trades.history;
+        let history = &self.entries.get(&ticker.ticker)?.trades.history;
         let tail = previous.tail?.time.floor_to(Timeframe::M1);
         if history.initial_generation == 0 || previous.generation < history.initial_generation {
             return None;
@@ -703,7 +705,7 @@ impl TickerStore {
     ) -> impl Iterator<Item = &[Trade]> {
         let first = from.time.floor_to(Timeframe::M1);
         self.entries
-            .get(&ticker)
+            .get(&ticker.ticker)
             .into_iter()
             .flat_map(move |entry| entry.trades.history.minutes.range(first..))
             .filter_map(move |(&minute, block)| {
@@ -718,7 +720,7 @@ impl TickerStore {
 
     pub fn trade_revision(&self, ticker: TickerInfo) -> TradeRevision {
         self.entries
-            .get(&ticker)
+            .get(&ticker.ticker)
             .map(|e| e.trades.history.revision)
             .unwrap_or_default()
     }
@@ -728,7 +730,7 @@ impl TickerStore {
     }
 
     pub(super) fn active_live_span(&self, ticker: TickerInfo) -> Option<(UnixMs, UnixMs)> {
-        match self.entries.get(&ticker)?.trades.history.session {
+        match self.entries.get(&ticker.ticker)?.trades.history.session {
             LiveTradeSession::Streaming { first, last } => Some((first, last)),
             _ => None,
         }
@@ -740,7 +742,7 @@ impl TickerStore {
         from: UnixMs,
         to: UnixMs,
     ) -> Option<(UnixMs, UnixMs)> {
-        let Some(entry) = self.entries.get(&ticker) else {
+        let Some(entry) = self.entries.get(&ticker.ticker) else {
             return (from < to).then_some((from, to));
         };
         // Local connection time only defers backfill while quiet. It cannot prove
@@ -797,7 +799,7 @@ impl TickerStore {
         to: UnixMs,
     ) -> impl Iterator<Item = &Trade> {
         self.entries
-            .get(&ticker)
+            .get(&ticker.ticker)
             .map(|entry| &entry.trades.history.minutes)
             .filter(|_| from < to)
             .into_iter()
@@ -824,11 +826,11 @@ impl TickerStore {
         // A completed fetch must not be lost if it lands before the pane's
         // policy tick enables historical retention.
         self.entries
-            .entry(ticker)
+            .entry(ticker.ticker)
             .or_default()
             .trades
             .retain_history = true;
-        let Some(entry) = self.entries.get(&ticker) else {
+        let Some(entry) = self.entries.get(&ticker.ticker) else {
             return;
         };
         // A page cannot confirm executions that arrived after dispatch. Leave
@@ -861,7 +863,7 @@ impl TickerStore {
         }
         if from < to {
             let generation = self.next_seq();
-            let entry = self.entries.entry(ticker).or_default();
+            let entry = self.entries.entry(ticker.ticker).or_default();
             entry.last_accessed = generation;
             entry.trades.history.initialize(generation);
             entry
@@ -886,7 +888,7 @@ impl TickerStore {
         }
 
         let seq = self.next_seq();
-        let entry = self.entries.entry(ticker).or_default();
+        let entry = self.entries.entry(ticker.ticker).or_default();
         entry.last_accessed = seq;
         let trades = &mut entry.trades;
         if trades.retain_history {
