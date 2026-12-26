@@ -3,12 +3,17 @@ pub mod panel;
 pub mod sidebar;
 pub mod tickers_table;
 
+mod backfill;
 mod stream_index;
 mod streams;
 
 #[cfg(test)]
 mod redocking_tests;
 
+use backfill::{
+    BackfillTracker, MIN_BACKFILL_GAP_MS, RECONNECT_ACTIVITY_THRESHOLD_MS,
+    canonical_disconnect_watermarks, chunk_span_ms, plan_chunks, plan_trade_chunks,
+};
 pub use sidebar::Sidebar;
 use stream_index::{PaneKey, StreamIndex, StreamRouteKey, ready_streams};
 use streams::StreamCache;
@@ -100,17 +105,6 @@ enum PopoutPlacement {
     Edge(pane_grid::Edge),
 }
 
-/// Tracks WS disconnect state for deferred backfill computation.
-/// Backfill is not decided at disconnect time because the gap is tiny
-/// (last_seen → disconnect ≈ 87ms). Instead, we wait for reconnect and
-/// compute the real offline gap (last_seen → reconnect_time).
-struct PendingDisconnect {
-    disconnected_at: UnixMs,
-    /// Per-route last live timestamp at the time of disconnect, with a
-    /// representative stream for backfill dispatch.
-    stream_last_seen: HashMap<StreamRouteKey, (StreamKind, UnixMs)>,
-}
-
 struct PendingTradeFetch {
     ticker: TickerInfo,
     from: UnixMs,
@@ -129,18 +123,8 @@ pub struct Dashboard {
     stream_index: StreamIndex,
     stream_cache: Mutex<StreamCache>,
     layout_id: uuid::Uuid,
-    /// Last live timestamp received per canonical route (trades & klines only).
-    /// Used for historical gap backfill after WS disconnects.
-    last_live_t: HashMap<StreamRouteKey, UnixMs>,
-    /// Tracks recently-queued backfill ranges to prevent duplicate fetches
-    /// on repeated disconnects. Key is `(route, from_ms, to_ms)`, value is
-    /// the `Instant` when the entry was inserted so stale entries can expire.
-    pending_backfills: HashMap<(StreamRouteKey, u64, u64), std::time::Instant>,
-    /// Abort handles for active backfill trade tasks. Stored to prevent
-    /// the tasks from being aborted when the handle is dropped prematurely.
-    backfill_handles: Vec<iced::task::Handle>,
-    /// Pending WS disconnect awaiting reconnect to compute real backfill gap.
-    pending_disconnect: Option<PendingDisconnect>,
+    /// Reconnect-backfill state and policy.
+    backfill: BackfillTracker,
     market: crate::connector::market::MarketData,
     pending_trade_fetches: HashMap<(uuid::Uuid, uuid::Uuid), PendingTradeFetch>,
 }
@@ -580,24 +564,22 @@ impl Dashboard {
 
     #[cfg(test)]
     pub(crate) fn last_live_watermark_count_for_bench(&self) -> usize {
-        self.last_live_t.len()
+        self.backfill.watermark_count()
     }
 
     #[cfg(test)]
     pub(crate) fn pending_backfill_count_for_bench(&self) -> usize {
-        self.pending_backfills.len()
+        self.backfill.pending_count()
     }
 
     #[cfg(test)]
     pub(crate) fn pending_disconnect_present_for_bench(&self) -> bool {
-        self.pending_disconnect.is_some()
+        self.backfill.has_pending_disconnect()
     }
 
     #[cfg(test)]
     pub(crate) fn reset_backfill_bench_state(&mut self) {
-        self.pending_backfills.clear();
-        self.backfill_handles.clear();
-        self.pending_disconnect = None;
+        self.backfill.reset_pending_state();
     }
 
     pub fn from_config(
@@ -624,10 +606,7 @@ impl Dashboard {
             stream_cache: Mutex::new(StreamCache::default()),
             popout,
             layout_id,
-            last_live_t: HashMap::new(),
-            pending_backfills: HashMap::new(),
-            backfill_handles: Vec::new(),
-            pending_disconnect: None,
+            backfill: BackfillTracker::default(),
             market: crate::connector::market::MarketData::new(),
             pending_trade_fetches: HashMap::new(),
         };
@@ -1931,8 +1910,7 @@ impl Dashboard {
     pub fn invalidate_market_data_cache(&mut self, main_window: &Window) {
         // Dropping the handles aborts old backfill workers so they cannot
         // repopulate the cache immediately after it has been cleared.
-        self.backfill_handles.clear();
-        self.pending_backfills.clear();
+        self.backfill.clear_pending_and_handles();
 
         self.iter_all_panes_mut(main_window.id)
             .for_each(|(_, _, state)| {
@@ -2407,13 +2385,8 @@ impl Dashboard {
         };
 
         let removed = self
-            .pending_backfills
-            .remove(&(
-                StreamRouteKey::from_stream(&stream),
-                from.as_u64(),
-                to.as_u64(),
-            ))
-            .is_some();
+            .backfill
+            .clear_pending(StreamRouteKey::from_stream(&stream), from, to);
         log::debug!(
             "BACKFILL ClearPending | stream={} range={} removed={removed}",
             fetcher::format_stream(&stream),
@@ -2495,16 +2468,8 @@ impl Dashboard {
     ) -> Task<Message> {
         self.market.insert_kline(stream, *kline);
         // Track last live timestamp for backfill on disconnect.
-        let route = StreamRouteKey::from_stream(stream);
-        let previous_last_live_t = self.last_live_t.get(&route).copied();
-        if self
-            .last_live_t
-            .get(&route)
-            .is_none_or(|&prev| kline.time > prev)
-        {
-            self.last_live_t.insert(route, kline.time);
-        }
-        let new_last_live_t = self.last_live_t.get(&route).copied();
+        let (previous_last_live_t, new_last_live_t) =
+            self.backfill.record_live_timestamp(stream, kline.time);
 
         let mut found_match = false;
         let mut matched_panes = 0usize;
@@ -2537,7 +2502,7 @@ impl Dashboard {
             fetcher::format_stream(stream),
             fetcher::format_time_short(kline.time),
             fetcher::format_optional_time(previous_last_live_t),
-            fetcher::format_optional_time(new_last_live_t)
+            fetcher::format_optional_time(Some(new_last_live_t))
         );
 
         if found_match {
@@ -2693,16 +2658,8 @@ impl Dashboard {
     ) -> Task<Message> {
         // Track last live timestamp for backfill on disconnect.
         let last_trade_t = buffer.last().map_or(update_t, |t| t.time);
-        let route = StreamRouteKey::from_stream(stream);
-        let previous_last_live_t = self.last_live_t.get(&route).copied();
-        if self
-            .last_live_t
-            .get(&route)
-            .is_none_or(|&prev| last_trade_t > prev)
-        {
-            self.last_live_t.insert(route, last_trade_t);
-        }
-        let new_last_live_t = self.last_live_t.get(&route).copied();
+        let (previous_last_live_t, new_last_live_t) =
+            self.backfill.record_live_timestamp(stream, last_trade_t);
 
         let live_trade_floor = self.market.store().live_trade_cursor();
         let mut found_match = false;
@@ -2753,7 +2710,7 @@ impl Dashboard {
             fetcher::format_optional_time(buffer.last().map(|trade| trade.time)),
             fetcher::format_time_short(update_t),
             fetcher::format_optional_time(previous_last_live_t),
-            fetcher::format_optional_time(new_last_live_t),
+            fetcher::format_optional_time(Some(new_last_live_t)),
             matched_panes,
             content_updates.join(",")
         );
@@ -2801,12 +2758,8 @@ impl Dashboard {
         });
 
         // Clean up backfill handles when no backfills are pending.
-        if self.pending_backfills.is_empty() && !self.backfill_handles.is_empty() {
-            log::debug!(
-                "BACKFILL HandleCleanup | cleared={} handles",
-                self.backfill_handles.len()
-            );
-            self.backfill_handles.clear();
+        if let Some(cleared) = self.backfill.clear_handles_if_idle() {
+            log::debug!("BACKFILL HandleCleanup | cleared={cleared} handles");
         }
 
         let mut tasks = vec![];
@@ -3376,34 +3329,21 @@ impl Dashboard {
         now: UnixMs,
         reason: &str,
     ) -> Task<Message> {
-        /// Minimum gap (ms) to bother backfilling; avoids tiny useless fetches.
-        const MIN_BACKFILL_GAP_MS: u64 = 1_000;
-        /// Routine reconnect repairs stay silent. Only a meaningful period
-        /// without live data gets a visible recovery indicator.
-        const RECONNECT_ACTIVITY_THRESHOLD_MS: u64 = 5_000;
-        /// Keeps each trade worker comfortably below its global timeout. Chunks
-        /// for the same pane/range are chained and therefore run sequentially.
-        const TRADE_BACKFILL_CHUNK_MS: u64 = 15 * 60 * 1_000;
-        /// Pending backfill entries older than this are pruned to allow re-fetching.
-        const PENDING_EXPIRY: std::time::Duration = std::time::Duration::from_secs(30 * 60);
-
         log::info!(
             "BACKFILL Entry | disconnected_streams={} last_live_t={} pending_backfills={} now={}",
             streams.len(),
-            self.last_live_t.len(),
-            self.pending_backfills.len(),
+            self.backfill.watermark_count(),
+            self.backfill.pending_count(),
             fetcher::format_time_short(now)
         );
 
         // Prune stale pending entries.
-        let pending_before = self.pending_backfills.len();
-        self.pending_backfills
-            .retain(|_, inserted_at| inserted_at.elapsed() < PENDING_EXPIRY);
-        let pruned = pending_before.saturating_sub(self.pending_backfills.len());
+        let pending_before = self.backfill.pending_count();
+        let pruned = self.backfill.prune_expired(Instant::now());
         if pruned > 0 {
             log::debug!(
                 "BACKFILL Pruned | before={pending_before} after={} pruned={pruned}",
-                self.pending_backfills.len()
+                self.backfill.pending_count()
             );
         }
 
@@ -3412,13 +3352,7 @@ impl Dashboard {
 
         // Canonicalize disconnect watermarks so lookups survive trade metadata
         // updates in the pane or event streams.
-        let mut disconnect_last_seen_by_route: HashMap<StreamRouteKey, UnixMs> = HashMap::new();
-        for (stream, &last_t) in disconnect_last_seen {
-            disconnect_last_seen_by_route
-                .entry(StreamRouteKey::from_stream(stream))
-                .and_modify(|existing| *existing = (*existing).min(last_t))
-                .or_insert(last_t);
-        }
+        let disconnect_last_seen_by_route = canonical_disconnect_watermarks(disconnect_last_seen);
 
         for stream in streams {
             let route = StreamRouteKey::from_stream(stream);
@@ -3427,7 +3361,7 @@ impl Dashboard {
                 log::info!(
                     "BACKFILL Decision | stream={} has_last_seen={} last_seen=- full_from=- full_to={} gap_ms=0 capped=false grouped_panes=0 registered_panes=0 reason=depth_not_supported",
                     fetcher::format_stream(stream),
-                    self.last_live_t.contains_key(&route),
+                    self.backfill.has_watermark(route),
                     fetcher::format_time_short(now)
                 );
                 continue;
@@ -3439,7 +3373,7 @@ impl Dashboard {
                 log::info!(
                     "BACKFILL Decision | stream={} has_last_seen={} last_seen=- full_from=- full_to={} gap_ms=0 capped=false grouped_panes=0 registered_panes=0 reason=trade_fetch_disabled",
                     fetcher::format_stream(stream),
-                    self.last_live_t.contains_key(&route),
+                    self.backfill.has_watermark(route),
                     fetcher::format_time_short(now)
                 );
                 continue;
@@ -3545,32 +3479,9 @@ impl Dashboard {
             }
 
             for ((missing_from, missing_to), pane_ids) in grouped_panes {
-                let chunk_span_ms = match stream {
-                    StreamKind::Trades { .. } => TRADE_BACKFILL_CHUNK_MS,
-                    // Stay below the common 1,000-candle REST response limit
-                    // and leave headroom for venue boundary differences.
-                    StreamKind::Kline { timeframe, .. } => {
-                        timeframe.to_milliseconds().saturating_mul(900).max(1)
-                    }
-                    _ => 1,
-                };
-                let chunk_ranges = {
-                    let mut chunks = Vec::new();
-                    let mut chunk_from = missing_from;
-                    while chunk_from <= missing_to {
-                        let chunk_to = UnixMs::new(
-                            chunk_from
-                                .as_u64()
-                                .saturating_add(chunk_span_ms.saturating_sub(1))
-                                .min(missing_to.as_u64()),
-                        );
-                        chunks.push((chunk_from, chunk_to));
-                        if chunk_to == missing_to {
-                            break;
-                        }
-                        chunk_from = chunk_to.saturating_add(1);
-                    }
-                    chunks
+                let chunk_ranges = match stream {
+                    StreamKind::Trades { .. } => plan_trade_chunks(missing_from, missing_to),
+                    _ => plan_chunks(missing_from, missing_to, chunk_span_ms(stream)),
                 };
 
                 log::info!(
@@ -3585,11 +3496,10 @@ impl Dashboard {
                 let mut queued_chunks = 0usize;
 
                 for (chunk_from, chunk_to) in chunk_ranges {
-                    let pending_overlap = self.pending_backfills.keys().find(|(s, ef, et)| {
-                        *s == route && *ef <= chunk_to.as_u64() && *et >= chunk_from.as_u64()
-                    });
-
-                    if let Some((_, ef, et)) = pending_overlap {
+                    if let Some((ef, et)) = self
+                        .backfill
+                        .has_pending_overlap(route, chunk_from, chunk_to)
+                    {
                         log::info!(
                             "BACKFILL Decision | stream={} has_last_seen=true last_seen={} full_from={} full_to={} gap_ms={gap_ms} capped={} grouped_panes={} missing_range={} pending_overlap={} registered_panes=0 reason=already_pending",
                             fetcher::format_stream(stream),
@@ -3599,14 +3509,13 @@ impl Dashboard {
                             capped,
                             pane_ids.len(),
                             fetcher::format_time_range(chunk_from, chunk_to),
-                            fetcher::format_time_range(UnixMs::new(*ef), UnixMs::new(*et))
+                            fetcher::format_time_range(UnixMs::new(ef), UnixMs::new(et))
                         );
                         continue;
                     }
 
-                    let dedupe_key = (route, chunk_from.as_u64(), chunk_to.as_u64());
-                    self.pending_backfills
-                        .insert(dedupe_key, std::time::Instant::now());
+                    self.backfill
+                        .mark_pending(route, chunk_from, chunk_to, Instant::now());
 
                     let req_id = uuid::Uuid::new_v4();
                     let fetch = match stream {
@@ -3684,7 +3593,7 @@ impl Dashboard {
         }
 
         // Store backfill handles to keep tasks alive.
-        self.backfill_handles.extend(new_backfill_handles);
+        self.backfill.extend_handles(new_backfill_handles);
 
         Task::batch(fetch_tasks)
     }
@@ -3697,50 +3606,8 @@ impl Dashboard {
         streams: &[StreamKind],
         disconnected_at: UnixMs,
     ) {
-        let mut newly_disconnected = Vec::new();
-        for stream in streams {
-            if matches!(stream, StreamKind::Depth { .. }) {
-                log::info!(
-                    "BACKFILL PendingGap | stream={} reason=depth_not_supported",
-                    fetcher::format_stream(stream),
-                );
-                continue;
-            }
-            let route = StreamRouteKey::from_stream(stream);
-            match self.last_live_t.get(&route) {
-                Some(&last_t) => {
-                    log::info!(
-                        "BACKFILL PendingGap | stream={} last_seen={} disconnected_at={}",
-                        fetcher::format_stream(stream),
-                        fetcher::format_time_short(last_t),
-                        fetcher::format_time_short(disconnected_at),
-                    );
-                    newly_disconnected.push((*stream, route, last_t));
-                }
-                None => {
-                    log::info!(
-                        "BACKFILL PendingGap | stream={} last_seen=- disconnected_at={} reason=no_last_seen",
-                        fetcher::format_stream(stream),
-                        fetcher::format_time_short(disconnected_at),
-                    );
-                }
-            }
-        }
-
-        let pending = self
-            .pending_disconnect
-            .get_or_insert_with(|| PendingDisconnect {
-                disconnected_at,
-                stream_last_seen: HashMap::new(),
-            });
-        pending.disconnected_at = pending.disconnected_at.min(disconnected_at);
-        for (stream, route, last_t) in newly_disconnected {
-            pending
-                .stream_last_seen
-                .entry(route)
-                .and_modify(|(_, existing)| *existing = (*existing).min(last_t))
-                .or_insert((stream, last_t));
-        }
+        self.backfill
+            .record_pending_disconnect(streams, disconnected_at);
     }
 
     /// Computes real offline gap from stored disconnect state and enqueues backfill.
@@ -3752,7 +3619,7 @@ impl Dashboard {
         main_window: window::Id,
         reconnect_time: UnixMs,
     ) -> Task<Message> {
-        let Some(pending) = self.pending_disconnect.take() else {
+        let Some(pending) = self.backfill.take_pending_disconnect() else {
             return Task::none();
         };
 
@@ -3763,19 +3630,10 @@ impl Dashboard {
             fetcher::format_time_short(reconnect_time),
         );
 
-        let streams: Vec<StreamKind> = pending
-            .stream_last_seen
-            .values()
-            .map(|(stream, _)| *stream)
-            .collect();
+        let (streams, last_seen) = pending.reconnect_gap_streams();
         if streams.is_empty() {
             return Task::none();
         }
-        let last_seen: HashMap<StreamKind, UnixMs> = pending
-            .stream_last_seen
-            .values()
-            .map(|(stream, last_t)| (*stream, *last_t))
-            .collect();
 
         // Delegate to existing backfill logic with reconnect_time as "now".
         // This computes gap = reconnect_time - last_seen for each stream,
@@ -4724,8 +4582,8 @@ mod stream_invalidation_tests {
         );
 
         let route = StreamRouteKey::from_stream(&old_stream);
-        assert_eq!(dashboard.last_live_t.len(), 1);
-        assert_eq!(dashboard.last_live_t.get(&route), Some(&second_t));
+        assert_eq!(dashboard.backfill.watermark_count(), 1);
+        assert_eq!(dashboard.backfill.watermark(route), Some(second_t));
 
         let disconnect_at = now.saturating_add(1_000);
         dashboard.record_pending_disconnect_gaps(&[old_stream], disconnect_at);
@@ -4733,8 +4591,8 @@ mod stream_invalidation_tests {
             .record_pending_disconnect_gaps(&[updated_stream], disconnect_at.saturating_add(50));
 
         let pending = dashboard
-            .pending_disconnect
-            .as_ref()
+            .backfill
+            .pending_disconnect()
             .expect("pending disconnect");
         assert_eq!(pending.stream_last_seen.len(), 1);
         let (_, last_seen) = pending
@@ -4748,7 +4606,7 @@ mod stream_invalidation_tests {
             main,
             disconnect_at.saturating_add(2_000),
         );
-        assert!(dashboard.pending_disconnect.is_none());
+        assert!(dashboard.backfill.pending_disconnect().is_none());
     }
 
     #[test]
