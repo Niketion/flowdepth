@@ -165,6 +165,16 @@ pub(crate) fn handle_ws_event(app: &mut Flowsurface, event: exchange::Event) -> 
     }
 }
 
+pub(crate) fn handle_gex_cache_load_completed(
+    app: &mut Flowsurface,
+    result: crate::connector::gex::GexCacheLoadResult,
+) -> Task<Message> {
+    let now = exchange::UnixMs::now();
+    app.gex_coordinator.complete_cache_load(result, now);
+    app.sync_gex_dashboard(now);
+    Task::none()
+}
+
 pub(crate) fn handle_gex_fetch_completed(
     app: &mut Flowsurface,
     completion: crate::connector::gex::GexFetchResult,

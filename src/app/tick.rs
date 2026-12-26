@@ -87,7 +87,23 @@ pub(crate) fn handle(app: &mut Flowsurface, now: Instant) -> Task<Message> {
     // but freeze chart timers/fetch scheduling while offline. The
     // reconnect transition performs the missing-range backfill.
     if app.market_connectivity.overlay_visible() {
-        return Task::batch([connectivity_task, startup_task, gex_persist_task]);
+        let cache_tasks = app
+            .gex_coordinator
+            .take_cache_load_requests()
+            .into_iter()
+            .map(|request: connector::gex::GexCacheLoadRequest| {
+                Task::perform(
+                    connector::gex::execute_cache_load(request),
+                    Message::GexCacheLoadCompleted,
+                )
+            })
+            .collect::<Vec<_>>();
+        return Task::batch(
+            [connectivity_task, startup_task, gex_persist_task]
+                .into_iter()
+                .chain(cache_tasks)
+                .collect::<Vec<_>>(),
+        );
     }
 
     let gex_tasks = if let Some(client) = app.deribit_options_client.clone() {
@@ -173,6 +189,18 @@ pub(crate) fn handle(app: &mut Flowsurface, now: Instant) -> Task<Message> {
         Vec::new()
     };
 
+    let cache_tasks = app
+        .gex_coordinator
+        .take_cache_load_requests()
+        .into_iter()
+        .map(|request| {
+            Task::perform(
+                connector::gex::execute_cache_load(request),
+                Message::GexCacheLoadCompleted,
+            )
+        })
+        .collect::<Vec<_>>();
+
     let main_window_id = app.main_window.id;
     let data_sources = Arc::clone(&app.data_sources);
 
@@ -197,6 +225,7 @@ pub(crate) fn handle(app: &mut Flowsurface, now: Instant) -> Task<Message> {
         .chain(quantwheel_tasks)
         .chain(derive_instrument_tasks)
         .chain(derive_trade_tasks)
+        .chain(cache_tasks)
         .collect::<Vec<_>>(),
     )
 }

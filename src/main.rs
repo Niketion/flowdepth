@@ -299,6 +299,7 @@ enum Message {
         revision: u64,
         result: Result<(), String>,
     },
+    GexCacheLoadCompleted(connector::gex::GexCacheLoadResult),
     QuantWheelGexFetchCompleted(connector::gex::QuantWheelFetchCompletion),
     DeriveInstrumentsFetchCompleted(connector::gex::DeriveInstrumentsFetchResult),
     DeriveTradesFetchCompleted(connector::gex::DeriveTradesFetchResult),
@@ -616,6 +617,9 @@ impl Flowsurface {
             } => app::market_events::handle_gex_persistent_save_completed(
                 self, epoch, revision, result,
             ),
+            Message::GexCacheLoadCompleted(result) => {
+                app::market_events::handle_gex_cache_load_completed(self, result)
+            }
             Message::QuantWheelGexFetchCompleted(result) => {
                 app::market_events::handle_quantwheel_gex_fetch_completed(self, result)
             }

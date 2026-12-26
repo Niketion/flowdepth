@@ -1,4 +1,7 @@
-use super::persistent_cache::{MarketDataCache, merge_bubble_summaries, run_market_cache_blocking};
+use super::persistent_cache::{
+    MarketDataCache, current_cache_epoch, estimate_bubble_summaries_bytes, estimate_records_bytes,
+    merge_bubble_summaries, run_market_cache_blocking, run_market_cache_write,
+};
 use data::chart::kline::{BubbleVolumeSummary, VolumeBubbleConfig, cluster_volume_bubble_trades};
 use exchange::adapter::{AdapterError, AdapterHandles, Exchange, StreamKind, Venue};
 use exchange::unit::PriceStep;
@@ -1761,6 +1764,7 @@ async fn fetch_klines_cached(
     if from > to {
         return Err(AdapterError::InvalidRequest("Invalid kline range".into()));
     }
+    let cache_epoch = current_cache_epoch();
     let to_exclusive = to.saturating_add(1);
     let cached = run_market_cache_blocking("read_klines", move |cache| {
         cache.read_klines(ticker_info, timeframe, from, to_exclusive)
@@ -1778,7 +1782,8 @@ async fn fetch_klines_cached(
         fetched.sort_by_key(|kline| kline.time);
         fetched.dedup_by_key(|kline| kline.time);
         let fetched_for_cache = fetched.clone();
-        run_market_cache_blocking("store_klines", move |cache| {
+        let payload_bytes = estimate_records_bytes::<Kline>(fetched_for_cache.len());
+        run_market_cache_write("store_klines", cache_epoch, payload_bytes, move |cache| {
             store_contiguous_klines(
                 cache,
                 ticker_info,
@@ -1996,6 +2001,7 @@ async fn fetch_open_interest_cached(
             .fetch_open_interest(ticker_info, timeframe, None)
             .await;
     };
+    let cache_epoch = current_cache_epoch();
     let to_exclusive = to.saturating_add(1);
     let cached = run_market_cache_blocking("read_open_interest", move |cache| {
         cache.read_open_interest(ticker_info, timeframe, from, to_exclusive)
@@ -2016,15 +2022,21 @@ async fn fetch_open_interest_cached(
             .await?;
         if fetched.complete {
             let fetched_for_cache = fetched.samples.clone();
-            run_market_cache_blocking("store_open_interest", move |cache| {
-                cache.store_open_interest(
-                    ticker_info,
-                    timeframe,
-                    gap_from,
-                    gap_to_exclusive,
-                    &fetched_for_cache,
-                );
-            })
+            let payload_bytes = estimate_records_bytes::<OpenInterest>(fetched_for_cache.len());
+            run_market_cache_write(
+                "store_open_interest",
+                cache_epoch,
+                payload_bytes,
+                move |cache| {
+                    cache.store_open_interest(
+                        ticker_info,
+                        timeframe,
+                        gap_from,
+                        gap_to_exclusive,
+                        &fetched_for_cache,
+                    );
+                },
+            )
             .await;
         }
         combined.extend(fetched.samples);
@@ -2300,6 +2312,7 @@ pub fn fetch_trades_batched(
     let symbol = format_symbol(&ticker_info);
 
     sipper(async move |mut progress| {
+        let cache_epoch = current_cache_epoch();
         let started = Instant::now();
         let mut total_trades = 0usize;
         let mut request_count = 0usize;
@@ -2478,14 +2491,20 @@ pub fn fetch_trades_batched(
                         }
                         if request_from < covered_to_exclusive {
                             let cache_batch = cache_batch.clone();
-                            run_market_cache_blocking("store_trades", move |cache| {
-                                cache.store_trades(
-                                    ticker_info,
-                                    request_from,
-                                    covered_to_exclusive,
-                                    &cache_batch,
-                                );
-                            })
+                            let payload_bytes = estimate_records_bytes::<Trade>(cache_batch.len());
+                            run_market_cache_write(
+                                "store_trades",
+                                cache_epoch,
+                                payload_bytes,
+                                move |cache| {
+                                    cache.store_trades(
+                                        ticker_info,
+                                        request_from,
+                                        covered_to_exclusive,
+                                        &cache_batch,
+                                    );
+                                },
+                            )
                             .await;
                         }
 
@@ -2580,6 +2599,7 @@ async fn fetch_bubble_summaries_cached(
     cluster_price_ticks: u32,
     data_path: PathBuf,
 ) -> Result<(Vec<BubbleVolumeSummary>, usize, usize), AdapterError> {
+    let cache_epoch = current_cache_epoch();
     let to_exclusive = to_time.saturating_add(1);
     let cached = run_market_cache_blocking("read_bubble_summaries", move |cache| {
         cache.read_bubble_summaries(
@@ -2654,19 +2674,25 @@ async fn fetch_bubble_summaries_cached(
             })
             .cloned()
             .collect::<Vec<_>>();
-        run_market_cache_blocking("store_bubble_summaries", move |cache| {
-            cache.store_bubble_summaries(
-                ticker_info,
-                timeframe_ms,
-                price_step.units,
-                max_candidates_per_candle,
-                cluster_window_ms,
-                cluster_price_ticks,
-                verified_from,
-                verified_to_exclusive,
-                &verified_summaries,
-            );
-        })
+        let payload_bytes = estimate_bubble_summaries_bytes(&verified_summaries);
+        run_market_cache_write(
+            "store_bubble_summaries",
+            cache_epoch,
+            payload_bytes,
+            move |cache| {
+                cache.store_bubble_summaries(
+                    ticker_info,
+                    timeframe_ms,
+                    price_step.units,
+                    max_candidates_per_candle,
+                    cluster_window_ms,
+                    cluster_price_ticks,
+                    verified_from,
+                    verified_to_exclusive,
+                    &verified_summaries,
+                );
+            },
+        )
         .await;
     }
     if cache_complete {
@@ -2694,6 +2720,7 @@ async fn fetch_bubble_summaries(
 ) -> Result<(Vec<BubbleVolumeSummary>, usize, usize, UnixMs), AdapterError> {
     let venue = format_venue(&ticker_info);
     let symbol = format_symbol(&ticker_info);
+    let cache_epoch = current_cache_epoch();
     let started = Instant::now();
     let mut latest_trade_t = from_time;
     let mut request_count = 0usize;
@@ -2747,9 +2774,15 @@ async fn fetch_bubble_summaries(
             .copied()
             .filter(|trade| trade.time >= request_from && trade.time < cache_to_exclusive)
             .collect::<Vec<_>>();
-        run_market_cache_blocking("store_bubble_trades", move |cache| {
-            cache.store_trades(ticker_info, request_from, cache_to_exclusive, &cache_batch);
-        })
+        let payload_bytes = estimate_records_bytes::<Trade>(cache_batch.len());
+        run_market_cache_write(
+            "store_bubble_trades",
+            cache_epoch,
+            payload_bytes,
+            move |cache| {
+                cache.store_trades(ticker_info, request_from, cache_to_exclusive, &cache_batch);
+            },
+        )
         .await;
         log::debug!(
             "BUBBLE Summary Batch | trades_seen={trades_seen} buckets={} retained_candidates={} request_idx={request_count} first={} last={} duration={}",

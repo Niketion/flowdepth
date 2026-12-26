@@ -1,5 +1,6 @@
 use super::persistence::load_persistent_snapshots;
 use super::*;
+use crate::connector::persistent_cache::GexHistoryCacheRead;
 use data::chart::gex::{
     Config, GexExpiryFilter, GexFreshness, GexGammaSource, GexScenarioResolution, GexSignModel,
     GexSnapshot, calculate_gex_at,
@@ -15,6 +16,7 @@ use exchange::{
         quantwheel::{QuantWheelGexSnapshot, QuantWheelQuota},
     },
 };
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 fn coordinator() -> GexDataCoordinator {
@@ -1188,4 +1190,147 @@ fn derive_backoff_and_errors_are_independent_from_deribit() {
         value.derive_freshness(OptionsUnderlying::Btc, now),
         GexFreshness::Error
     );
+}
+
+#[test]
+fn async_cache_loads_are_epoch_gated_across_persistent_invalidation() {
+    let _epoch_guard = crate::connector::persistent_cache::CACHE_EPOCH_TEST_LOCK
+        .lock()
+        .unwrap();
+    let now = UnixMs::new(1_800_200_000_000);
+    let mut value = coordinator();
+    value.enable_persistent_cache_for_test();
+    let key = DerivedGexSeriesKey {
+        chain: OptionsChainKey::deribit(OptionsUnderlying::Btc),
+        model: GexSignModel::CallPutOiProxy,
+        gamma_source: GexGammaSource::ProviderNativePreferred,
+        expiry: GexExpiryFilter::SevenDays,
+        scenario_resolution: GexScenarioResolution::Samples512,
+        min_oi_bits: 0.0f64.to_bits(),
+        min_gex_bits: 0.0f64.to_bits(),
+    };
+    let config = Config {
+        sign_model: key.model,
+        expiry_filter: key.expiry,
+        gamma_source: key.gamma_source,
+        scenario_resolution: key.scenario_resolution,
+        ..Config::default()
+    };
+
+    let _ = value.history(OptionsUnderlying::Btc, &config, 60, now);
+    let _ = value.proxy_history(OptionsUnderlying::Btc, now);
+    let requests = value.take_cache_load_requests();
+    let (old_history_epoch, old_history_cache_epoch) = requests
+        .iter()
+        .find_map(|request| match request {
+            GexCacheLoadRequest::GexHistory {
+                key: request_key,
+                epoch,
+                cache_epoch,
+                ..
+            } if *request_key == key => Some((*epoch, *cache_epoch)),
+            _ => None,
+        })
+        .expect("history cache load request");
+    let (old_proxy_epoch, old_proxy_cache_epoch) = requests
+        .iter()
+        .find_map(|request| match request {
+            GexCacheLoadRequest::ProxyHistory {
+                underlying,
+                epoch,
+                cache_epoch,
+            } if *underlying == OptionsUnderlying::Btc => Some((*epoch, *cache_epoch)),
+            _ => None,
+        })
+        .expect("proxy cache load request");
+
+    let pre_invalidation_snapshot =
+        (*heatmap_snapshot(now.saturating_sub(10_000), key.model)).clone();
+    let stale_history_result = GexCacheLoadResult::GexHistory {
+        key,
+        epoch: old_history_epoch,
+        cache_epoch: old_history_cache_epoch,
+        report: GexHistoryCacheRead {
+            snapshots: vec![pre_invalidation_snapshot.clone()],
+            ..GexHistoryCacheRead::default()
+        },
+        legacy_report: GexHistoryCacheRead::default(),
+    };
+    let stale_proxy_result = GexCacheLoadResult::ProxyHistory {
+        underlying: OptionsUnderlying::Btc,
+        epoch: old_proxy_epoch,
+        cache_epoch: old_proxy_cache_epoch,
+        points: vec![proxy_point(now.as_u64() as i64, 10.0)],
+    };
+
+    value.invalidate_persistent().unwrap();
+    assert!(
+        value.take_cache_load_requests().is_empty(),
+        "invalidation must drop pending pre-invalidation cache loads"
+    );
+    value.complete_cache_load(stale_history_result, now);
+    value.complete_cache_load(stale_proxy_result, now);
+    assert!(
+        value.derived_history.is_empty(),
+        "pre-invalidation history read must not repopulate state"
+    );
+    assert!(
+        value.proxy_history(OptionsUnderlying::Btc, now).is_empty(),
+        "pre-invalidation proxy read must not repopulate state"
+    );
+
+    let _ = value.history(OptionsUnderlying::Btc, &config, 60, now);
+    let fresh_requests = value.take_cache_load_requests();
+    let (fresh_history_epoch, fresh_history_cache_epoch) = fresh_requests
+        .iter()
+        .find_map(|request| match request {
+            GexCacheLoadRequest::GexHistory {
+                key: request_key,
+                epoch,
+                cache_epoch,
+                ..
+            } if *request_key == key => Some((*epoch, *cache_epoch)),
+            _ => None,
+        })
+        .expect("fresh history cache load request");
+    let (fresh_proxy_epoch, fresh_proxy_cache_epoch) = fresh_requests
+        .iter()
+        .find_map(|request| match request {
+            GexCacheLoadRequest::ProxyHistory {
+                underlying,
+                epoch,
+                cache_epoch,
+            } if *underlying == OptionsUnderlying::Btc => Some((*epoch, *cache_epoch)),
+            _ => None,
+        })
+        .expect("fresh proxy cache load request");
+    assert!(fresh_history_epoch > old_history_epoch);
+    assert!(fresh_proxy_epoch > old_proxy_epoch);
+
+    value.complete_cache_load(
+        GexCacheLoadResult::GexHistory {
+            key,
+            epoch: fresh_history_epoch,
+            cache_epoch: fresh_history_cache_epoch,
+            report: GexHistoryCacheRead {
+                snapshots: vec![pre_invalidation_snapshot],
+                ..GexHistoryCacheRead::default()
+            },
+            legacy_report: GexHistoryCacheRead::default(),
+        },
+        now,
+    );
+    value.complete_cache_load(
+        GexCacheLoadResult::ProxyHistory {
+            underlying: OptionsUnderlying::Btc,
+            epoch: fresh_proxy_epoch,
+            cache_epoch: fresh_proxy_cache_epoch,
+            points: vec![proxy_point(now.as_u64() as i64, 20.0)],
+        },
+        now,
+    );
+    assert_eq!(value.derived_history.get(&key).map(VecDeque::len), Some(1));
+    let proxy = value.proxy_history(OptionsUnderlying::Btc, now);
+    assert_eq!(proxy.len(), 1);
+    assert_eq!(proxy[0].total_gex, 20.0);
 }

@@ -23,7 +23,12 @@ use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{OnceLock, mpsc};
+use std::sync::{
+    Arc, Mutex, OnceLock,
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    mpsc,
+};
+use std::time::{Duration, Instant};
 
 // v3 invalidates v2 coverage records that could mark future/empty trade ranges
 // and discontinuous kline ranges as complete. Those records can suppress the
@@ -37,6 +42,15 @@ const MAX_BLOB_BYTES: usize = 512 * 1024 * 1024;
 const MAX_RECORDS_PER_BUCKET: usize = 5_000_000;
 const SCHEMA_KEY: &str = "market-data-cache-schema";
 const CACHE_WORKER_QUEUE_CAPACITY: usize = 256;
+const CACHE_WORKER_MAX_BYTES: usize = 64 * 1024 * 1024;
+const CACHE_CONTROL_WAITERS: usize = 8;
+const CACHE_WARN_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Monotonic generation bumped whenever cached data is invalidated.
+static CACHE_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(test)]
+pub(crate) static CACHE_EPOCH_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 const META_TABLE: TableDefinition<&str, u64> = TableDefinition::new("cache_meta_v1");
 const COVERAGE_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("cache_coverage_v1");
@@ -53,7 +67,7 @@ const DERIVE_MAKER_TRADES_TABLE: TableDefinition<&str, &[u8]> =
 
 static CACHE: OnceLock<Option<MarketDataCache>> = OnceLock::new();
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct GexHistoryCacheRead {
     pub snapshots: Vec<GexSnapshot>,
     pub buckets_requested: usize,
@@ -380,67 +394,437 @@ pub fn market_cache() -> Option<&'static MarketDataCache> {
         .as_ref()
 }
 
-type CacheJob = Box<dyn FnOnce() + Send + 'static>;
+pub(crate) fn current_cache_epoch() -> u64 {
+    CACHE_EPOCH.load(Ordering::Acquire)
+}
+
+fn bump_cache_epoch() -> u64 {
+    CACHE_EPOCH.fetch_add(1, Ordering::AcqRel).saturating_add(1)
+}
+
+pub(crate) fn estimate_records_bytes<T>(count: usize) -> usize {
+    count.saturating_mul(std::mem::size_of::<T>())
+}
+
+pub(crate) fn estimate_bubble_summaries_bytes(records: &[BubbleVolumeSummary]) -> usize {
+    records
+        .iter()
+        .map(|summary| {
+            std::mem::size_of::<BubbleVolumeSummary>().saturating_add(estimate_records_bytes::<
+                BubbleCandidate,
+            >(
+                summary.candidates.len()
+            ))
+        })
+        .fold(0usize, usize::saturating_add)
+}
+
+pub(crate) fn estimate_proxy_points_bytes(points: &[GexProxyHistoryPoint]) -> usize {
+    estimate_records_bytes::<GexProxyHistoryPoint>(points.len())
+}
+
+pub(crate) fn estimate_derive_trades_bytes(trades: &[DeriveMakerTrade]) -> usize {
+    trades
+        .iter()
+        .map(|trade| std::mem::size_of::<DeriveMakerTrade>().saturating_add(trade.trade_id.len()))
+        .fold(0usize, usize::saturating_add)
+}
+
+pub(crate) fn estimate_gex_snapshot_bytes(snapshot: &GexSnapshot) -> usize {
+    std::mem::size_of::<GexSnapshot>()
+        .saturating_add(estimate_records_bytes::<GexStrike>(snapshot.strikes.len()))
+        .saturating_add(estimate_records_bytes::<GexExpiryStrike>(
+            snapshot.expiry_strikes.len(),
+        ))
+        .saturating_add(estimate_records_bytes::<GexScenarioPoint>(
+            snapshot.scenario_curve.len(),
+        ))
+}
+
+type CacheTask = Box<dyn FnOnce() + Send + 'static>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CacheEnqueueError {
+    Full,
+    BudgetFull,
+    Closed,
+    StaleEpoch,
+}
+
+enum JobCancellation {
+    /// Reply jobs skip execution when the caller future is dropped before the job starts.
+    Cancellable(Arc<AtomicBool>),
+    /// Admitted writes execute even if the caller stops waiting; epoch checks still apply.
+    Write,
+}
+
+struct ByteReservation {
+    shared: Arc<WorkerShared>,
+    bytes: usize,
+}
+
+impl Drop for ByteReservation {
+    fn drop(&mut self) {
+        self.shared
+            .reserved_bytes
+            .fetch_sub(self.bytes, Ordering::AcqRel);
+    }
+}
+
+struct WorkerShared {
+    reserved_bytes: AtomicUsize,
+    max_bytes: usize,
+    queue_capacity: usize,
+    last_warnings: Mutex<BTreeMap<&'static str, Instant>>,
+    /// Wakes control submissions waiting for a queue slot when the worker pops or finishes a job.
+    queue_space: tokio::sync::Notify,
+    /// Bounds the number of control submissions that wait for queue space at once.
+    control_waiters: tokio::sync::Semaphore,
+}
+
+impl WorkerShared {
+    fn reserve(self: &Arc<Self>, bytes: usize) -> Option<ByteReservation> {
+        loop {
+            let current = self.reserved_bytes.load(Ordering::Acquire);
+            let next = current.checked_add(bytes)?;
+            if next > self.max_bytes {
+                return None;
+            }
+            if self
+                .reserved_bytes
+                .compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return Some(ByteReservation {
+                    shared: Arc::clone(self),
+                    bytes,
+                });
+            }
+        }
+    }
+
+    fn warn_limited(&self, event: &'static str, message: impl FnOnce() -> String) {
+        let now = Instant::now();
+        let mut warnings = self
+            .last_warnings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let allowed = warnings
+            .get(event)
+            .is_none_or(|last| now.saturating_duration_since(*last) >= CACHE_WARN_INTERVAL);
+        if allowed {
+            warnings.insert(event, now);
+            drop(warnings);
+            log::warn!("{}", message());
+        }
+    }
+}
+
+struct CacheJob {
+    operation: &'static str,
+    epoch: Option<u64>,
+    cancellation: JobCancellation,
+    task: CacheTask,
+    reservation: ByteReservation,
+}
 
 struct CacheWorker {
-    sender: mpsc::SyncSender<CacheJob>,
+    sender: Option<mpsc::SyncSender<CacheJob>>,
+    join: Option<std::thread::JoinHandle<()>>,
+    shared: Arc<WorkerShared>,
+    closed: AtomicBool,
 }
 
 impl CacheWorker {
+    #[cfg(test)]
     fn spawn(queue_capacity: usize, thread_name: &'static str) -> Result<Self, String> {
-        let (sender, receiver) = mpsc::sync_channel::<CacheJob>(queue_capacity);
-        std::thread::Builder::new()
+        Self::spawn_with_limits(queue_capacity, CACHE_WORKER_MAX_BYTES, thread_name)
+    }
+
+    fn spawn_with_limits(
+        queue_capacity: usize,
+        max_bytes: usize,
+        thread_name: &'static str,
+    ) -> Result<Self, String> {
+        let capacity = queue_capacity.max(1);
+        let (sender, receiver) = mpsc::sync_channel::<CacheJob>(capacity);
+        let shared = Arc::new(WorkerShared {
+            reserved_bytes: AtomicUsize::new(0),
+            max_bytes,
+            queue_capacity: capacity,
+            last_warnings: Mutex::new(BTreeMap::new()),
+            queue_space: tokio::sync::Notify::new(),
+            control_waiters: tokio::sync::Semaphore::new(CACHE_CONTROL_WAITERS),
+        });
+        let worker_shared = Arc::clone(&shared);
+        let join = std::thread::Builder::new()
             .name(thread_name.to_string())
-            .spawn(move || {
-                while let Ok(job) = receiver.recv() {
-                    job();
-                }
-            })
-            .map(|_| Self { sender })
+            .spawn(move || worker_loop(receiver, worker_shared))
             .map_err(|error| {
                 log::error!("CACHE WorkerSpawnFailed | error={error}");
                 error.to_string()
-            })
+            })?;
+        Ok(Self {
+            sender: Some(sender),
+            join: Some(join),
+            shared,
+            closed: AtomicBool::new(false),
+        })
     }
 
-    fn try_enqueue(&self, job: CacheJob) -> Result<(), mpsc::TrySendError<CacheJob>> {
-        self.sender.try_send(job)
+    fn try_enqueue_job(
+        &self,
+        operation: &'static str,
+        payload_bytes: usize,
+        epoch: Option<u64>,
+        cancellation: JobCancellation,
+        task: CacheTask,
+    ) -> Result<(), CacheEnqueueError> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(CacheEnqueueError::Closed);
+        }
+        if let Some(epoch) = epoch
+            && epoch != current_cache_epoch()
+        {
+            log::debug!(
+                "CACHE WriteRejected | operation={operation} epoch={epoch} current_epoch={} reason=stale_epoch",
+                current_cache_epoch()
+            );
+            return Err(CacheEnqueueError::StaleEpoch);
+        }
+        let Some(sender) = self.sender.as_ref() else {
+            return Err(CacheEnqueueError::Closed);
+        };
+        let Some(reservation) = self.shared.reserve(payload_bytes) else {
+            self.shared.warn_limited("budget_full", || {
+                format!(
+                    "CACHE WorkerBudgetFull | operation={operation} payload_bytes={payload_bytes} max_bytes={} action=shed",
+                    self.shared.max_bytes
+                )
+            });
+            return Err(CacheEnqueueError::BudgetFull);
+        };
+        let job = CacheJob {
+            operation,
+            epoch,
+            cancellation,
+            task,
+            reservation,
+        };
+        match sender.try_send(job) {
+            Ok(()) => Ok(()),
+            Err(mpsc::TrySendError::Full(job)) => {
+                self.shared.warn_limited("queue_full", || {
+                    format!(
+                        "CACHE WorkerQueueFull | operation={operation} capacity={} action=shed",
+                        self.shared.queue_capacity
+                    )
+                });
+                drop(job);
+                Err(CacheEnqueueError::Full)
+            }
+            Err(mpsc::TrySendError::Disconnected(job)) => {
+                self.closed.store(true, Ordering::Release);
+                drop(job);
+                Err(CacheEnqueueError::Closed)
+            }
+        }
     }
+
+    #[cfg(test)]
+    fn try_enqueue(&self, task: CacheTask) -> Result<(), CacheEnqueueError> {
+        self.try_enqueue_job("test", 0, None, JobCancellation::Write, task)
+    }
+
+    /// Submits a control operation, waiting for queue space without shedding.
+    async fn enqueue_control_job(
+        &self,
+        operation: &'static str,
+        epoch: Option<u64>,
+        task: CacheTask,
+    ) -> Result<(), CacheEnqueueError> {
+        let _waiter = self
+            .shared
+            .control_waiters
+            .acquire()
+            .await
+            .map_err(|_| CacheEnqueueError::Closed)?;
+        let mut task = Some(task);
+        loop {
+            if self.closed.load(Ordering::Acquire) {
+                return Err(CacheEnqueueError::Closed);
+            }
+            if let Some(epoch) = epoch
+                && epoch != current_cache_epoch()
+            {
+                return Err(CacheEnqueueError::StaleEpoch);
+            }
+            let Some(sender) = self.sender.as_ref() else {
+                return Err(CacheEnqueueError::Closed);
+            };
+            let notified = self.shared.queue_space.notified();
+            tokio::pin!(notified);
+            let _ = notified.as_mut().enable();
+            let job_task = task.take().expect("control task retained until accepted");
+            let job = CacheJob {
+                operation,
+                epoch,
+                cancellation: JobCancellation::Write,
+                task: job_task,
+                reservation: ByteReservation {
+                    shared: Arc::clone(&self.shared),
+                    bytes: 0,
+                },
+            };
+            match sender.try_send(job) {
+                Ok(()) => return Ok(()),
+                Err(mpsc::TrySendError::Full(job)) => {
+                    let CacheJob { task: job_task, .. } = job;
+                    task = Some(job_task);
+                    self.shared.warn_limited("control_queue_full", || {
+                        format!(
+                            "CACHE ControlQueueWaiting | operation={operation} capacity={} action=wait",
+                            self.shared.queue_capacity
+                        )
+                    });
+                    notified.await;
+                }
+                Err(mpsc::TrySendError::Disconnected(_job)) => {
+                    self.closed.store(true, Ordering::Release);
+                    return Err(CacheEnqueueError::Closed);
+                }
+            }
+        }
+    }
+
+    /// Closes submissions, drains queued work, and joins the worker thread.
+    fn shutdown(&mut self) {
+        self.closed.store(true, Ordering::Release);
+        let _ = self.sender.take();
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+impl Drop for CacheWorker {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+#[cfg(test)]
+impl WorkerShared {
+    fn reserved_bytes_for_test(&self) -> usize {
+        self.reserved_bytes.load(Ordering::Acquire)
+    }
+}
+
+fn worker_loop(receiver: mpsc::Receiver<CacheJob>, shared: Arc<WorkerShared>) {
+    while let Ok(job) = receiver.recv() {
+        shared.queue_space.notify_waiters();
+        run_cache_job(job);
+        shared.queue_space.notify_waiters();
+    }
+    shared.queue_space.notify_waiters();
+}
+
+fn run_cache_job(job: CacheJob) {
+    let CacheJob {
+        operation,
+        epoch,
+        cancellation,
+        task,
+        reservation,
+    } = job;
+    if let Some(epoch) = epoch
+        && epoch != current_cache_epoch()
+    {
+        log::info!(
+            "CACHE WriteSkipped | operation={operation} epoch={epoch} current_epoch={} reason=stale_epoch",
+            current_cache_epoch()
+        );
+        drop(task);
+        drop(reservation);
+        return;
+    }
+    if let JobCancellation::Cancellable(cancelled) = cancellation
+        && cancelled.load(Ordering::Acquire)
+    {
+        log::debug!("CACHE JobSkipped | operation={operation} reason=caller_cancelled");
+        drop(task);
+        drop(reservation);
+        return;
+    }
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task));
+    if result.is_err() {
+        log::error!("CACHE JobPanicked | operation={operation} action=isolate");
+    }
+    drop(reservation);
 }
 
 static CACHE_WORKER: OnceLock<Result<CacheWorker, String>> = OnceLock::new();
 
 fn cache_worker() -> Result<&'static CacheWorker, &'static str> {
     CACHE_WORKER
-        .get_or_init(|| CacheWorker::spawn(CACHE_WORKER_QUEUE_CAPACITY, "flowsurface-cache-worker"))
+        .get_or_init(|| {
+            CacheWorker::spawn_with_limits(
+                CACHE_WORKER_QUEUE_CAPACITY,
+                CACHE_WORKER_MAX_BYTES,
+                "flowsurface-cache-worker",
+            )
+        })
         .as_ref()
         .map_err(String::as_str)
 }
 
-async fn enqueue_cache_job(
-    worker: &'static CacheWorker,
+struct CancelOnDrop(Arc<AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+async fn enqueue_reply_job<T, F>(
+    worker: &CacheWorker,
     operation: &'static str,
-    job: CacheJob,
-) -> bool {
-    let mut job = job;
-    let mut backpressure_logged = false;
-    loop {
-        match worker.try_enqueue(job) {
-            Ok(()) => return true,
-            Err(mpsc::TrySendError::Full(returned)) => {
-                if !backpressure_logged {
-                    log::warn!(
-                        "CACHE WorkerQueueFull | operation={operation} capacity={CACHE_WORKER_QUEUE_CAPACITY} action=await_capacity"
-                    );
-                    backpressure_logged = true;
-                }
-                job = returned;
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-            }
-            Err(mpsc::TrySendError::Disconnected(_)) => {
-                log::error!("CACHE WorkerDisconnected | operation={operation}");
-                return false;
-            }
+    payload_bytes: usize,
+    epoch: Option<u64>,
+    task_body: F,
+) -> Option<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let cancel_guard = CancelOnDrop(Arc::clone(&cancelled));
+    let task: CacheTask = Box::new(move || {
+        let result = task_body();
+        let _ = tx.send(result);
+    });
+    if worker
+        .try_enqueue_job(
+            operation,
+            payload_bytes,
+            epoch,
+            JobCancellation::Cancellable(cancelled),
+            task,
+        )
+        .is_err()
+    {
+        log::debug!("CACHE ReplyEnqueueRejected | operation={operation}");
+        drop(cancel_guard);
+        return None;
+    }
+    let result = rx.await;
+    drop(cancel_guard);
+    match result {
+        Ok(result) => Some(result),
+        Err(_) => {
+            log::error!("CACHE WorkerFailed | operation={operation}");
+            None
         }
     }
 }
@@ -458,27 +842,110 @@ where
             return None;
         }
     };
+    enqueue_reply_job(worker, operation, 0, None, move || market_cache().map(f))
+        .await
+        .flatten()
+}
+
+/// Admits a fire-and-forget cache write gated by the invalidation epoch.
+/// Returns false when the worker is closed, full, over budget, or the epoch is stale.
+pub(crate) fn try_enqueue_market_cache_write<F>(
+    operation: &'static str,
+    epoch: u64,
+    payload_bytes: usize,
+    f: F,
+) -> bool
+where
+    F: FnOnce(&'static MarketDataCache) + Send + 'static,
+{
+    let worker = match cache_worker() {
+        Ok(worker) => worker,
+        Err(error) => {
+            log::error!("CACHE WorkerUnavailable | operation={operation} error={error}");
+            return false;
+        }
+    };
+    let task: CacheTask = Box::new(move || {
+        if let Some(cache) = market_cache() {
+            f(cache);
+        }
+    });
+    worker
+        .try_enqueue_job(
+            operation,
+            payload_bytes,
+            Some(epoch),
+            JobCancellation::Write,
+            task,
+        )
+        .is_ok()
+}
+
+/// Runs a cache write on the worker, preserving FIFO order and epoch gating.
+/// Admitted writes still execute if the caller stops waiting.
+pub(crate) async fn run_market_cache_write<F>(
+    operation: &'static str,
+    epoch: u64,
+    payload_bytes: usize,
+    f: F,
+) -> bool
+where
+    F: FnOnce(&'static MarketDataCache) + Send + 'static,
+{
+    let worker = match cache_worker() {
+        Ok(worker) => worker,
+        Err(error) => {
+            log::error!("CACHE WorkerUnavailable | operation={operation} error={error}");
+            return false;
+        }
+    };
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let job: CacheJob = Box::new(move || {
-        let result = market_cache().map(f);
+    let task: CacheTask = Box::new(move || {
+        let result = market_cache().map(f).is_some();
         let _ = tx.send(result);
     });
-    if !enqueue_cache_job(worker, operation, job).await {
-        return None;
+    if worker
+        .try_enqueue_job(
+            operation,
+            payload_bytes,
+            Some(epoch),
+            JobCancellation::Write,
+            task,
+        )
+        .is_err()
+    {
+        return false;
     }
-    match rx.await {
-        Ok(result) => result,
-        Err(_) => {
-            log::error!("CACHE WorkerFailed | operation={operation}");
-            None
-        }
-    }
+    matches!(rx.await, Ok(true))
 }
 
 pub async fn clear_market_cache_async() -> Result<(), String> {
-    match run_market_cache_blocking("clear_all", |cache| cache.clear_all()).await {
-        Some(result) => result,
-        None => Err("Market-data cache is unavailable".to_string()),
+    // Invalidate before waiting for queue space so older queued writes become
+    // stale and drain as no-ops instead of writing behind the clear.
+    bump_cache_epoch();
+    let worker = match cache_worker() {
+        Ok(worker) => worker,
+        Err(error) => {
+            log::error!("CACHE WorkerUnavailable | operation=clear_all error={error}");
+            return Err("Market-data cache is unavailable".to_string());
+        }
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let task: CacheTask = Box::new(move || {
+        let result = market_cache().map(|cache| cache.clear_all());
+        let _ = tx.send(result);
+    });
+    if let Err(error) = worker.enqueue_control_job("clear_all", None, task).await {
+        log::debug!("CACHE ClearEnqueueRejected | error={error:?}");
+        return Err("Market-data cache is unavailable".to_string());
+    }
+    match rx.await {
+        Ok(Some(result)) => result,
+        Ok(None) => Err("Market-data cache is unavailable".to_string()),
+        Err(_) => {
+            log::error!("CACHE WorkerFailed | operation=clear_all");
+            Err("Market-data cache is unavailable".to_string())
+        }
     }
 }
 
@@ -981,6 +1448,14 @@ impl MarketDataCache {
     /// Removes every persisted market-data record while keeping the database
     /// open and its schema metadata intact.
     pub fn clear_all(&self) -> Result<(), String> {
+        let result = self.clear_all_inner();
+        if result.is_ok() {
+            bump_cache_epoch();
+        }
+        result
+    }
+
+    fn clear_all_inner(&self) -> Result<(), String> {
         let write = self.db.begin_write().map_err(|error| error.to_string())?;
 
         for definition in [
@@ -1813,6 +2288,7 @@ mod tests {
 
     #[test]
     fn clear_all_removes_data_and_coverage_but_keeps_database_usable() {
+        let _epoch_guard = CACHE_EPOCH_TEST_LOCK.lock().unwrap();
         let path = std::env::temp_dir().join(format!(
             "flowsurface-cache-clear-{}-{}.redb",
             std::process::id(),
@@ -1968,6 +2444,7 @@ mod tests {
 
     #[test]
     fn gex_proxy_history_roundtrips_retains_24h_and_caps_records() {
+        let _epoch_guard = CACHE_EPOCH_TEST_LOCK.lock().unwrap();
         let path = std::env::temp_dir().join(format!(
             "flowsurface-cache-gex-proxy-{}-{}.redb",
             std::process::id(),
@@ -2128,6 +2605,7 @@ mod tests {
 
     #[test]
     fn derive_cache_roundtrips_deduplicates_retains_and_is_cleared() {
+        let _epoch_guard = CACHE_EPOCH_TEST_LOCK.lock().unwrap();
         let path = std::env::temp_dir().join(format!(
             "flowsurface-cache-derive-{}-{}.redb",
             std::process::id(),
@@ -2169,6 +2647,7 @@ mod tests {
     #[test]
     fn worker_preserves_write_clear_read_fifo_order() {
         use std::sync::{Arc, Condvar, Mutex};
+        let _epoch_guard = CACHE_EPOCH_TEST_LOCK.lock().unwrap();
 
         let path = std::env::temp_dir().join(format!(
             "flowsurface-cache-fifo-{}-{}.redb",
@@ -2264,35 +2743,63 @@ mod tests {
     fn worker_queue_is_bounded_and_reports_full() {
         use std::sync::{Arc, Condvar, Mutex};
 
-        let worker = CacheWorker::spawn(2, "test-cache-worker-bounded").expect("cache worker");
+        let worker = CacheWorker::spawn_with_limits(2, 100, "test-cache-worker-bounded")
+            .expect("cache worker");
         let gate = Arc::new((Mutex::new(false), Condvar::new()));
         let (started_tx, started_rx) = mpsc::sync_channel(1);
         let blocker_gate = Arc::clone(&gate);
         worker
-            .try_enqueue(Box::new(move || {
-                let _ = started_tx.send(());
-                let (lock, condvar) = &*blocker_gate;
-                let mut released = lock.lock().unwrap();
-                while !*released {
-                    released = condvar.wait(released).unwrap();
-                }
-            }))
+            .try_enqueue_job(
+                "blocker",
+                0,
+                None,
+                JobCancellation::Write,
+                Box::new(move || {
+                    let _ = started_tx.send(());
+                    let (lock, condvar) = &*blocker_gate;
+                    let mut released = lock.lock().unwrap();
+                    while !*released {
+                        released = condvar.wait(released).unwrap();
+                    }
+                }),
+            )
             .expect("blocker enqueue");
         started_rx.recv().expect("blocker started");
 
         let (fill_tx, fill_rx) = mpsc::sync_channel(2);
-        for index in 0..2 {
+        for index in 0..2usize {
             let tx = fill_tx.clone();
             worker
-                .try_enqueue(Box::new(move || {
-                    let _ = tx.send(index);
-                }))
+                .try_enqueue_job(
+                    "fill",
+                    10,
+                    None,
+                    JobCancellation::Write,
+                    Box::new(move || {
+                        let _ = tx.send(index);
+                    }),
+                )
                 .expect("queue accepts up to capacity");
         }
-        let rejected = worker.try_enqueue(Box::new(|| {}));
-        assert!(
-            matches!(rejected, Err(std::sync::mpsc::TrySendError::Full(_))),
-            "full queue must report backpressure instead of growing without bound"
+        assert_eq!(worker.shared.reserved_bytes_for_test(), 20);
+        for _ in 0..32 {
+            let rejected = worker.try_enqueue_job(
+                "overflow",
+                10,
+                None,
+                JobCancellation::Write,
+                Box::new(|| {}),
+            );
+            assert_eq!(
+                rejected,
+                Err(CacheEnqueueError::Full),
+                "full queue must reject immediately without accumulating waiters"
+            );
+        }
+        assert_eq!(
+            worker.shared.reserved_bytes_for_test(),
+            20,
+            "rejected queue submissions must release their byte reservations"
         );
         {
             let (lock, condvar) = &*gate;
@@ -2301,5 +2808,564 @@ mod tests {
         }
         assert_eq!(fill_rx.recv().unwrap(), 0);
         assert_eq!(fill_rx.recv().unwrap(), 1);
+        let (drained_tx, drained_rx) = mpsc::sync_channel(1);
+        worker
+            .try_enqueue_job(
+                "drained",
+                0,
+                None,
+                JobCancellation::Write,
+                Box::new(move || {
+                    let _ = drained_tx.send(());
+                }),
+            )
+            .expect("queue has space after drain");
+        drained_rx.recv().expect("worker drained");
+        assert_eq!(worker.shared.reserved_bytes_for_test(), 0);
+    }
+
+    #[test]
+    fn worker_byte_budget_rejects_over_capacity_and_releases_on_completion() {
+        use std::sync::{Arc, Condvar, Mutex};
+
+        let worker = CacheWorker::spawn_with_limits(8, 100, "test-cache-worker-budget")
+            .expect("cache worker");
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let (started_tx, started_rx) = mpsc::sync_channel(1);
+        let blocker_gate = Arc::clone(&gate);
+        worker
+            .try_enqueue_job(
+                "blocker",
+                60,
+                None,
+                JobCancellation::Write,
+                Box::new(move || {
+                    let _ = started_tx.send(());
+                    let (lock, condvar) = &*blocker_gate;
+                    let mut released = lock.lock().unwrap();
+                    while !*released {
+                        released = condvar.wait(released).unwrap();
+                    }
+                }),
+            )
+            .expect("blocker enqueue");
+        started_rx.recv().expect("blocker started");
+        assert_eq!(worker.shared.reserved_bytes_for_test(), 60);
+
+        let rejected = worker.try_enqueue_job(
+            "over_budget",
+            60,
+            None,
+            JobCancellation::Write,
+            Box::new(|| {}),
+        );
+        assert_eq!(rejected, Err(CacheEnqueueError::BudgetFull));
+        assert_eq!(worker.shared.reserved_bytes_for_test(), 60);
+
+        {
+            let (lock, condvar) = &*gate;
+            *lock.lock().unwrap() = true;
+            condvar.notify_all();
+        }
+        let (done_tx, done_rx) = mpsc::sync_channel(1);
+        worker
+            .try_enqueue_job(
+                "done",
+                0,
+                None,
+                JobCancellation::Write,
+                Box::new(move || {
+                    let _ = done_tx.send(());
+                }),
+            )
+            .expect("barrier enqueue");
+        done_rx.recv().expect("blocker finished");
+        assert_eq!(worker.shared.reserved_bytes_for_test(), 0);
+
+        let (accepted_tx, accepted_rx) = mpsc::sync_channel(1);
+        worker
+            .try_enqueue_job(
+                "accepted",
+                60,
+                None,
+                JobCancellation::Write,
+                Box::new(move || {
+                    let _ = accepted_tx.send(());
+                }),
+            )
+            .expect("budget released after completion");
+        accepted_rx.recv().expect("accepted job ran");
+        let (final_tx, final_rx) = mpsc::sync_channel(1);
+        worker
+            .try_enqueue_job(
+                "final",
+                0,
+                None,
+                JobCancellation::Write,
+                Box::new(move || {
+                    let _ = final_tx.send(());
+                }),
+            )
+            .expect("final barrier enqueue");
+        final_rx.recv().expect("final barrier ran");
+        assert_eq!(worker.shared.reserved_bytes_for_test(), 0);
+    }
+
+    #[test]
+    fn cancelled_reply_job_releases_reservation_and_skips_execution() {
+        use std::sync::{Arc, Condvar, Mutex};
+
+        let worker = CacheWorker::spawn_with_limits(8, 100, "test-cache-worker-cancel")
+            .expect("cache worker");
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let (started_tx, started_rx) = mpsc::sync_channel(1);
+        let blocker_gate = Arc::clone(&gate);
+        worker
+            .try_enqueue_job(
+                "blocker",
+                0,
+                None,
+                JobCancellation::Write,
+                Box::new(move || {
+                    let _ = started_tx.send(());
+                    let (lock, condvar) = &*blocker_gate;
+                    let mut released = lock.lock().unwrap();
+                    while !*released {
+                        released = condvar.wait(released).unwrap();
+                    }
+                }),
+            )
+            .expect("blocker enqueue");
+        started_rx.recv().expect("blocker started");
+
+        let executed = Arc::new(AtomicBool::new(false));
+        let executed_in_job = Arc::clone(&executed);
+        let mut future = Box::pin(enqueue_reply_job(
+            &worker,
+            "cancelled_read",
+            60,
+            None,
+            move || {
+                executed_in_job.store(true, Ordering::SeqCst);
+            },
+        ));
+        {
+            use std::task::{Context, Poll, Wake, Waker};
+            struct NoopWake;
+            impl Wake for NoopWake {
+                fn wake(self: Arc<Self>) {}
+            }
+            let waker = Waker::from(Arc::new(NoopWake));
+            let mut cx = Context::from_waker(&waker);
+            assert!(matches!(future.as_mut().poll(&mut cx), Poll::Pending));
+        }
+        assert_eq!(worker.shared.reserved_bytes_for_test(), 60);
+        drop(future);
+
+        let (barrier_tx, barrier_rx) = mpsc::sync_channel(1);
+        worker
+            .try_enqueue_job(
+                "barrier",
+                0,
+                None,
+                JobCancellation::Write,
+                Box::new(move || {
+                    let _ = barrier_tx.send(());
+                }),
+            )
+            .expect("barrier enqueue");
+        {
+            let (lock, condvar) = &*gate;
+            *lock.lock().unwrap() = true;
+            condvar.notify_all();
+        }
+        barrier_rx.recv().expect("barrier finished");
+        assert!(!executed.load(Ordering::SeqCst));
+        assert_eq!(worker.shared.reserved_bytes_for_test(), 0);
+    }
+
+    fn wait_for_worker_reservation_release(worker: &CacheWorker, expected: usize) {
+        let (done_tx, done_rx) = mpsc::sync_channel(1);
+        worker
+            .try_enqueue_job(
+                "reservation_barrier",
+                0,
+                None,
+                JobCancellation::Write,
+                Box::new(move || {
+                    let _ = done_tx.send(());
+                }),
+            )
+            .expect("barrier enqueue");
+        done_rx.recv().expect("barrier ran");
+        assert_eq!(worker.shared.reserved_bytes_for_test(), expected);
+    }
+
+    #[test]
+    fn worker_panic_is_contained_and_releases_reservation() {
+        let worker = CacheWorker::spawn_with_limits(8, 100, "test-cache-worker-panic")
+            .expect("cache worker");
+        let before = block_on_cache_future(enqueue_reply_job(&worker, "before", 10, None, || 7));
+        assert_eq!(before, Some(7));
+        wait_for_worker_reservation_release(&worker, 0);
+        let panicked = block_on_cache_future(enqueue_reply_job(
+            &worker,
+            "panic",
+            40,
+            None,
+            || -> usize { panic!("boom") },
+        ));
+        assert_eq!(panicked, None);
+        wait_for_worker_reservation_release(&worker, 0);
+        let after = block_on_cache_future(enqueue_reply_job(&worker, "after", 10, None, || 9));
+        assert_eq!(after, Some(9));
+        wait_for_worker_reservation_release(&worker, 0);
+    }
+
+    #[test]
+    fn worker_shutdown_drains_queued_work_joins_and_rejects_new_jobs() {
+        let mut worker = CacheWorker::spawn_with_limits(8, 100, "test-cache-worker-shutdown")
+            .expect("cache worker");
+        let (drain_tx, drain_rx) = mpsc::sync_channel(3);
+        for index in 0..3 {
+            let tx = drain_tx.clone();
+            worker
+                .try_enqueue_job(
+                    "queued",
+                    10,
+                    None,
+                    JobCancellation::Write,
+                    Box::new(move || {
+                        let _ = tx.send(index);
+                    }),
+                )
+                .expect("queued before shutdown");
+        }
+        worker.shutdown();
+        let drained = (0..3)
+            .map(|_| drain_rx.recv().expect("shutdown drained queued job"))
+            .collect::<Vec<_>>();
+        assert_eq!(drained, vec![0, 1, 2]);
+        assert_eq!(worker.shared.reserved_bytes_for_test(), 0);
+        assert_eq!(
+            worker.try_enqueue(Box::new(|| {})),
+            Err(CacheEnqueueError::Closed),
+            "shutdown must reject new submissions"
+        );
+        assert_eq!(
+            worker.try_enqueue_job(
+                "post_shutdown",
+                0,
+                None,
+                JobCancellation::Write,
+                Box::new(|| {}),
+            ),
+            Err(CacheEnqueueError::Closed)
+        );
+    }
+
+    #[test]
+    fn stale_write_before_clear_all_is_skipped_after_invalidation() {
+        use std::sync::{Arc, Condvar, Mutex};
+
+        let _epoch_guard = CACHE_EPOCH_TEST_LOCK.lock().unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "flowsurface-cache-epoch-{}-{}.redb",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let cache = Arc::new(Mutex::new(MarketDataCache {
+            db: open_initialized_database(&path).unwrap(),
+            path: path.clone(),
+        }));
+        let worker = CacheWorker::spawn_with_limits(8, 1024, "test-cache-worker-epoch")
+            .expect("cache worker");
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let (started_tx, started_rx) = mpsc::sync_channel(1);
+        let blocker_gate = Arc::clone(&gate);
+        worker
+            .try_enqueue_job(
+                "blocker",
+                0,
+                None,
+                JobCancellation::Write,
+                Box::new(move || {
+                    let _ = started_tx.send(());
+                    let (lock, condvar) = &*blocker_gate;
+                    let mut released = lock.lock().unwrap();
+                    while !*released {
+                        released = condvar.wait(released).unwrap();
+                    }
+                }),
+            )
+            .expect("blocker enqueue");
+        started_rx.recv().expect("blocker started");
+        let stale_epoch = current_cache_epoch();
+
+        // Admit a clear and a write captured before the clear while the worker
+        // is still blocked. The worker must skip the now-stale write.
+        let clear_cache = Arc::clone(&cache);
+        let (cleared_tx, cleared_rx) = mpsc::sync_channel(1);
+        worker
+            .try_enqueue_job(
+                "clear_all",
+                0,
+                None,
+                JobCancellation::Write,
+                Box::new(move || {
+                    clear_cache.lock().unwrap().clear_all().unwrap();
+                    let _ = cleared_tx.send(());
+                }),
+            )
+            .expect("clear enqueue");
+        let stale_cache = Arc::clone(&cache);
+        worker
+            .try_enqueue_job(
+                "stale_write",
+                0,
+                Some(stale_epoch),
+                JobCancellation::Write,
+                Box::new(move || {
+                    let cache = stale_cache.lock().unwrap();
+                    let write = cache.db.begin_write().unwrap();
+                    {
+                        let mut table = write.open_table(KLINE_TABLE).unwrap();
+                        table.insert("stale", b"stale".as_slice()).unwrap();
+                    }
+                    write.commit().unwrap();
+                }),
+            )
+            .expect("stale write enqueue before invalidation");
+
+        let fresh_cache = Arc::clone(&cache);
+        let (fresh_tx, fresh_rx) = mpsc::sync_channel(1);
+        worker
+            .try_enqueue_job(
+                "fresh_write",
+                0,
+                None,
+                JobCancellation::Write,
+                Box::new(move || {
+                    let cache = fresh_cache.lock().unwrap();
+                    let write = cache.db.begin_write().unwrap();
+                    {
+                        let mut table = write.open_table(KLINE_TABLE).unwrap();
+                        table.insert("fresh", b"fresh".as_slice()).unwrap();
+                    }
+                    write.commit().unwrap();
+                    let _ = fresh_tx.send(());
+                }),
+            )
+            .expect("fresh write enqueue");
+        {
+            let (lock, condvar) = &*gate;
+            *lock.lock().unwrap() = true;
+            condvar.notify_all();
+        }
+        cleared_rx.recv().expect("cache cleared");
+        assert!(current_cache_epoch() > stale_epoch);
+        fresh_rx.recv().expect("fresh write ran");
+
+        {
+            let cache = cache.lock().unwrap();
+            assert!(
+                cache.read_value(KLINE_TABLE, "stale").unwrap().is_none(),
+                "pre-invalidation write must be skipped"
+            );
+            assert!(
+                cache.read_value(KLINE_TABLE, "fresh").unwrap().is_some(),
+                "worker must continue executing after skipped write"
+            );
+        }
+        drop(worker);
+        drop(cache);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn stale_epoch_write_is_rejected_upfront_without_reserving_bytes_or_queue_slots() {
+        let _epoch_guard = CACHE_EPOCH_TEST_LOCK.lock().unwrap();
+        let worker = CacheWorker::spawn_with_limits(1, 100, "test-cache-worker-stale-upfront")
+            .expect("cache worker");
+        let stale_epoch = current_cache_epoch();
+        let current_epoch = bump_cache_epoch();
+        assert!(current_epoch > stale_epoch);
+
+        let executed = Arc::new(AtomicBool::new(false));
+        let executed_in_job = Arc::clone(&executed);
+        let rejected = worker.try_enqueue_job(
+            "stale_write",
+            80,
+            Some(stale_epoch),
+            JobCancellation::Write,
+            Box::new(move || {
+                executed_in_job.store(true, Ordering::SeqCst);
+            }),
+        );
+        assert_eq!(rejected, Err(CacheEnqueueError::StaleEpoch));
+        assert_eq!(
+            worker.shared.reserved_bytes_for_test(),
+            0,
+            "stale writes must not reserve payload bytes"
+        );
+
+        let (fresh_tx, fresh_rx) = mpsc::sync_channel(1);
+        worker
+            .try_enqueue_job(
+                "fresh_write",
+                80,
+                Some(current_epoch),
+                JobCancellation::Write,
+                Box::new(move || {
+                    let _ = fresh_tx.send(());
+                }),
+            )
+            .expect("stale rejection must not consume a queue slot or byte budget");
+        fresh_rx.recv().expect("fresh write ran");
+        let (barrier_tx, barrier_rx) = mpsc::sync_channel(1);
+        worker
+            .try_enqueue_job(
+                "barrier",
+                0,
+                None,
+                JobCancellation::Write,
+                Box::new(move || {
+                    let _ = barrier_tx.send(());
+                }),
+            )
+            .expect("barrier enqueue");
+        barrier_rx.recv().expect("barrier ran");
+        assert!(!executed.load(Ordering::SeqCst));
+        assert_eq!(worker.shared.reserved_bytes_for_test(), 0);
+    }
+
+    #[test]
+    fn control_clear_is_admitted_after_full_queue_of_stale_writes_drains() {
+        use std::sync::{Arc, Condvar, Mutex};
+
+        let _epoch_guard = CACHE_EPOCH_TEST_LOCK.lock().unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "flowsurface-cache-control-clear-{}-{}.redb",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let cache = Arc::new(Mutex::new(MarketDataCache {
+            db: open_initialized_database(&path).unwrap(),
+            path: path.clone(),
+        }));
+        let worker = CacheWorker::spawn_with_limits(2, 1024, "test-cache-worker-control-clear")
+            .expect("cache worker");
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let (started_tx, started_rx) = mpsc::sync_channel(1);
+        let blocker_gate = Arc::clone(&gate);
+        worker
+            .try_enqueue_job(
+                "blocker",
+                0,
+                None,
+                JobCancellation::Write,
+                Box::new(move || {
+                    let _ = started_tx.send(());
+                    let (lock, condvar) = &*blocker_gate;
+                    let mut released = lock.lock().unwrap();
+                    while !*released {
+                        released = condvar.wait(released).unwrap();
+                    }
+                }),
+            )
+            .expect("blocker enqueue");
+        started_rx.recv().expect("blocker started");
+
+        let stale_epoch = current_cache_epoch();
+        let stale_executed = Arc::new(AtomicBool::new(false));
+        for _ in 0..2 {
+            let stale_executed_in_job = Arc::clone(&stale_executed);
+            worker
+                .try_enqueue_job(
+                    "stale_fill",
+                    10,
+                    Some(stale_epoch),
+                    JobCancellation::Write,
+                    Box::new(move || {
+                        stale_executed_in_job.store(true, Ordering::SeqCst);
+                    }),
+                )
+                .expect("queue accepts stale write before invalidation");
+        }
+        assert_eq!(
+            worker.try_enqueue_job(
+                "overflow",
+                10,
+                Some(stale_epoch),
+                JobCancellation::Write,
+                Box::new(|| {}),
+            ),
+            Err(CacheEnqueueError::Full),
+            "queue must be saturated before the clear is submitted"
+        );
+        assert_eq!(worker.shared.reserved_bytes_for_test(), 20);
+
+        let current_epoch = bump_cache_epoch();
+        assert!(current_epoch > stale_epoch);
+
+        let clear_cache = Arc::clone(&cache);
+        let (cleared_tx, cleared_rx) = mpsc::sync_channel(1);
+        let mut clear_future = Box::pin(worker.enqueue_control_job(
+            "clear_all",
+            None,
+            Box::new(move || {
+                clear_cache.lock().unwrap().clear_all().unwrap();
+                let _ = cleared_tx.send(());
+            }),
+        ));
+        {
+            use std::task::{Context, Poll, Wake, Waker};
+            struct NoopWake;
+            impl Wake for NoopWake {
+                fn wake(self: Arc<Self>) {}
+            }
+            let waker = Waker::from(Arc::new(NoopWake));
+            let mut cx = Context::from_waker(&waker);
+            assert!(
+                matches!(clear_future.as_mut().poll(&mut cx), Poll::Pending),
+                "clear must wait for queue space without failing"
+            );
+        }
+        {
+            let (lock, condvar) = &*gate;
+            *lock.lock().unwrap() = true;
+            condvar.notify_all();
+        }
+        assert_eq!(
+            block_on_cache_future(clear_future),
+            Ok(()),
+            "worker wakeup must admit the clear job"
+        );
+        cleared_rx.recv().expect("clear job ran");
+        assert!(
+            !stale_executed.load(Ordering::SeqCst),
+            "stale queued writes must drain as no-ops"
+        );
+        assert_eq!(worker.shared.reserved_bytes_for_test(), 0);
+        drop(worker);
+        drop(cache);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    fn block_on_cache_future<F: std::future::Future>(future: F) -> F::Output {
+        use std::task::{Context, Poll, Wake, Waker};
+        struct NoopWake;
+        impl Wake for NoopWake {
+            fn wake(self: Arc<Self>) {}
+        }
+        let waker = Waker::from(Arc::new(NoopWake));
+        let mut cx = Context::from_waker(&waker);
+        let mut future = Box::pin(future);
+        loop {
+            if let Poll::Ready(output) = future.as_mut().poll(&mut cx) {
+                return output;
+            }
+            std::thread::yield_now();
+        }
     }
 }

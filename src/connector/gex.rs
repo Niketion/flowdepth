@@ -9,6 +9,8 @@ mod persistence;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use coordinator::{GexCacheLoadRequest, GexCacheLoadResult, execute_cache_load};
+
 #[allow(unused_imports)]
 pub use {
     coordinator::GexDataCoordinator,
