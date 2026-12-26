@@ -1,8 +1,8 @@
 use super::persistent_cache::{
-    MarketDataCache, current_cache_epoch, estimate_bubble_summaries_bytes, estimate_records_bytes,
+    current_cache_epoch, estimate_bubble_summaries_bytes, estimate_records_bytes,
     merge_bubble_summaries, run_market_cache_blocking, run_market_cache_write,
 };
-use data::chart::kline::{BubbleVolumeSummary, VolumeBubbleConfig, cluster_volume_bubble_trades};
+use data::chart::kline::{BubbleVolumeSummary, VolumeBubbleConfig};
 use exchange::adapter::{AdapterError, AdapterHandles, Exchange, StreamKind, Venue};
 use exchange::unit::PriceStep;
 use exchange::{Kline, OpenInterest, TickerInfo, Timeframe, Trade, UnixMs};
@@ -20,144 +20,18 @@ use uuid::Uuid;
 
 use crate::connector::client::{DataSources, ServerClient};
 
+mod format;
+mod policy;
+
 pub use data::TradeFetchMode;
-
-// ── Human-readable log helpers ──────────────────────────────────────────────
-
-/// Format a ticker symbol for display (e.g., "BTCUSDT")
-pub fn format_symbol(ticker_info: &TickerInfo) -> String {
-    ticker_info
-        .ticker
-        .display_symbol()
-        .unwrap_or(&ticker_info.ticker.to_string())
-        .to_string()
-}
-
-/// Format an exchange venue for display (e.g., "BinanceLinear")
-pub fn format_venue(ticker_info: &TickerInfo) -> String {
-    format!("{:?}", ticker_info.exchange())
-}
-
-/// Format a ticker with venue and symbol for structured diagnostics.
-pub fn format_ticker(ticker_info: &TickerInfo) -> String {
-    format!(
-        "{}/{}",
-        format_venue(ticker_info),
-        format_symbol(ticker_info)
-    )
-}
-
-/// Format a stream kind compactly while preserving the important route keys.
-pub fn format_stream(stream: &StreamKind) -> String {
-    match stream {
-        StreamKind::Kline {
-            ticker_info,
-            timeframe,
-        } => format!("Kline:{}:{timeframe:?}", format_ticker(ticker_info)),
-        StreamKind::Depth {
-            ticker_info,
-            depth_aggr,
-            push_freq,
-        } => format!(
-            "Depth:{}:aggr={depth_aggr:?}:freq={push_freq:?}",
-            format_ticker(ticker_info)
-        ),
-        StreamKind::Trades { ticker_info } => {
-            format!("Trades:{}", format_ticker(ticker_info))
-        }
-    }
-}
-
-/// Format a stream slice for bounded single-line diagnostics.
-pub fn format_streams(streams: &[StreamKind]) -> String {
-    streams
-        .iter()
-        .map(format_stream)
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
-/// Format an optional request id.
-pub fn format_req_id(req_id: Option<Uuid>) -> String {
-    req_id.map_or("-".to_string(), short_id)
-}
-
-/// Format an optional timestamp.
-pub fn format_optional_time(ms: Option<UnixMs>) -> String {
-    ms.map_or("-".to_string(), format_time_short)
-}
-
-/// Format a UnixMs timestamp as HH:MM:SS.mmm
-pub fn format_time_short(ms: UnixMs) -> String {
-    let dt = chrono::DateTime::from_timestamp_millis(ms.as_u64() as i64)
-        .unwrap_or_default()
-        .with_timezone(&chrono::Local);
-    dt.format("%H:%M:%S%.3f").to_string()
-}
-
-/// Format a time range as HH:MM:SS.mmm → HH:MM:SS.mmm
-pub fn format_time_range(from: UnixMs, to: UnixMs) -> String {
-    format!("{} → {}", format_time_short(from), format_time_short(to))
-}
-
-/// Format a duration in milliseconds as human-readable (e.g., "3.7s" or "625ms")
-pub fn format_duration_ms(ms: u64) -> String {
-    if ms >= 1000 {
-        format!("{:.1}s", ms as f64 / 1000.0)
-    } else {
-        format!("{ms}ms")
-    }
-}
-
-/// Shorten a UUID to first 8 characters
-pub fn short_id(id: Uuid) -> String {
-    let s = id.to_string();
-    s[..8.min(s.len())].to_string()
-}
-
-/// Format a FetchRange as a human-readable string
-pub fn format_fetch_range(fetch: &FetchRange) -> String {
-    match fetch {
-        FetchRange::Kline(from, to) => {
-            format!("Kline {}", format_time_range(*from, *to))
-        }
-        FetchRange::OpenInterest {
-            from,
-            to,
-            timeframe,
-        } => {
-            format!("OI {} source={timeframe}", format_time_range(*from, *to))
-        }
-        FetchRange::Trades(from, to) => {
-            format!("Trades {}", format_time_range(*from, *to))
-        }
-        FetchRange::BubbleSummary {
-            from,
-            to,
-            timeframe_ms,
-            ..
-        } => {
-            format!(
-                "BubbleSummary {} tf_ms={timeframe_ms}",
-                format_time_range(*from, *to)
-            )
-        }
-    }
-}
-
-pub fn format_fetch_range_compact(fetch: Option<FetchRange>) -> String {
-    fetch.map_or("-".to_string(), |fetch| format_fetch_range(&fetch))
-}
-
-/// Check if a trade range is fully contained within another
-fn trades_contained(
-    inner_from: UnixMs,
-    inner_to: UnixMs,
-    outer_from: UnixMs,
-    outer_to: UnixMs,
-) -> bool {
-    inner_from >= outer_from && inner_to <= outer_to
-}
+pub use format::*;
+pub use policy::supports_exchange_trade_fetch;
+use policy::{
+    TRADE_GAP_COALESCE_BRIDGE_MS, bubble_summaries_from_buckets, coalesce_trade_fetch_gaps,
+    exchange_trade_data_path, filter_new_fetched_trades, interrupted_trade_fetch,
+    kline_success_updates, recent_kline_range, store_contiguous_klines,
+    trade_fetch_enabled_for_mode, trade_time_is_in_gaps, trades_contained,
+};
 
 static TRADE_FETCH_MODE: RwLock<TradeFetchMode> = RwLock::new(TradeFetchMode::Off);
 const ARROW_LIMIT: usize = 400_000;
@@ -191,28 +65,6 @@ pub fn is_trade_fetch_enabled_for(exchange: Exchange) -> bool {
     trade_fetch_enabled_for_mode(exchange, &trade_fetch_mode())
 }
 
-fn trade_fetch_enabled_for_mode(exchange: Exchange, mode: &TradeFetchMode) -> bool {
-    exchange.venue() == Venue::Binance || *mode != TradeFetchMode::Off
-}
-
-pub fn supports_exchange_trade_fetch(exchange: Exchange) -> bool {
-    matches!(
-        exchange,
-        Exchange::BinanceSpot
-            | Exchange::BinanceLinear
-            | Exchange::BinanceInverse
-            | Exchange::MexcLinear
-            | Exchange::MexcInverse
-    )
-}
-
-fn exchange_trade_data_path(exchange: Exchange) -> PathBuf {
-    data::data_path(Some(match exchange.venue() {
-        exchange::adapter::Venue::Mexc => "market_data/mexc/",
-        _ => "market_data/binance/",
-    }))
-}
-
 const TRADE_REST_REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
 
 /// Overall wall-clock timeout for the entire trade worker (all REST batches).
@@ -227,64 +79,9 @@ const TRADE_NO_PROGRESS_MAX_CONSECUTIVE: usize = 3;
 /// have already been collected, treat the fetch as complete rather than
 /// retrying the same tiny tail indefinitely.
 const NO_PROGRESS_REMAINING_EPSILON_MS: u64 = 1000;
-const TRADE_GAP_COALESCE_BRIDGE_MS: u64 = 60_000;
-
-/// Merge nearby uncovered cache slices before REST pagination. The original
-/// gaps are still used to decide which records are new to the caller.
-fn coalesce_trade_fetch_gaps(
-    gaps: &[(UnixMs, UnixMs)],
-    max_bridge_ms: u64,
-) -> Vec<(UnixMs, UnixMs)> {
-    let mut coalesced: Vec<(UnixMs, UnixMs)> = Vec::with_capacity(gaps.len());
-    for &(from, to) in gaps {
-        if from >= to {
-            continue;
-        }
-        if let Some((_, previous_to)) = coalesced.last_mut()
-            && from.saturating_diff(*previous_to) <= max_bridge_ms
-        {
-            *previous_to = (*previous_to).max(to);
-        } else {
-            coalesced.push((from, to));
-        }
-    }
-    coalesced
-}
-
-fn trade_time_is_in_gaps(time: UnixMs, gaps: &[(UnixMs, UnixMs)]) -> bool {
-    gaps.iter().any(|(from, to)| time >= *from && time < *to)
-}
 
 /// How long to remember that a trade range returned empty.
 const EMPTY_TRADE_FETCH_TTL: Duration = Duration::from_secs(60);
-
-/// Keep only records inside the requested slice and remove REST pagination
-/// overlap by stable exchange id. Id-less records are deliberately preserved:
-/// equal price/qty/time values can still represent distinct real executions.
-fn filter_new_fetched_trades(
-    mut batch: Vec<Trade>,
-    from: UnixMs,
-    to_exclusive: UnixMs,
-    last_trade_id: &mut Option<u64>,
-) -> (Vec<Trade>, usize) {
-    let raw_count = batch.len();
-    batch.sort_by_key(|trade| (trade.time, trade.id));
-    batch.retain(|trade| {
-        if trade.time < from || trade.time >= to_exclusive {
-            return false;
-        }
-        let Some(id) = trade.id else {
-            return true;
-        };
-        if last_trade_id.is_some_and(|last| id <= last) {
-            return false;
-        }
-        *last_trade_id = Some((*last_trade_id).map_or(id, |last| last.max(id)));
-        true
-    });
-    let discarded = raw_count.saturating_sub(batch.len());
-    (batch, discarded)
-}
 
 #[derive(Debug, Clone)]
 pub enum FetchedData {
@@ -1219,21 +1016,6 @@ impl TradeFetchOutcome {
     }
 }
 
-fn interrupted_trade_fetch(
-    requested_from: UnixMs,
-    requested_to: UnixMs,
-    retry_from: UnixMs,
-    reason: String,
-) -> Result<TradeFetchOutcome, AdapterError> {
-    if retry_from > requested_from {
-        Ok(TradeFetchOutcome::retryable(retry_from, requested_to))
-    } else {
-        Err(AdapterError::InvalidRequest(format!(
-            "TimedOut: {reason} without progress"
-        )))
-    }
-}
-
 #[derive(Debug, Clone)]
 pub enum FetchUpdate {
     Status {
@@ -1809,22 +1591,6 @@ async fn fetch_klines_cached(
     Ok(combined)
 }
 
-fn recent_kline_range(exchange: Exchange, timeframe: Timeframe, now: UnixMs) -> (UnixMs, UnixMs) {
-    // Match the former latest-candle request sizes with one bounded page.
-    let bars = match exchange.venue() {
-        Venue::Binance => 400,
-        Venue::Bybit => 200,
-        Venue::Hyperliquid => 500,
-        Venue::Okex => 300,
-        Venue::Mexc if exchange == Exchange::MexcSpot => 500,
-        Venue::Mexc => 2_000,
-    };
-    let from = now
-        .floor_to(timeframe)
-        .saturating_sub((bars - 1) * timeframe.to_milliseconds());
-    (from, now.saturating_add(1))
-}
-
 async fn fetch_paged_klines(
     handles: &AdapterHandles,
     ticker: TickerInfo,
@@ -1885,16 +1651,6 @@ mod kline_pagination_tests {
         )
     }
     #[test]
-    fn latest_kline_range_includes_the_open_candle_at_the_interval_boundary() {
-        let timeframe = Timeframe::M1;
-        let interval_ms = timeframe.to_milliseconds();
-        let now = UnixMs::new(1_000 * interval_ms);
-        let (from, to) = recent_kline_range(Exchange::BinanceSpot, timeframe, now);
-        assert_eq!(from, now.saturating_sub(399 * interval_ms));
-        assert_eq!(to, now.saturating_add(1));
-    }
-
-    #[test]
     fn pagination_continues_through_empty_pages_and_filters_response_boundaries() {
         let mut calls = Vec::new();
         let result = block_on(collect_kline_pages(UnixMs(0), UnixMs(300), |from, end| {
@@ -1945,48 +1701,6 @@ mod kline_pagination_tests {
             })
         }));
         assert!(result.is_err());
-    }
-}
-
-/// Persist only ranges proven by contiguous candles. Storing the complete REST
-/// request around a partial response makes a missing candle look permanently
-/// covered and prevents both the integrity repair and reconnect backfill.
-fn store_contiguous_klines(
-    cache: &MarketDataCache,
-    ticker_info: TickerInfo,
-    timeframe: Timeframe,
-    requested_from: UnixMs,
-    requested_to_exclusive: UnixMs,
-    klines: &[Kline],
-) {
-    let interval = timeframe.to_milliseconds();
-    if interval == 0 || klines.is_empty() {
-        return;
-    }
-
-    let mut run_start = 0usize;
-    for index in 1..=klines.len() {
-        let run_ended = index == klines.len()
-            || klines[index].time > klines[index - 1].time.saturating_add(interval);
-        if !run_ended {
-            continue;
-        }
-
-        let run = &klines[run_start..index];
-        let first = run[0].time;
-        let last = run[run.len() - 1].time;
-        let coverage_from =
-            if first <= requested_from && first.saturating_add(interval) > requested_from {
-                requested_from
-            } else {
-                first.max(requested_from)
-            };
-        let coverage_to = last.saturating_add(interval).min(requested_to_exclusive);
-
-        if coverage_from < coverage_to {
-            cache.store_klines(ticker_info, timeframe, coverage_from, coverage_to, run);
-        }
-        run_start = index;
     }
 }
 
@@ -2268,35 +1982,6 @@ pub fn kline_fetch_task(
     };
 
     update_status.chain(fetch_task)
-}
-
-fn kline_success_updates(
-    layout_id: Uuid,
-    pane_id: Uuid,
-    stream: StreamKind,
-    req_id: Option<Uuid>,
-    range: Option<(UnixMs, UnixMs)>,
-    klines: Vec<Kline>,
-) -> (FetchUpdate, FetchUpdate) {
-    let data = FetchUpdate::Data {
-        layout_id,
-        pane_id,
-        data: FetchedData::Klines {
-            data: klines,
-            req_id,
-        },
-        stream,
-    };
-    let completed = FetchUpdate::Status {
-        pane_id,
-        status: FetchTaskStatus::Completed {
-            req_id,
-            fetch: range.map(|(from, to)| FetchRange::Kline(from, to)),
-            trade_outcome: None,
-        },
-    };
-
-    (data, completed)
 }
 
 pub fn fetch_trades_batched(
@@ -2840,217 +2525,9 @@ async fn fetch_bubble_summaries(
     Ok((summaries, trades_seen, raw_discarded, verified_to_exclusive))
 }
 
-fn bubble_summaries_from_buckets(
-    buckets: FxHashMap<UnixMs, Vec<Trade>>,
-    timeframe_ms: u64,
-    price_step: PriceStep,
-    max_candidates_per_candle: usize,
-    config: &VolumeBubbleConfig,
-) -> Vec<BubbleVolumeSummary> {
-    let mut summaries = buckets
-        .into_iter()
-        .map(|(candle_time, trades)| {
-            let mut candidates = cluster_volume_bubble_trades(
-                &trades,
-                candle_time,
-                timeframe_ms,
-                price_step,
-                config,
-            );
-            candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.total_qty));
-            candidates.truncate(max_candidates_per_candle);
-            BubbleVolumeSummary::new(candle_time, candidates)
-        })
-        .collect::<Vec<_>>();
-
-    summaries.sort_by_key(|summary| summary.candle_time);
-    summaries
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn binance_trade_fetch_ignores_off_mode_for_supported_markets() {
-        for exchange in [
-            Exchange::BinanceSpot,
-            Exchange::BinanceLinear,
-            Exchange::BinanceInverse,
-        ] {
-            assert!(trade_fetch_enabled_for_mode(exchange, &TradeFetchMode::Off));
-        }
-
-        assert!(!trade_fetch_enabled_for_mode(
-            Exchange::MexcLinear,
-            &TradeFetchMode::Off
-        ));
-        assert!(trade_fetch_enabled_for_mode(
-            Exchange::MexcLinear,
-            &TradeFetchMode::Exchange
-        ));
-    }
-
-    fn ticker_info() -> TickerInfo {
-        TickerInfo::new(
-            exchange::Ticker::new("BTCUSDT", Exchange::BinanceLinear),
-            0.1,
-            0.001,
-            None,
-        )
-    }
-
-    #[test]
-    fn successful_kline_fetch_emits_data_then_terminal_completion() {
-        let layout_id = Uuid::new_v4();
-        let pane_id = Uuid::new_v4();
-        let req_id = Uuid::new_v4();
-        let range = (UnixMs::new(1_000), UnixMs::new(61_000));
-        let stream = StreamKind::Kline {
-            ticker_info: ticker_info(),
-            timeframe: Timeframe::M1,
-        };
-
-        let (first, second) = kline_success_updates(
-            layout_id,
-            pane_id,
-            stream,
-            Some(req_id),
-            Some(range),
-            Vec::new(),
-        );
-
-        assert!(matches!(
-            first,
-            FetchUpdate::Data {
-                layout_id: actual_layout,
-                pane_id: actual_pane,
-                stream: actual_stream,
-                data: FetchedData::Klines {
-                    req_id: Some(actual_req),
-                    ..
-                },
-            } if actual_layout == layout_id
-                && actual_pane == pane_id
-                && actual_stream == stream
-                && actual_req == req_id
-        ));
-        assert!(matches!(
-            second,
-            FetchUpdate::Status {
-                pane_id: actual_pane,
-                status: FetchTaskStatus::Completed {
-                    req_id: Some(actual_req),
-                    fetch: Some(FetchRange::Kline(from, to)),
-                    trade_outcome: None,
-                },
-            } if actual_pane == pane_id
-                && actual_req == req_id
-                && (from, to) == range
-        ));
-    }
-
-    fn trade(id: Option<u64>, time: u64) -> Trade {
-        Trade {
-            id,
-            time: UnixMs::new(time),
-            is_sell: false,
-            price: exchange::unit::Price::from_f64(100.0),
-            qty: exchange::unit::Qty::from_f64(1.0),
-        }
-    }
-
-    #[test]
-    fn fetched_trade_dedup_uses_exchange_id_not_trade_values() {
-        let mut last_id = None;
-        let (first, discarded) = filter_new_fetched_trades(
-            vec![
-                trade(Some(10), 1_000),
-                trade(Some(10), 1_000),
-                trade(Some(11), 1_000),
-                trade(None, 1_000),
-                trade(None, 1_000),
-            ],
-            UnixMs::new(1_000),
-            UnixMs::new(2_000),
-            &mut last_id,
-        );
-        assert_eq!(discarded, 1);
-        assert_eq!(first.len(), 4);
-
-        let (second, discarded) = filter_new_fetched_trades(
-            vec![trade(Some(11), 1_000), trade(Some(12), 1_001)],
-            UnixMs::new(1_000),
-            UnixMs::new(2_000),
-            &mut last_id,
-        );
-        assert_eq!(discarded, 1);
-        assert_eq!(
-            second
-                .iter()
-                .filter_map(|trade| trade.id)
-                .collect::<Vec<_>>(),
-            vec![12]
-        );
-    }
-
-    #[test]
-    fn nearby_trade_cache_gaps_are_fetched_as_one_span() {
-        let gaps = vec![
-            (UnixMs::new(1_000), UnixMs::new(2_000)),
-            (UnixMs::new(2_500), UnixMs::new(3_000)),
-            (UnixMs::new(70_000), UnixMs::new(71_000)),
-        ];
-
-        assert_eq!(
-            coalesce_trade_fetch_gaps(&gaps, 1_000),
-            vec![
-                (UnixMs::new(1_000), UnixMs::new(3_000)),
-                (UnixMs::new(70_000), UnixMs::new(71_000)),
-            ]
-        );
-    }
-
-    #[test]
-    fn coalesced_trade_fetch_only_emits_original_cache_gaps() {
-        let gaps = vec![
-            (UnixMs::new(1_000), UnixMs::new(2_000)),
-            (UnixMs::new(2_500), UnixMs::new(3_000)),
-        ];
-
-        assert!(trade_time_is_in_gaps(UnixMs::new(1_500), &gaps));
-        assert!(!trade_time_is_in_gaps(UnixMs::new(2_250), &gaps));
-        assert!(trade_time_is_in_gaps(UnixMs::new(2_750), &gaps));
-    }
-
-    #[test]
-    fn interrupted_trade_worker_preserves_progress_as_retryable_tail() {
-        let outcome = interrupted_trade_fetch(
-            UnixMs::new(1_000),
-            UnixMs::new(5_000),
-            UnixMs::new(3_000),
-            "test budget".to_string(),
-        )
-        .unwrap();
-        assert_eq!(
-            outcome.unfilled_tail,
-            Some((UnixMs::new(3_000), UnixMs::new(5_000)))
-        );
-        assert_eq!(outcome.empty_tail, None);
-    }
-
-    #[test]
-    fn interrupted_trade_worker_without_progress_remains_an_error() {
-        assert!(
-            interrupted_trade_fetch(
-                UnixMs::new(1_000),
-                UnixMs::new(5_000),
-                UnixMs::new(1_000),
-                "test budget".to_string(),
-            )
-            .is_err()
-        );
-    }
 
     #[test]
     fn request_kind_lookup_does_not_confuse_oi_with_trades() {
