@@ -2,7 +2,8 @@
 
 Living tracker for the enterprise refactoring of Flowdepth. Started from `931e6bd` on branch
 `refactor/enterprise-reengineering`. Currently realigned with `origin/develop` at `af06eb9`
-(M8, merge commit `338343f`). Latest verified code commit: `7f08286` (M9A Done & Verified).
+(M8, merge commit `338343f`). Latest verified code commit: `2cd9e24` (M9 Done & Verified).
+M10 deep architectural re-engineering is the next active milestone (In progress).
 Upstream reference: `upstream/main` at `1db6b67` (tag `v0.9.1`).
 
 Status values: `Planned`, `In progress`, `Done`, `Blocked`.
@@ -20,8 +21,8 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [UPSTRE
 | M6 | Non-blocking persistence, cache I/O and heatmap buffer optimization | Split `src/connector/gex.rs` into `gex/{coordinator,fetch,persistence,tests}.rs`; debounced background atomic GEX snapshot writes; worker-thread redb cache reads/writes and async cache clear; bounded `Arc<Depth>` heatmap pause buffer | GEX v1 JSON schema and atomic writes preserved; UI/async workers never run redb I/O; fmt/clippy/tests pass; pause buffer stays bounded and replays | Done |
 | M7 | Hardening, observability, release qualification and upstream merge readiness | ADRs, upstream merge simulation and compatibility report, CI default-features check and workspace doctests, final architecture/roadmap consolidation, full workspace quality gate | All 8 quality-gate commands pass; merge-tree conflicts measured before/after and documented; contracts and lockfile/indicator-engine invariance confirmed | Done |
 | M8 | Upstream realignment and post-merge reconciliation (Phase II) | Merge `origin/develop` (`af06eb9`): resolve library and `src/` conflicts; keep kline overlay modules, `src/app/` handlers, offloaded redb cache and `StreamIndex`/`StreamCache`; integrate `TickerStore`/`MarketData`, partial-coverage fetches, unified kline sync, native popout docking and `modal::settings` | fmt/check/clippy/tests pass; clean merge commit `338343f`; architecture and roadmap updated | Done |
-| M9 | Correctness, stability and performance (Phase II) | M9A Done & Verified: `04cc9d8`, `42e4928`, `37ca5fd`, `7f08286`; 11-command workspace quality gate passed with `RUSTFLAGS="-D warnings"` in default and `--all-features` (631 passed, 0 failed, 11 ignored; 6/6 doctests; 9/9 core + 27/27 catalog `.ind` sources). M9B end-to-end market-data backpressure next; M9C release and replay benchmarks after M9B | All workspace quality gates pass in default and `--all-features`; backpressure/resync has deterministic concurrency tests; release and replay benchmarks recorded in `BENCHMARKS.md`; M9A verified | In progress |
-| M10 | Deep architectural re-engineering (Phase II) | Fresh discovery across `data/src/store/`, `src/docking/`, `src/widget/chart/`, `src/screen/dashboard/pane.rs`, `src/connector/fetcher.rs` and `exchange/src/adapter/hub/*`; implement approved modularization, generalization and extensibility improvements while preserving contracts and upstream mergeability | Discovery and approved improvements complete; fmt/clippy/tests/doctests/indicator validation pass in default and `--all-features`; upstream compatibility preserved | Planned |
+| M9 | Correctness, stability and performance (Phase II) | Done & Verified: M9A `04cc9d8`, `42e4928`, `37ca5fd`, `7f08286`; M9B `75f18ce`, `4ca47d4`; M9C `2cd9e24`. 11-command workspace quality gate passed with `RUSTFLAGS="-D warnings"` in default and `--all-features` (631 passed, 0 failed, 11 ignored; 6/6 doctests; 9/9 core + 27/27 catalog `.ind` sources). M9B bounded WS transport and event-aware backpressure; M9C post-M9B release benchmarks, `origin/develop` (`af06eb9`) comparison and end-to-end replay benchmarks recorded in `BENCHMARKS.md` with regression thresholds | All workspace quality gates pass in default and `--all-features`; backpressure/resync has deterministic concurrency tests; release and replay benchmarks recorded in `BENCHMARKS.md`; M9A, M9B and M9C verified | Done |
+| M10 | Deep architectural re-engineering (Phase II) | Fresh discovery across `data/src/store/`, `src/docking/`, `src/widget/chart/`, `src/screen/dashboard/pane.rs`, `src/connector/fetcher.rs` and `exchange/src/adapter/hub/*`; implement approved modularization, generalization and extensibility improvements while preserving contracts and upstream mergeability | Discovery and approved improvements complete; fmt/clippy/tests/doctests/indicator validation pass in default and `--all-features`; upstream compatibility preserved | In progress |
 | M11 | Final qualification and upstream compatibility (Phase II) | Final validation, architecture/ADR/benchmark docs and upstream sync; isolated merge-tree simulation against `upstream/main` at `1db6b67` (tag `v0.9.1`); functional compatibility checks with `origin/develop` and upstream; complete workspace and multi-platform release checks | Complete 11-command workspace quality gate passes; upstream compatibility report against `1db6b67` current; release checklist and runbooks complete | Planned |
 
 ## Milestone 1 — detailed checklist
@@ -176,7 +177,7 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [UPSTRE
 - [x] Complete merge commit `338343f` and update `ARCHITECTURE.md` (with `TickerStore`
       and `MarketData`) and this roadmap.
 
-### Milestone 9 — detailed checklist (In progress; M9A Done & Verified)
+### Milestone 9 — detailed checklist (Done & Verified)
 
 - [x] **M9A Done & Verified** — approved remediation commits on `refactor/enterprise-reengineering`:
   - [x] `04cc9d8` `fix(dashboard): canonicalize market-data routing, store identity, and watermarks`
@@ -184,10 +185,11 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [UPSTRE
   - [x] `37ca5fd` `fix(gex): harden persistence epochs, async invalidation, and atomic replacement`
   - [x] `7f08286` `fix(heatmap): preserve depth history across pause overflow with explicit discontinuities and bounded replay`
 - [x] Complete the 11-command workspace quality gate with `RUSTFLAGS="-D warnings"` in default and `--all-features` configurations: 631 passed, 0 failed, 11 ignored; 6 doctests; 9 core + 27 catalog `.ind` sources; `Cargo.lock` and `indicator-engine/` unchanged.
-- [ ] **M9B — End-to-end market-data backpressure (next):** bounded WS channel priority/coalescing/resync policy in `exchange/src/adapter/ws.rs`; critical control/state events remain distinct from high-rate coalescible depth/trade events; drops signal gaps or resync instead of silent desynchronization; deterministic concurrency tests pass under both default features and `--all-features`.
-- [ ] **M9C — Release and replay benchmarks (after M9B):** re-run existing `exchange` and `data` release benchmarks; add end-to-end `TickerStore` + `StreamIndex` routing + depth/trade/kline bursts + GEX replay benchmarks with median/p95/p99 latency, throughput, frame-budget impact and memory footprint; record in [BENCHMARKS.md](BENCHMARKS.md) and mark M9 Done.
+- [x] **M9B — End-to-end market-data backpressure (Done & Verified):** bounded WS channel priority/coalescing/resync policy in `exchange/src/adapter/ws.rs`; critical control/state events remain distinct from high-rate coalescible depth/trade events; drops signal gaps or resync instead of silent desynchronization; deterministic concurrency tests pass under both default features and `--all-features`. Commits: `75f18ce` `feat(exchange): enforce bounded WS transport and event-aware backpressure`; `4ca47d4` `fix(dashboard): propagate orderflow gaps and depth discontinuities downstream`.
+- [x] **M9C — Release and replay benchmarks (Done & Verified):** re-ran existing `exchange` and `data` release benchmarks; added end-to-end `TickerStore` + `StreamIndex` routing + depth/trade/kline bursts + GEX replay benchmarks with median/p95/p99 latency, throughput, frame-budget impact and memory footprint; recorded in [BENCHMARKS.md](BENCHMARKS.md) with the `origin/develop` (`af06eb9`) comparison and regression thresholds. Commit: `2cd9e24` `perf(bench): add deterministic end-to-end replay, backpressure, and saturation benchmarks`.
+- [x] **M9 Done & Verified** — commits `04cc9d8`, `42e4928`, `37ca5fd`, `7f08286`, `75f18ce`, `4ca47d4`, `2cd9e24`; M9A, M9B and M9C verified.
 
-### Milestone 10 — detailed checklist (Planned)
+### Milestone 10 — detailed checklist (In progress — next active milestone)
 
 - [ ] Perform fresh discovery across the post-M8/M9A codebase (`data/src/store/`, `src/docking/`, `src/widget/chart/`, `src/screen/dashboard/pane.rs`, `src/connector/fetcher.rs`, `exchange/src/adapter/hub/*`).
 - [ ] Identify and implement high-impact modularization, generalization and extensibility improvements for overlays, rendering pipelines, indicators, exchange adapters, `TickerStore`/`MarketData`, aggregation, persistence and visualizations while preserving contracts and upstream mergeability.
@@ -230,7 +232,7 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [UPSTRE
 
 ## Open questions and follow-ups
 
-- Post-M7: define automated benchmark regression thresholds after two consecutive baseline runs.
+- Post-M7: regression thresholds are defined in [BENCHMARKS.md](BENCHMARKS.md) from M9C measurements; automate the +30% median alert in CI.
 - Post-M7: onboard `upstream/main` by resolving the 61 pre-existing merge-tree conflicts plus
   the `data/src/lib.rs` facade seam documented in [UPSTREAM.md](UPSTREAM.md).
 - Post-M7: port upstream `KlineChart` rewrite features (presets, catalog browser, multi-ticker
@@ -283,3 +285,9 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [UPSTRE
   progress: M9B end-to-end market-data backpressure next, then M9C release and replay
   benchmarks; M10 deep architectural re-engineering; M11 final qualification and upstream
   compatibility against `upstream/main` at `1db6b67` (tag `v0.9.1`).
+- 2026-12-26 — M9 done & verified: M9B (`75f18ce`, `4ca47d4`) and M9C (`2cd9e24`)
+  completed M9 on `refactor/enterprise-reengineering`; full commit set `04cc9d8`,
+  `42e4928`, `37ca5fd`, `7f08286`, `75f18ce`, `4ca47d4`, `2cd9e24`. Post-M9B
+  release benchmarks, the `origin/develop` (`af06eb9`) comparison and regression
+  thresholds are recorded in [BENCHMARKS.md](BENCHMARKS.md). M10 deep architectural
+  re-engineering is In progress (next active milestone); M11 remains Planned.

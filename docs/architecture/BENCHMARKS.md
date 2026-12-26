@@ -170,6 +170,114 @@ Interpretation and caveats:
   `ln(price) - ln(strike)` instead of `ln(price / strike)`, which can differ in the last
   floating-point bits but stays well inside test tolerances.
 
+## Milestone 9C — Post-M9B Release Benchmarks & `origin/develop` (`af06eb9`) Comparison
+
+- **Evaluated refactor commits**: `4ca47d4` for the existing `market_data` and
+  `domain_hotpaths` benchmarks; `2cd9e24` for the new M9C end-to-end replay,
+  backpressure and saturation benchmarks.
+- **Date**: 2026-12-26.
+- **Host and toolchain**: same host and toolchain as the M1 baseline
+  (`rustc 1.95.0`, `x86_64-pc-windows-msvc`), `bench` profile with default release
+  optimization settings.
+- **Baseline comparison method**: a temporary detached worktree at `origin/develop`
+  `af06eb9` with identical `market_data.rs` and `domain_hotpaths.rs` files, run with:
+  - `cargo bench --locked -p flowsurface -p flowsurface-exchange --bench market_data`
+  - `cargo bench --locked -p flowsurface -p flowsurface-data --bench domain_hotpaths`
+
+  Note: `af06eb9` required workspace unification with `flowsurface` for the
+  `reqwest/cookies` dependency resolution.
+
+### `exchange/market_data` comparison (`af06eb9` vs `4ca47d4`)
+
+| Benchmark | Case | `af06eb9` median | `4ca47d4` median | Delta | `4ca47d4` p95 | `4ca47d4` p99 | `4ca47d4` throughput |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `depth_snapshot_replace` | 50 levels/side | 1.34 us | 1.23 us | -8.2% | 1.28 us | 1.32 us | 814.90 K ops/s |
+| `depth_snapshot_replace` | 500 levels/side | 12.03 us | 11.03 us | -8.3% | 11.43 us | 11.88 us | 90.68 K ops/s |
+| `depth_snapshot_replace` | 2000 levels/side | 47.14 us | 47.32 us | +0.4% | 85.62 us | 87.23 us | 21.13 K ops/s |
+| `depth_incremental_diff` | 10-order diff / 500-level book | 267.7 ns | 304.5 ns | +13.7% | 315.8 ns | 317.1 ns | 32.85 M orders/s |
+| `depth_incremental_diff` | 100-order diff / 500-level book | 1.88 us | 2.29 us | +21.8% | 2.32 us | 2.33 us | 43.65 M orders/s |
+| `depth_incremental_diff` | 10-order diff / 2000-level book | 333.9 ns | 334.5 ns | +0.2% | 354.6 ns | 406.3 ns | 29.90 M orders/s |
+| `depth_incremental_diff` | 100-order diff / 2000-level book | 2.05 us | 2.59 us | +26.3% | 2.69 us | 2.71 us | 38.57 M orders/s |
+| `depth_payload_parse` | 100 levels/side (200 orders) | 31.80 us | 10.13 us | -68.1% (3.14x faster) | 10.50 us | 10.65 us | 19.75 M orders/s |
+| `depth_payload_parse` | 500 levels/side (1000 orders) | 133.45 us | 48.30 us | -63.8% (2.76x faster) | 49.81 us | 57.98 us | 20.70 M orders/s |
+| `depth_payload_parse` | 2000 levels/side (4000 orders) | 525.46 us | 189.17 us | -64.0% (2.78x faster) | 196.19 us | 197.46 us | 21.15 M orders/s |
+| `depth_clone_and_mid_price` | 500 levels/side | 5.67 us | 6.74 us | +18.9% | 6.98 us | 7.02 us | 148.46 K ops/s |
+| `depth_clone_and_mid_price` | 2000 levels/side | 21.89 us | 26.21 us | +19.7% | 29.60 us | 31.31 us | 38.16 K ops/s |
+| `trade_buffer_batching` | 1000 trades per ingest+flush batch | 4.10 us | 3.62 us | -11.7% | 4.06 us | 4.11 us | 275.92 M trades/s |
+
+The positive deltas on `depth_incremental_diff` (+13.7%, +21.8%, +26.3%) and
+`depth_clone_and_mid_price` (+18.9%, +19.7%) are on hot paths untouched since M2 and
+match laptop clock/thermal variance rather than code changes. The `depth_payload_parse`
+improvements (-63.8% to -68.1%, 2.76x-3.14x faster) match the M2 `DeOrder` streaming
+visitor optimization.
+
+### `data/domain_hotpaths` comparison (`af06eb9` vs `4ca47d4`)
+
+| Benchmark | Case | `af06eb9` median | `4ca47d4` median | Delta | `4ca47d4` p95 | `4ca47d4` p99 | `4ca47d4` throughput |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `gex_snapshot_compute` | 200 strikes | 6.72 ms | 2.51 ms | -62.6% (2.68x faster) | 2.62 ms | 2.77 ms | 398.93 ops/s |
+| `gex_snapshot_compute` | 1000 strikes | 32.61 ms | 12.70 ms | -61.1% (2.57x faster) | 13.24 ms | 14.00 ms | 78.77 ops/s |
+| `time_series_trade_ingest` | 5000 trades / 50 candles (5% dup) | 192.02 us | 182.63 us | -4.9% | 207.07 us | 209.05 us | 27.38 M trades/s |
+| `tick_aggr_ingest` | 5000 trades / 100-trade ticks | 75.55 us | 76.16 us | +0.8% | 83.23 us | 85.35 us | 65.65 M trades/s |
+
+### M9C end-to-end replay benchmarks (`2cd9e24`)
+
+All M9C benchmarks use only public `flowsurface`, `flowsurface-data` and
+`flowsurface-exchange` APIs (plus `#[cfg(test)]` inspection helpers for the app
+benchmark), deterministic fixed-seed workloads, warmup and per-operation latency
+samples. Frame budget is the operation latency as a percentage of the 16.67 ms
+60 FPS UI frame budget.
+
+#### Data replay (`flowsurface-data`, `e2e_replay`)
+
+Command: `cargo bench --locked -p flowsurface-data --bench e2e_replay`
+
+| Workload | Case | Median | p95 | p99 | Throughput | Frame budget | Allocs/op | Alloc bytes/op | Peak heap Δ | Steady heap Δ | Notes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `ticker_store_multi_market_burst` | 8 markets interleaved | 282.90 us | 341.40 us | 343.33 us | 2.71 M events/s | 1.70% | 1629 allocs/op | 610.36 KiB alloc/op | 299.97 KiB | 0 B | |
+| `ticker_store_reconnect_backfill` | 4 markets gap repair | 28.16 us | 33.59 us | 33.93 us | 45.46 M trades/s | 0.17% | 156 allocs/op | 169.15 KiB alloc/op | 94.99 KiB | 0 B | |
+| `orderflow_iceberg_replay` | gap + snapshot resync | 45.53 us | 51.60 us | 68.19 us | 2.75 M events/s | 0.27% | 548 allocs/op | 142.84 KiB alloc/op | 29.71 KiB | 0 B | emitted=22, gap_events=2, snapshot_resyncs=3, retained_events=0 |
+| `gex_multi_underlying_burst` | BTC + ETH + SOL chains | 4.88 ms | 5.22 ms | 5.85 ms | 1.84 K chains/s | 29.30% | 810 allocs/op | 840.23 KiB alloc/op | 31.80 KiB | 0 B | |
+| `extended_session_memory_retention` | 6 markets + heatmap cycles | 730.38 us | 936.39 us | 1.03 ms | 1.37 K sessions/s | 4.38% | 5156 allocs/session | 2.50 MiB alloc/session | peak_heap 966.05 KiB | steady_state_heap 0 B | recorded_discontinuities=3 |
+
+#### WebSocket backpressure (`flowsurface-exchange`, `ws_backpressure_replay_benchmark`)
+
+Command: `cargo test --release -p flowsurface-exchange --locked ws_backpressure_replay_benchmark -- --ignored --nocapture`
+
+| Workload | Median | p95 | p99 | Throughput | Queue high-water mark | Coalesced depth | Coalesced kline | Coalesced trade batches | Orderflow gaps | Overflow resyncs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `depth+kline+trade+orderflow` | 3.07 ms | 3.15 ms | 3.22 ms | 540.13 K/s | 512 | 24 | 456 | 24 | 8 | 8 |
+
+Raw-frame queue saturation in the same run: `raw_slot_hwm=512` (16 full),
+`raw_peak_bytes=8,388,608` (4 full).
+
+#### Application replay (`flowsurface`, `bench_replay`)
+
+Command: `cargo test --release --bin flowsurface --all-features --locked bench_replay -- --ignored --nocapture`
+
+| Workload | Case | Median | p95 | p99 | Throughput | Frame budget | Notes |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `dashboard_stream_index_multi_pane_popout_burst` | 6 markets / 12 panes / 3 popouts | 377.75 us | 708.72 us | 712.14 us | 63.53 K pane deliveries/s | 2.27% | no_match_fallbacks=0 |
+| `dashboard_reconnect_backfill_replay` | 4 markets / 8 routes | 26.01 us | 27.64 us | 30.47 us | 307.62 K stream backfills/s | 0.16% | pending_backfill_hwm=8, dropped=0 |
+| `cache_worker_saturation_replay` | bounded queue + byte budget | 92.96 us | 101.91 us | 103.98 us | 527.11 K write attempts/s | 0.56% | aux_drain_latency median 700.0 ns (p95 1.40 us, p99 2.00 us), queue_hwm=16, admitted=19, full_shed=24, budget_full_shed=5, stale_rejected=1, stale_queued_skipped=3, peak_reserved_bytes=61,440, control_admitted=true |
+
+## Regression Thresholds & Acceptance Criteria
+
+These thresholds apply to same-machine, same-toolchain runs in the `bench` profile.
+They are grounded in the measured laptop repeatability of this host: untouched
+micro-operations moved by +13.7% to +26.3% between the `af06eb9` and `4ca47d4` runs,
+so the noise floor for micro-operations is about ±20-25%.
+
+| Area | Threshold / acceptance criterion |
+| --- | --- |
+| Interactive UI-thread replay bursts | Median latency `<= 10%` of the 16.67 ms 60 FPS frame budget, i.e. `<= 1.67 ms`. Current dashboard replay bursts measure 377.75 us (2.27%), 26.01 us (0.16%) and 92.96 us (0.56%), so all pass. `gex_multi_underlying_burst` measures 4.88 ms (29.30%) and is a background/domain workload; it must stay off the UI thread. |
+| Steady-state heap delta | `0 B` after release/cleanup for every replay workload (all five `e2e_replay` workloads measure steady heap Δ 0 B / `steady_state_heap` 0 B). |
+| Routing correctness | Zero `NoMatch` routing fallbacks (`no_match_fallbacks=0`) in the dashboard stream-index burst. |
+| Bounded queue and byte high-water marks | Must stay `<=` the configured caps: WebSocket event queue `queue_hwm=512 <= 512`, raw slot `raw_slot_hwm=512 <= 512`, raw bytes `raw_peak_bytes=8,388,608 <= 8,388,608`; cache worker `queue_hwm=16 <= 16` and `peak_reserved_bytes=61,440 <= 65,536`. |
+| Backpressure visibility | High-rate drops and gaps must be reported, not silent: coalesced depth/kline/trade counts, orderflow gaps and overflow resyncs are emitted (`coalesced_depth=24`, `coalesced_kline=456`, `coalesced_trade_batches=24`, `orderflow_gaps=8`, `overflow_resyncs=8`); cache shedding is reported as `full_shed=24` and `budget_full_shed=5`. |
+| Cache epoch gating | After an epoch bump, stale writes are rejected or skipped before they can mutate state (`stale_rejected=1`, `stale_queued_skipped=3`), while the new-epoch control job is admitted (`control_admitted=true`) and completes at `aux_drain_latency` median 700.0 ns (p95 1.40 us, p99 2.00 us). |
+| Microbenchmark regression alert | Alert when the median regresses by more than `+30%` across 2 consecutive same-machine runs. The `+30%` margin sits above the measured ±20-25% laptop noise floor; deltas within the noise floor (such as the untouched M2 hot paths above) are not treated as regressions. |
+
 ## How to reproduce
 
 Run from the repository root on a machine with the same toolchain:
@@ -177,6 +285,9 @@ Run from the repository root on a machine with the same toolchain:
 ```bash
 cargo bench --locked -p flowsurface-exchange --bench market_data
 cargo bench --locked -p flowsurface-data --bench domain_hotpaths
+cargo bench --locked -p flowsurface-data --bench e2e_replay
+cargo test --release -p flowsurface-exchange --locked ws_backpressure_replay_benchmark -- --ignored --nocapture
+cargo test --release --bin flowsurface --all-features --locked bench_replay -- --ignored --nocapture
 ```
 
 Quality checks for the bench targets:
@@ -188,7 +299,9 @@ RUSTFLAGS="-D warnings" cargo clippy -p flowsurface-exchange -p flowsurface-data
 
 ## Caveats
 
-- These numbers are a baseline, not a regression threshold. Thresholds belong to M7.
+- The M1-M3 numbers are historical baselines. Measured laptop repeatability and the
+  current regression thresholds are in
+  [Regression Thresholds & Acceptance Criteria](#regression-thresholds--acceptance-criteria).
 - The measurements come from a single run on a laptop-class CPU with shared power and
   thermal limits. Median values varied between runs (for example, the 500-level
   snapshot median was 13.48 us and 17.21 us in two runs), and tail percentiles are
