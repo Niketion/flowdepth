@@ -1,10 +1,10 @@
 # FlowDepth Enterprise Re-engineering — Current Status & TODO
 
 - **Branch:** `refactor/enterprise-reengineering` (tracking `origin/refactor/enterprise-reengineering`)
-- **Latest code commit:** `0cd1ca8`
+- **Latest verified code commit:** `7f08286`
 - **Aligned `origin/develop` base:** `af06eb9` (merged via `338343f`)
-- **Upstream reference:** `upstream/main` at `73ab359`
-- **Freebuff persistent conversation ID:** `2026-08-19T09-43-05.526Z`
+- **Upstream reference:** `upstream/main` at `1db6b67` (tag `v0.9.1`)
+- **Active Freebuff persistent conversation ID:** `2026-12-26T18-11-14.069Z`
 - **Detailed docs:** `docs/architecture/{ARCHITECTURE,ROADMAP,BENCHMARKS,ADR,UPSTREAM}.md`
 
 ---
@@ -23,36 +23,39 @@
 ### Phase II — M8 Done & Reviewed
 - **M8 (`338343f`, `6965b0b`):** Merged `origin/develop` (`af06eb9`) cleanly into `refactor/enterprise-reengineering` without rewriting history. Reconciled `TickerStore` / `MarketData` with `StreamIndex`, `StreamCache` (now caching `MarketPolicy`), `kline/overlay/`, `src/app/` handlers (including native popout docking and `modal::settings`), and offloaded `redb` cache. Updated `ARCHITECTURE.md` and `ROADMAP.md`.
 
-### Phase II — M9A Committed (Pending Architect Review & Final Verification)
-The following 4 commits were landed on `refactor/enterprise-reengineering` right before the session was paused and **must be reviewed and verified** (`fmt`, `clippy`, `test` for both default and `--all-features`) upon resuming:
-- `38f82e3` `fix(cache): replace per-request redb thread spawning with bounded worker queue`
-- `03446b9` `fix(gex): guard async persistence against stale writes, invalidation races, and shutdown loss`
-- `aaec7ce` `fix(heatmap): track pause buffer overflow and reconcile state on resume`
-- `0cd1ca8` `fix(dashboard): guarantee StreamIndex and StreamCache invalidation on metadata and layout changes`
+### Phase II — M9A Done & Verified (Correctness Remediation)
+The four approved remediation commits landed on `refactor/enterprise-reengineering` and passed the complete 11-command workspace quality gate with `RUSTFLAGS="-D warnings"` across default features and `--all-features`:
+- `04cc9d8` `fix(dashboard): canonicalize market-data routing, store identity, and watermarks`
+- `42e4928` `fix(cache): bound persistent cache worker resources, epoch gating, and async GEX cache I/O`
+- `37ca5fd` `fix(gex): harden persistence epochs, async invalidation, and atomic replacement`
+- `7f08286` `fix(heatmap): preserve depth history across pause overflow with explicit discontinuities and bounded replay`
+
+Verified quality gate results: **631 tests passed, 0 failed, 11 ignored**; **6/6 doctests**; **9/9 core + 27/27 catalog `.ind` indicator sources**; `Cargo.lock` and `indicator-engine/` unchanged.
 
 ---
 
 ## Remaining Work (TODO)
 
-### 1. Finish M9 — Correctness, Stability & Performance
-- [ ] **Review & validate M9A commits** (`38f82e3`..`0cd1ca8`): inspect diffs and run `cargo fmt`, `cargo clippy`, and `cargo test` with both default features and `--all-features`.
-- [ ] **M9B — Bounded WS Channel Backpressure & Resync Policy (`exchange/src/adapter/ws.rs`)**:
-  - Differentiate critical control/state events (`Connected`, `Disconnected`, snapshots/resync) from high-rate coalescible events (`DepthReceived`, `TradesReceived`).
+### 1. M9 — Correctness, Stability & Performance (In progress)
+- [x] **M9A — Correctness remediation (Done & Verified):** approved commits `04cc9d8`, `42e4928`, `37ca5fd`, `7f08286` passed the full 11-command workspace quality gate with `RUSTFLAGS="-D warnings"` in default and `--all-features` configurations: 631 tests passed, 0 failed, 11 ignored; 6/6 doctests; 9/9 core + 27/27 catalog `.ind` sources; `Cargo.lock` and `indicator-engine/` unchanged.
+- [ ] **M9B — End-to-End Market-Data Backpressure (next):**
+  - Bounded WS channel backpressure and resync policy (`exchange/src/adapter/ws.rs`): differentiate critical control/state events (`Connected`, `Disconnected`, snapshots/resync) from high-rate coalescible events (`DepthReceived`, `TradesReceived`).
   - Ensure drops on high-rate streams trigger explicit gap/resync signaling or coalescing rather than silent desynchronization.
   - Add deterministic concurrency tests under both default features and `--all-features`.
-- [ ] **M9B — Updated & End-to-End Replay Benchmarks**:
-  - Re-run existing `exchange` and `data` release benchmarks post-M8/M9.
+- [ ] **M9C — Release & Replay Benchmarks (after M9B):**
+  - Re-run existing `exchange` and `data` release benchmarks post-M8/M9A.
   - Add realistic end-to-end replay benchmarks covering `TickerStore` + `StreamIndex` routing + depth/trade/kline bursts + GEX, measuring median/p95/p99 latency, throughput, frame-budget impact, and memory footprint.
   - Record results in `docs/architecture/BENCHMARKS.md` and mark M9 Done in `docs/architecture/ROADMAP.md`.
 
-### 2. M10 — Phase II Discovery & Deep Architectural Re-engineering
+### 2. M10 — Deep Architectural Re-engineering (Phase II)
 - [ ] Perform a fresh discovery across the post-merge (`af06eb9` + M1–M9) codebase (including `data/src/store/`, `src/docking/`, `src/widget/chart/`, `src/screen/dashboard/pane.rs`, `src/connector/fetcher.rs`, `exchange/src/adapter/hub/*`).
 - [ ] Identify and implement high-impact modularization, generalization, and extensibility improvements (overlays, rendering pipelines, indicators, exchange adapters, market data / `TickerStore`, aggregation, persistence, visualizations) using idiomatic Rust patterns while preserving contracts and upstream mergeability.
 - [ ] Extend `docs/architecture/ROADMAP.md` with any additional milestones uncovered during M10 discovery.
 
-### 3. M11 — Final Validation, Upstream Check & Review
+### 3. M11 — Final Qualification & Upstream Compatibility (Phase II)
 - [ ] Update `docs/architecture/ARCHITECTURE.md`, `docs/architecture/ADR.md`, `docs/architecture/BENCHMARKS.md`, and `docs/architecture/ROADMAP.md`.
-- [ ] Re-run isolated `git merge-tree --write-tree` simulation against updated `upstream/main` (`73ab359`) and refresh `docs/architecture/UPSTREAM.md`.
-- [ ] Verify functional compatibility with `origin/develop` and main GUI workflows (documenting automated vs manual verification clearly).
-- [ ] Run the complete CI quality gate (`fmt`, default-features `check`, all-features `check`, `clippy -D warnings`, workspace `test`, workspace `--doc`, and `flowsurface-indicator` tests for `core` and `catalog`).
+- [ ] Re-run isolated `git merge-tree --write-tree` simulation against `upstream/main` at `1db6b67` (tag `v0.9.1`) and refresh `docs/architecture/UPSTREAM.md`.
+- [ ] Verify functional compatibility with `origin/develop`, `upstream/main` at `1db6b67` (tag `v0.9.1`), and main GUI workflows (documenting automated vs manual verification clearly).
+- [ ] Verify toggle/all-feature builds and non-Windows compilation of docking guards.
+- [ ] Run the complete 11-command CI quality gate (`fmt`, default-features `check`, all-features `check`, `clippy -D warnings`, workspace `test`, workspace `--doc`, and `flowsurface-indicator` tests for `core` and `catalog`) and multi-platform release checks.
 - [ ] Remove or archive this root `TODO.md` before opening the final PR if not meant to stay in the repository root.

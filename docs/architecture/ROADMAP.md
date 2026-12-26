@@ -2,7 +2,8 @@
 
 Living tracker for the enterprise refactoring of Flowdepth. Started from `931e6bd` on branch
 `refactor/enterprise-reengineering`. Currently realigned with `origin/develop` at `af06eb9`
-(M8, merge commit `338343f`).
+(M8, merge commit `338343f`). Latest verified code commit: `7f08286` (M9A Done & Verified).
+Upstream reference: `upstream/main` at `1db6b67` (tag `v0.9.1`).
 
 Status values: `Planned`, `In progress`, `Done`, `Blocked`.
 Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [UPSTREAM.md](UPSTREAM.md), [BENCHMARKS.md](BENCHMARKS.md).
@@ -19,9 +20,9 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [UPSTRE
 | M6 | Non-blocking persistence, cache I/O and heatmap buffer optimization | Split `src/connector/gex.rs` into `gex/{coordinator,fetch,persistence,tests}.rs`; debounced background atomic GEX snapshot writes; worker-thread redb cache reads/writes and async cache clear; bounded `Arc<Depth>` heatmap pause buffer | GEX v1 JSON schema and atomic writes preserved; UI/async workers never run redb I/O; fmt/clippy/tests pass; pause buffer stays bounded and replays | Done |
 | M7 | Hardening, observability, release qualification and upstream merge readiness | ADRs, upstream merge simulation and compatibility report, CI default-features check and workspace doctests, final architecture/roadmap consolidation, full workspace quality gate | All 8 quality-gate commands pass; merge-tree conflicts measured before/after and documented; contracts and lockfile/indicator-engine invariance confirmed | Done |
 | M8 | Upstream realignment and post-merge reconciliation (Phase II) | Merge `origin/develop` (`af06eb9`): resolve library and `src/` conflicts; keep kline overlay modules, `src/app/` handlers, offloaded redb cache and `StreamIndex`/`StreamCache`; integrate `TickerStore`/`MarketData`, partial-coverage fetches, unified kline sync, native popout docking and `modal::settings` | fmt/check/clippy/tests pass; clean merge commit `338343f`; architecture and roadmap updated | Done |
-| M9 | Post-merge stabilization and upstream parity validation (Phase II) | Run full workspace `--all-features` clippy/tests; validate native popout docking and metadata-refresh cache invalidation; refresh upstream merge-tree report and ADRs for `TickerStore`/`MarketData`; fix any M8 regressions | All workspace quality gates pass; stream routing, policy cache and docking show no regressions; upstream boundary docs current | Planned |
-| M10 | Live-store performance and retention calibration (Phase II) | Benchmark `TickerStore`/`MarketData` ingest, policy sync cadence, `StreamIndex` subscriber routing and retention/backfill paths; tune budgets and record comparisons | Release benchmarks recorded with no regression; retention budgets validated | Planned |
-| M11 | Release qualification and upstream sync cadence (Phase II) | CI matrix on hosting platforms, release checklist, runbook notes, final architecture/ADR consolidation | CI green on all release targets; release candidate signed off; docs complete | Planned |
+| M9 | Correctness, stability and performance (Phase II) | M9A Done & Verified: `04cc9d8`, `42e4928`, `37ca5fd`, `7f08286`; 11-command workspace quality gate passed with `RUSTFLAGS="-D warnings"` in default and `--all-features` (631 passed, 0 failed, 11 ignored; 6/6 doctests; 9/9 core + 27/27 catalog `.ind` sources). M9B end-to-end market-data backpressure next; M9C release and replay benchmarks after M9B | All workspace quality gates pass in default and `--all-features`; backpressure/resync has deterministic concurrency tests; release and replay benchmarks recorded in `BENCHMARKS.md`; M9A verified | In progress |
+| M10 | Deep architectural re-engineering (Phase II) | Fresh discovery across `data/src/store/`, `src/docking/`, `src/widget/chart/`, `src/screen/dashboard/pane.rs`, `src/connector/fetcher.rs` and `exchange/src/adapter/hub/*`; implement approved modularization, generalization and extensibility improvements while preserving contracts and upstream mergeability | Discovery and approved improvements complete; fmt/clippy/tests/doctests/indicator validation pass in default and `--all-features`; upstream compatibility preserved | Planned |
+| M11 | Final qualification and upstream compatibility (Phase II) | Final validation, architecture/ADR/benchmark docs and upstream sync; isolated merge-tree simulation against `upstream/main` at `1db6b67` (tag `v0.9.1`); functional compatibility checks with `origin/develop` and upstream; complete workspace and multi-platform release checks | Complete 11-command workspace quality gate passes; upstream compatibility report against `1db6b67` current; release checklist and runbooks complete | Planned |
 
 ## Milestone 1 — detailed checklist
 
@@ -175,24 +176,31 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [UPSTRE
 - [x] Complete merge commit `338343f` and update `ARCHITECTURE.md` (with `TickerStore`
       and `MarketData`) and this roadmap.
 
-### Milestone 9 — detailed checklist (Planned)
+### Milestone 9 — detailed checklist (In progress; M9A Done & Verified)
 
-- [ ] Run the full workspace clippy and test commands with `--all-features --locked`.
-- [ ] Verify toggle/all-feature builds and non-Windows compilation of docking guards.
-- [ ] Validate metadata refresh invalidates `StreamCache::market_streams` and
-      `MarketPolicy` when ticker resolution changes.
-- [ ] Refresh [UPSTREAM.md](UPSTREAM.md) merge-tree simulation and ADRs after M8.
+- [x] **M9A Done & Verified** — approved remediation commits on `refactor/enterprise-reengineering`:
+  - [x] `04cc9d8` `fix(dashboard): canonicalize market-data routing, store identity, and watermarks`
+  - [x] `42e4928` `fix(cache): bound persistent cache worker resources, epoch gating, and async GEX cache I/O`
+  - [x] `37ca5fd` `fix(gex): harden persistence epochs, async invalidation, and atomic replacement`
+  - [x] `7f08286` `fix(heatmap): preserve depth history across pause overflow with explicit discontinuities and bounded replay`
+- [x] Complete the 11-command workspace quality gate with `RUSTFLAGS="-D warnings"` in default and `--all-features` configurations: 631 passed, 0 failed, 11 ignored; 6 doctests; 9 core + 27 catalog `.ind` sources; `Cargo.lock` and `indicator-engine/` unchanged.
+- [ ] **M9B — End-to-end market-data backpressure (next):** bounded WS channel priority/coalescing/resync policy in `exchange/src/adapter/ws.rs`; critical control/state events remain distinct from high-rate coalescible depth/trade events; drops signal gaps or resync instead of silent desynchronization; deterministic concurrency tests pass under both default features and `--all-features`.
+- [ ] **M9C — Release and replay benchmarks (after M9B):** re-run existing `exchange` and `data` release benchmarks; add end-to-end `TickerStore` + `StreamIndex` routing + depth/trade/kline bursts + GEX replay benchmarks with median/p95/p99 latency, throughput, frame-budget impact and memory footprint; record in [BENCHMARKS.md](BENCHMARKS.md) and mark M9 Done.
 
 ### Milestone 10 — detailed checklist (Planned)
 
-- [ ] Benchmark `TickerStore` ingest, retention budgets, `MarketPolicy` sync and
-      `StreamIndex` subscriber routing against the pre-merge baseline.
-- [ ] Tune depth/trade retention and budget enforcement from measured results.
+- [ ] Perform fresh discovery across the post-M8/M9A codebase (`data/src/store/`, `src/docking/`, `src/widget/chart/`, `src/screen/dashboard/pane.rs`, `src/connector/fetcher.rs`, `exchange/src/adapter/hub/*`).
+- [ ] Identify and implement high-impact modularization, generalization and extensibility improvements for overlays, rendering pipelines, indicators, exchange adapters, `TickerStore`/`MarketData`, aggregation, persistence and visualizations while preserving contracts and upstream mergeability.
+- [ ] Extend this roadmap with additional milestones uncovered during M10 discovery.
 
 ### Milestone 11 — detailed checklist (Planned)
 
-- [ ] Run CI quality gates on all hosting platforms.
-- [ ] Finalize release checklist, runbooks and architecture/ADR consolidation.
+- [ ] Update [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [BENCHMARKS.md](BENCHMARKS.md) and this roadmap.
+- [ ] Re-run the isolated `git merge-tree --write-tree` simulation against `upstream/main` at `1db6b67` (tag `v0.9.1`) and refresh [UPSTREAM.md](UPSTREAM.md).
+- [ ] Verify functional compatibility with `origin/develop` and `upstream/main` at `1db6b67` (tag `v0.9.1`), and document automated versus manual verification clearly.
+- [ ] Verify toggle/all-feature builds and non-Windows compilation of docking guards.
+- [ ] Run the complete 11-command CI quality gate (`fmt`, default/all-features check, clippy `-D warnings`, workspace test, workspace `--doc`, indicator `core` + `catalog` validation) and multi-platform release checks.
+- [ ] Finalize release checklist and runbooks; remove or archive root `TODO.md` before the final PR if not meant to stay.
 
 ## Decisions
 
@@ -228,12 +236,12 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [UPSTRE
 - Post-M7: port upstream `KlineChart` rewrite features (presets, catalog browser, multi-ticker
   Time and Sales, shader heatmap studies) and add fuzz/property-test suites.
 - Post-M7: verify the CI quality gate on all hosting-platform runners.
-- Post-M8 (M9): refresh the isolated upstream merge-tree report and ADRs now that the
-  branch includes `af06eb9` (`TickerStore`/`MarketData`).
-- Post-M8 (M9): confirm metadata refresh invalidates `StreamCache::market_streams` and
+- Post-M9A (M11): refresh the isolated upstream merge-tree report and ADRs against
+  `upstream/main` at `1db6b67` (tag `v0.9.1`).
+- Post-M9A: confirm metadata refresh invalidates `StreamCache::market_streams` and
   `MarketPolicy` when trade-ticker resolution changes.
-- Post-M8 (M9): validate native popout docking/redocking paths and non-Windows builds.
-- Post-M8 (M9): upstream `af06eb9` has no `Deferred<T>` type; revisit if upstream adds one.
+- Post-M9A: validate native popout docking/redocking paths and non-Windows builds.
+- Post-M9A: upstream `af06eb9` has no `Deferred<T>` type; revisit if upstream adds one.
 
 ## Change log
 
@@ -268,3 +276,10 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [UPSTRE
   four `src/` conflicts and reconciled `TickerStore`/`MarketData` with `StreamIndex`,
   `StreamCache` and `src/app/` handlers; updated AS-IS/TO-BE architecture and Phase II
   roadmap (M8 Done, M9–M11 Planned).
+- 2026-12-26 — M9A done & verified: approved commits `04cc9d8`, `42e4928`, `37ca5fd`,
+  `7f08286` passed the 11-command workspace quality gate with `RUSTFLAGS="-D warnings"`
+  in default and `--all-features` (631 passed, 0 failed, 11 ignored; 6 doctests; 9 core +
+  27 catalog `.ind` sources; `Cargo.lock` and `indicator-engine/` unchanged). M9 is In
+  progress: M9B end-to-end market-data backpressure next, then M9C release and replay
+  benchmarks; M10 deep architectural re-engineering; M11 final qualification and upstream
+  compatibility against `upstream/main` at `1db6b67` (tag `v0.9.1`).
