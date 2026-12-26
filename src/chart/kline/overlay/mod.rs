@@ -1,5 +1,6 @@
 //! FlowDepth overlays rendered on top of the upstream kline chart canvas.
 
+pub(super) mod bubbles;
 pub(crate) mod gex;
 pub(crate) mod session_profile;
 pub(crate) mod vwap;
