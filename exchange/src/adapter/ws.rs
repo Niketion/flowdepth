@@ -3106,6 +3106,329 @@ mod bounded_tests {
         .expect("io task must close the transport");
         assert!(closed);
     }
+
+    const WS_BENCH_MARKETS: [&str; 8] = [
+        "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "ADAUSDT", "AVAXUSDT", "DOGEUSDT",
+    ];
+    const WS_BENCH_FILL_ROUNDS: usize = 53;
+    const WS_BENCH_REFILL_SLOTS: usize = 3;
+    const WS_BENCH_RAW_FRAME_BYTES: usize = 256;
+    const WS_BENCH_RAW_SMALL_OVERFLOW: usize = 16;
+    const WS_BENCH_RAW_LARGE_DIVISOR: usize = 64;
+    const WS_BENCH_RAW_LARGE_OVERFLOW: usize = 4;
+
+    #[derive(Clone, Copy)]
+    struct WsBenchCycleStats {
+        event_sends: usize,
+        drained_events: usize,
+        event_stats: EventQueueStats,
+        raw_slot_sent: usize,
+        raw_slot_full: usize,
+        raw_slot_peak: usize,
+        raw_byte_sent: usize,
+        raw_byte_full: usize,
+        raw_byte_peak: usize,
+    }
+
+    fn run_ws_backpressure_cycle() -> WsBenchCycleStats {
+        let infos: Vec<TickerInfo> = WS_BENCH_MARKETS
+            .iter()
+            .map(|symbol| ticker_info(symbol))
+            .collect();
+        let depth_streams: Vec<StreamKind> = infos.iter().map(|info| depth_stream(*info)).collect();
+        let kline_streams: Vec<StreamKind> = infos.iter().map(|info| kline_stream(*info)).collect();
+        let trade_streams: Vec<StreamKind> =
+            infos.iter().map(|info| trades_stream(*info)).collect();
+
+        let (mut tx, mut rx) = event_channel();
+        let mut event_sends = 0usize;
+
+        // Depth burst: 8 markets x 4 snapshots (1 delivered + 3 coalesced each).
+        for (market_index, stream) in depth_streams.iter().enumerate() {
+            for update in 0..4u64 {
+                let depth = depth_with_bid(100.0 + market_index as f64 + update as f64);
+                let _ = tx.send(depth_event(*stream, 100 + update, &depth));
+                event_sends += 1;
+            }
+        }
+
+        // Kline burst: 8 markets x 4 buckets x 2 updates (same bucket coalesces).
+        for stream in &kline_streams {
+            for bucket in 0..4u64 {
+                for _ in 0..2 {
+                    let _ = tx.send(Event::KlineReceived(
+                        *stream,
+                        kline(100 + bucket, 1.0 + bucket as f64),
+                    ));
+                    event_sends += 1;
+                }
+            }
+        }
+
+        // Trade burst: 8 markets x 4 batches of 4 trades (first delivered, rest merge).
+        for stream in &trade_streams {
+            for batch in 0..4u64 {
+                let trades = (0..4u64)
+                    .map(|offset| trade(batch * 4 + offset + 1, 1_000 + batch * 10 + offset))
+                    .collect::<Vec<_>>();
+                let _ = tx.send(trades_event(*stream, 2_000 + batch, trades));
+                event_sends += 1;
+            }
+        }
+
+        // Orderflow burst: book deltas plus single normalized trades per ticker.
+        for (market_index, info) in infos.iter().enumerate() {
+            for delta in 0..4u64 {
+                let _ = tx.send(Event::OrderFlow(OrderFlowEvent::BookDelta(book_delta(
+                    *info,
+                    1 + delta,
+                    3_000 + market_index as u64 * 10 + delta,
+                ))));
+                event_sends += 1;
+            }
+            for trade_index in 0..3u64 {
+                let _ = tx.send(Event::OrderFlow(OrderFlowEvent::Trade(normalized_trade(
+                    *info,
+                    trade_index + 1,
+                    4_000 + market_index as u64 * 10 + trade_index,
+                ))));
+                event_sends += 1;
+            }
+        }
+
+        // Fill the event queue to capacity with distinct kline timestamps; each
+        // timestamp is updated twice so the second update coalesces.
+        for round in 0..WS_BENCH_FILL_ROUNDS as u64 {
+            for stream in &kline_streams {
+                for _ in 0..2 {
+                    let _ = tx.send(Event::KlineReceived(*stream, kline(1_000 + round, 2.0)));
+                    event_sends += 1;
+                }
+            }
+        }
+
+        // Saturated orderflow recovery: with the queue full, each new book
+        // delta sheds that ticker's queued deltas and emits an explicit Gap.
+        for (market_index, info) in infos.iter().enumerate() {
+            if market_index > 0 {
+                for slot in 0..WS_BENCH_REFILL_SLOTS as u64 {
+                    let _ = tx.send(Event::KlineReceived(
+                        kline_streams[0],
+                        kline(5_000 + market_index as u64 * 10 + slot, 3.0),
+                    ));
+                    event_sends += 1;
+                }
+            }
+            let outcome = tx.send(Event::OrderFlow(OrderFlowEvent::BookDelta(book_delta(
+                *info,
+                100 + market_index as u64,
+                9_000 + market_index as u64,
+            ))));
+            assert_eq!(outcome, SendOutcome::Overflow);
+            event_sends += 1;
+        }
+
+        let event_stats = tx.stats();
+        let drained = drain_events(&mut rx);
+        let drained_events = drained.len();
+        std::hint::black_box(drained_events);
+
+        let (mut raw_tx, mut raw_rx) =
+            raw_frame_channel(RAW_FRAME_QUEUE_CAPACITY, RAW_FRAME_QUEUE_BYTE_CAPACITY);
+        let mut raw_slot_sent = 0usize;
+        let mut raw_slot_full = 0usize;
+        for index in 0..RAW_FRAME_QUEUE_CAPACITY + WS_BENCH_RAW_SMALL_OVERFLOW {
+            let mut payload = vec![0u8; WS_BENCH_RAW_FRAME_BYTES];
+            payload[0] = index as u8;
+            match raw_tx.try_send(Ok(payload)) {
+                RawTrySend::Sent => raw_slot_sent += 1,
+                RawTrySend::Full(_) => raw_slot_full += 1,
+                RawTrySend::Closed => panic!("raw frame queue closed unexpectedly"),
+            }
+        }
+        let raw_slot_peak = raw_slot_sent.min(RAW_FRAME_QUEUE_CAPACITY);
+        let mut drained_raw_bytes = 0usize;
+        while let Some(frame) = raw_rx.try_recv() {
+            drained_raw_bytes += frame.expect("raw frame").len();
+        }
+        std::hint::black_box(drained_raw_bytes);
+
+        let large_frame_bytes = RAW_FRAME_QUEUE_BYTE_CAPACITY / WS_BENCH_RAW_LARGE_DIVISOR;
+        let large_frames_fit = RAW_FRAME_QUEUE_BYTE_CAPACITY / large_frame_bytes;
+        let mut raw_byte_sent = 0usize;
+        let mut raw_byte_full = 0usize;
+        for _ in 0..large_frames_fit + WS_BENCH_RAW_LARGE_OVERFLOW {
+            match raw_tx.try_send(Ok(vec![0u8; large_frame_bytes])) {
+                RawTrySend::Sent => raw_byte_sent += 1,
+                RawTrySend::Full(_) => raw_byte_full += 1,
+                RawTrySend::Closed => panic!("raw frame queue closed unexpectedly"),
+            }
+        }
+        let raw_byte_peak = raw_byte_sent * large_frame_bytes;
+        while let Some(frame) = raw_rx.try_recv() {
+            std::hint::black_box(frame.expect("raw frame").len());
+        }
+
+        WsBenchCycleStats {
+            event_sends,
+            drained_events,
+            event_stats,
+            raw_slot_sent,
+            raw_slot_full,
+            raw_slot_peak,
+            raw_byte_sent,
+            raw_byte_full,
+            raw_byte_peak,
+        }
+    }
+
+    fn ws_bench_percentile(sorted: &[f64], fraction: f64) -> f64 {
+        if sorted.is_empty() {
+            return 0.0;
+        }
+        let last = sorted.len() - 1;
+        let index = ((last as f64) * fraction).round() as usize;
+        sorted[index.min(last)]
+    }
+
+    fn ws_bench_format_latency(ns: f64) -> String {
+        if ns >= 1_000_000.0 {
+            format!("{:.2} ms", ns / 1_000_000.0)
+        } else if ns >= 1_000.0 {
+            format!("{:.2} us", ns / 1_000.0)
+        } else {
+            format!("{ns:.1} ns")
+        }
+    }
+
+    fn ws_bench_format_rate(rate: f64) -> String {
+        if rate >= 1e9 {
+            format!("{:.2} G/s", rate / 1e9)
+        } else if rate >= 1e6 {
+            format!("{:.2} M/s", rate / 1e6)
+        } else if rate >= 1e3 {
+            format!("{:.2} K/s", rate / 1e3)
+        } else {
+            format!("{rate:.0} /s")
+        }
+    }
+
+    #[test]
+    #[ignore = "release replay benchmark; run with --ignored --nocapture"]
+    fn ws_backpressure_replay_benchmark() {
+        let first = run_ws_backpressure_cycle();
+        assert_eq!(first.event_stats.coalesced_depth, 24);
+        assert_eq!(first.event_stats.coalesced_kline, 32 + 424);
+        assert_eq!(first.event_stats.coalesced_trade_batches, 24);
+        assert_eq!(first.event_stats.orderflow_gaps, 8);
+        assert_eq!(first.event_stats.overflow_resyncs, 8);
+        assert_eq!(first.event_stats.high_water_mark, EVENT_QUEUE_CAPACITY);
+        assert_eq!(first.drained_events, 509);
+        assert_eq!(first.raw_slot_sent, RAW_FRAME_QUEUE_CAPACITY);
+        assert_eq!(first.raw_slot_full, WS_BENCH_RAW_SMALL_OVERFLOW);
+        assert_eq!(first.raw_slot_peak, RAW_FRAME_QUEUE_CAPACITY);
+        assert_eq!(first.raw_byte_sent, 64);
+        assert_eq!(first.raw_byte_full, WS_BENCH_RAW_LARGE_OVERFLOW);
+        assert_eq!(first.raw_byte_peak, RAW_FRAME_QUEUE_BYTE_CAPACITY);
+
+        let warmup_start = std::time::Instant::now();
+        let mut warmup_ops = 0usize;
+        while warmup_start.elapsed() < std::time::Duration::from_millis(20) && warmup_ops < 500 {
+            std::hint::black_box(run_ws_backpressure_cycle());
+            warmup_ops += 1;
+        }
+
+        let mut probe_iters = 1usize;
+        let per_op_ns = loop {
+            let start = std::time::Instant::now();
+            for _ in 0..probe_iters {
+                std::hint::black_box(run_ws_backpressure_cycle());
+            }
+            let elapsed = start.elapsed().as_nanos() as f64;
+            if elapsed >= 1_000_000.0 || probe_iters >= 1 << 12 {
+                break (elapsed / probe_iters as f64).max(1.0);
+            }
+            probe_iters = (probe_iters * 2).min(1 << 12);
+        };
+        let samples = if per_op_ns > 25_000_000.0 { 15 } else { 21 };
+        let iters_per_sample = ((8_000_000.0 / per_op_ns).ceil() as usize).clamp(1, 1 << 12);
+        let mut latencies = Vec::with_capacity(samples);
+        for _ in 0..samples {
+            let start = std::time::Instant::now();
+            for _ in 0..iters_per_sample {
+                std::hint::black_box(run_ws_backpressure_cycle());
+            }
+            let elapsed = start.elapsed().as_nanos() as f64;
+            latencies.push(elapsed / iters_per_sample as f64);
+        }
+        latencies.sort_by(|left, right| left.total_cmp(right));
+        let median = ws_bench_percentile(&latencies, 0.5);
+        let p95 = ws_bench_percentile(&latencies, 0.95);
+        let p99 = ws_bench_percentile(&latencies, 0.99);
+        let total_items = first.event_sends
+            + first.raw_slot_sent
+            + first.raw_slot_full
+            + first.raw_byte_sent
+            + first.raw_byte_full;
+        let throughput = total_items as f64 * 1e9 / median;
+
+        println!("ws_backpressure_replay_benchmark");
+        println!(
+            "latency is per full replay cycle; throughput counts event-queue sends plus raw-frame send attempts"
+        );
+        println!(
+            "{:<32} {:>10} {:>10} {:>10} {:>12} {:>10} {:>12} {:>9} {:>9}",
+            "case",
+            "median",
+            "p95",
+            "p99",
+            "throughput",
+            "queue_hwm",
+            "co_d/k/t",
+            "of_gaps",
+            "overflow"
+        );
+        println!(
+            "{:<32} {:>10} {:>10} {:>10} {:>12} {:>10} {:>12} {:>9} {:>9}",
+            "depth+kline+trade+orderflow",
+            ws_bench_format_latency(median),
+            ws_bench_format_latency(p95),
+            ws_bench_format_latency(p99),
+            ws_bench_format_rate(throughput),
+            first.event_stats.high_water_mark,
+            format!(
+                "{}/{}/{}",
+                first.event_stats.coalesced_depth,
+                first.event_stats.coalesced_kline,
+                first.event_stats.coalesced_trade_batches
+            ),
+            first.event_stats.orderflow_gaps,
+            first.event_stats.overflow_resyncs,
+        );
+        println!(
+            "  event_queue sends={} drained_events={} coalesced_depth={} coalesced_kline={} coalesced_trade_batches={} orderflow_gaps={} overflow_resyncs={} high_water_mark={}",
+            first.event_sends,
+            first.drained_events,
+            first.event_stats.coalesced_depth,
+            first.event_stats.coalesced_kline,
+            first.event_stats.coalesced_trade_batches,
+            first.event_stats.orderflow_gaps,
+            first.event_stats.overflow_resyncs,
+            first.event_stats.high_water_mark,
+        );
+        println!(
+            "  raw_frame_queue slot_capacity={} byte_capacity={} slot_sent={} slot_full={} slot_hwm={} byte_sent={} byte_full={} byte_hwm={} raw_peak_bytes={}",
+            RAW_FRAME_QUEUE_CAPACITY,
+            RAW_FRAME_QUEUE_BYTE_CAPACITY,
+            first.raw_slot_sent,
+            first.raw_slot_full,
+            first.raw_slot_peak,
+            first.raw_byte_sent,
+            first.raw_byte_full,
+            first.raw_byte_peak,
+            first.raw_byte_peak,
+        );
+    }
 }
 
 #[cfg(all(test, feature = "unbounded-channel"))]

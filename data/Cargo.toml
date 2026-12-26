@@ -34,3 +34,7 @@ keyring = { version = "3.6.3", default-features = false, features = ["linux-nati
 [[bench]]
 name = "domain_hotpaths"
 harness = false
+
+[[bench]]
+name = "e2e_replay"
+harness = false

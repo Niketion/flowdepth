@@ -565,6 +565,41 @@ impl Dashboard {
         self.layout_id
     }
 
+    #[cfg(test)]
+    pub(crate) fn stream_cache_dirty_flags(&self) -> (bool, bool, bool) {
+        self.stream_cache
+            .lock()
+            .expect("stream cache")
+            .dirty_flags()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn subscriber_count_for_bench(&self, stream: &StreamKind) -> usize {
+        self.stream_index.subscribers(stream).len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn last_live_watermark_count_for_bench(&self) -> usize {
+        self.last_live_t.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_backfill_count_for_bench(&self) -> usize {
+        self.pending_backfills.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_disconnect_present_for_bench(&self) -> bool {
+        self.pending_disconnect.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reset_backfill_bench_state(&mut self) {
+        self.pending_backfills.clear();
+        self.backfill_handles.clear();
+        self.pending_disconnect = None;
+    }
+
     pub fn from_config(
         panes: Configuration<pane::State>,
         popout_windows: Vec<(Configuration<pane::State>, WindowSpec)>,

@@ -2,6 +2,8 @@
 
 mod app;
 mod audio;
+#[cfg(test)]
+mod bench_replay;
 mod chart;
 #[cfg(test)]
 mod config_verification;

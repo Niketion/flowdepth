@@ -473,6 +473,8 @@ impl Drop for ByteReservation {
 
 struct WorkerShared {
     reserved_bytes: AtomicUsize,
+    #[cfg(test)]
+    peak_reserved_bytes: AtomicUsize,
     max_bytes: usize,
     queue_capacity: usize,
     last_warnings: Mutex<BTreeMap<&'static str, Instant>>,
@@ -495,6 +497,8 @@ impl WorkerShared {
                 .compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
             {
+                #[cfg(test)]
+                self.peak_reserved_bytes.fetch_max(next, Ordering::AcqRel);
                 return Some(ByteReservation {
                     shared: Arc::clone(self),
                     bytes,
@@ -550,6 +554,8 @@ impl CacheWorker {
         let (sender, receiver) = mpsc::sync_channel::<CacheJob>(capacity);
         let shared = Arc::new(WorkerShared {
             reserved_bytes: AtomicUsize::new(0),
+            #[cfg(test)]
+            peak_reserved_bytes: AtomicUsize::new(0),
             max_bytes,
             queue_capacity: capacity,
             last_warnings: Mutex::new(BTreeMap::new()),
@@ -717,6 +723,86 @@ impl Drop for CacheWorker {
 impl WorkerShared {
     fn reserved_bytes_for_test(&self) -> usize {
         self.reserved_bytes.load(Ordering::Acquire)
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn bump_cache_epoch_for_bench() -> u64 {
+    bump_cache_epoch()
+}
+
+#[cfg(test)]
+fn cache_enqueue_error_label(error: CacheEnqueueError) -> &'static str {
+    match error {
+        CacheEnqueueError::Full => "Full",
+        CacheEnqueueError::BudgetFull => "BudgetFull",
+        CacheEnqueueError::Closed => "Closed",
+        CacheEnqueueError::StaleEpoch => "StaleEpoch",
+    }
+}
+
+/// Test-only handle around the real production `CacheWorker` for the M9C
+/// application replay benchmark. It exposes bounded enqueue, control enqueue
+/// and reservation telemetry without changing production visibility.
+#[cfg(test)]
+pub(crate) struct CacheWorkerBenchHandle {
+    worker: CacheWorker,
+}
+
+#[cfg(test)]
+impl CacheWorkerBenchHandle {
+    pub(crate) fn spawn(
+        queue_capacity: usize,
+        max_bytes: usize,
+        thread_name: &'static str,
+    ) -> Result<Self, String> {
+        CacheWorker::spawn_with_limits(queue_capacity, max_bytes, thread_name)
+            .map(|worker| Self { worker })
+    }
+
+    pub(crate) fn queue_capacity(&self) -> usize {
+        self.worker.shared.queue_capacity
+    }
+
+    pub(crate) fn reserved_bytes(&self) -> usize {
+        self.worker.shared.reserved_bytes_for_test()
+    }
+
+    pub(crate) fn peak_reserved_bytes(&self) -> usize {
+        self.worker
+            .shared
+            .peak_reserved_bytes
+            .load(Ordering::Acquire)
+    }
+
+    pub(crate) fn try_enqueue_write(
+        &self,
+        operation: &'static str,
+        payload_bytes: usize,
+        epoch: Option<u64>,
+        task: Box<dyn FnOnce() + Send + 'static>,
+    ) -> Result<(), &'static str> {
+        self.worker
+            .try_enqueue_job(
+                operation,
+                payload_bytes,
+                epoch,
+                JobCancellation::Write,
+                task,
+            )
+            .map_err(cache_enqueue_error_label)
+    }
+
+    pub(crate) async fn enqueue_control(
+        &self,
+        operation: &'static str,
+        epoch: Option<u64>,
+        task: Box<dyn FnOnce() + Send + 'static>,
+    ) -> Result<(), &'static str> {
+        self.worker
+            .enqueue_control_job(operation, epoch, task)
+            .await
+            .map_err(cache_enqueue_error_label)
     }
 }
 
