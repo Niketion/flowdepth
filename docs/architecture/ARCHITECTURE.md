@@ -1,16 +1,18 @@
 # Flowdepth Architecture
 
-Status: Phase II M9–M11 complete on Windows x64 (branch
-`refactor/enterprise-reengineering`, commit `49fd1e3`; realigned with
-`origin/develop` at `af06eb9` by merge commit `338343f`; upstream reference
-`upstream/main` at `1db6b67`, tag `v0.9.1`). Cross-platform CI is configured in
-`.github/workflows/refactor-ci.yml`. This document describes the implemented
-architecture, the upstream isolation boundary, and the measured size reductions
-against the baseline (`931e6bd`).
+Status: Phase II M9–M11.1 implemented on Windows x64 (branch
+`refactor/enterprise-reengineering`, commit `3d63d7c`; M11.1 Tasks 1–7 verified,
+Task 8 local qualification complete with final cross-platform CI pending;
+realigned with `origin/develop` at `af06eb9` by merge commit `338343f`; upstream
+reference `upstream/main` at `1db6b67`, tag `v0.9.1`). Cross-platform CI is
+configured in `.github/workflows/refactor-ci.yml`; `.github/workflows/develop-ci.yml`
+runs default-features Clippy, tests, and doctests alongside all-features steps.
+This document describes the implemented architecture, the upstream isolation
+boundary, and the measured size reductions against the baseline (`931e6bd`).
 
 Related documents:
 
-- [ADR.md](ADR.md) — accepted architecture decisions (M1–M11).
+- [ADR.md](ADR.md) — accepted architecture decisions (M1–M11.1).
 - [UPSTREAM.md](UPSTREAM.md) — isolated upstream merge simulation and compatibility report.
 - [ROADMAP.md](ROADMAP.md) — milestone tracker, decisions and change log.
 - [BENCHMARKS.md](BENCHMARKS.md) — reproducible release benchmark baseline, comparisons and replay benchmarks.
@@ -126,7 +128,14 @@ Data flow summary:
    heartbeat-preserving backpressure timeout, sends non-blocking `OpCode::Ping`,
    guards child I/O tasks with `AbortOnDrop`, and delivers parsed events through
    a per-event bounded `EventQueue` (`unbounded-channel` remains a documented
-   opt-in). Sessions parse messages with the streaming `DeOrder` visitor for
+   opt-in). M11.1 keeps the strict `queue.len() <= slot_capacity` invariant,
+   bounds `BookDelta` levels and truncates disconnect reasons, preserves
+   flap/quality signal through lossless compaction, uses `capacity_waker` +
+   `send_critical_async` with a bounded connected critical wait that preserves
+   heartbeat liveness, and isolates Binance multi-market raw orderflow trades
+   per ticker (global cap, isolated shedding/gap markers, zero-alloc homogeneous
+   fast path, mixed-batch partitioning, guaranteed multi-market `Reconnect`
+   delivery). Sessions parse messages with the streaming `DeOrder` visitor for
    depth and batch trades every 33.3 ms (`ADAPTER_TICK_INTERVAL`).
 3. `Flowsurface::update` is a small dispatcher in `src/main.rs`; handlers in
    `src/app/` process message families. `MarketWsEvent` handling updates
@@ -139,17 +148,27 @@ Data flow summary:
    retention, kline state and coverage) current. `MarketPolicy` merges depth
    retention with `max`. `Dashboard` then pull-syncs subscribed panes from the
    store through `StreamIndex`; `dashboard/backfill.rs` tracks canonical backfill
-   watermarks and trade-history fetches merge through `LiveTradeCursor`.
+   watermarks and trade-history fetches merge through `LiveTradeCursor`. Depth
+   coalescing/resync propagates `Event::DepthDiscontinuous { stream, time, depth,
+   reason }` (`Coalesced`/`Resynced`) through `DepthSyncMachine::take_resynced`,
+   `TickerStore::mark_depth_discontinuity`, and both `Heatmap` and
+   `ShaderHeatmap` panes; `ShaderHeatmap`/`GridRing` clear gap columns.
 6. Pane ticks and actions produce fetch requests. `connector::fetcher`
    (`format.rs`, `policy.rs`) reads and writes the redb cache through the
    bounded persistent cache worker (`CACHE_WORKER_QUEUE_CAPACITY`, byte budget,
    `Notify` + `Semaphore` control invalidation, epoch gating, panic isolation,
-   shutdown drain, zero direct UI redb calls), fetches missing ranges from REST
+   explicit `shutdown_with_timeout`/`flush_with_timeout` with
+   `CACHE_WORKER_SHUTDOWN_TIMEOUT = 3s` wired on exit, restart, startup exit and
+   post-`daemon.run()`, zero direct UI redb calls), fetches missing ranges from REST
    or archives, and writes validated buckets back.
 7. The 16 ms tick runs connectivity sync, GEX fetch scheduling, startup checks,
    iceberg garbage collection and `Dashboard::tick` (including cached policy
    sync); unchanged stream/consumer/policy lists come from the dirty-flag cache.
-   `IcebergDetectorRegistry` matches canonical tickers with retargeting.
+   `IcebergDetectorRegistry` matches canonical tickers with retargeting. GEX
+   async cache loads track `CacheLoadState` (`NotRequested`/`Loading`/`Loaded`/
+   `LoadedEmpty`/`TemporaryFailure`) with typed `CacheReadError`, bounded
+   exponential backoff retries driven from `take_cache_load_requests(now)`, and
+   stale-epoch/invalidation protection.
 8. Rendering uses iced widgets, canvas programs with caches, and the custom wgpu
    pipeline for `HeatmapShader` (WGSL shaders under
    `src/widget/chart/heatmap/shaders/`). `HistoricalDepth` tracks discontinuities
@@ -168,24 +187,35 @@ Data flow summary:
   Raw frames are bounded by `RAW_FRAME_QUEUE_CAPACITY = 512` slots and an
   `8 MiB` byte cap with empty-queue oversized-frame admission. Backpressure
   preserves heartbeats through a heartbeat-preserving timeout and non-blocking
-  `OpCode::Ping`. Parsed events pass through a per-event bounded `EventQueue`;
-  `unbounded-channel` is a documented opt-in.
+  `OpCode::Ping`. Parsed events pass through a per-event bounded `EventQueue`
+  with `queue.len() <= slot_capacity`, bounded `BookDelta`/disconnect payloads,
+  lossless compaction, `capacity_waker` + `send_critical_async`, and a bounded
+  connected critical wait that keeps heartbeats alive; `unbounded-channel` is a
+  documented opt-in. Binance multi-market raw orderflow trades use isolated
+  per-ticker buffers and mixed-batch partitioning.
 - `exchange` HTTP adapters use a per-venue worker task with a bounded command
   channel (128) and `oneshot` replies. Rate limiting is per venue.
 - Historical fetches run through `Task::perform` (tokio). Persistent cache work
   runs through the event-driven bounded cache worker: `CACHE_WORKER_QUEUE_CAPACITY`,
   a byte budget, `Notify` + `Semaphore` control invalidation, epoch gating,
-  panic isolation and shutdown drain. The async executor does not run blocking
+  panic isolation, and explicit `shutdown_with_timeout`/`flush_with_timeout`
+  with `CACHE_WORKER_SHUTDOWN_TIMEOUT = 3s` on exit, restart, startup exit and
+  post-`daemon.run()` lifecycle paths. The async executor does not run blocking
   redb I/O.
 - GEX snapshot saves are debounced (1,000 ms) behind a dirty revision. Persistence
   uses `(owner_id, epoch)` ownership, epoch-tagged fetches, non-blocking UI
   invalidation and cross-platform atomic replacement that preserves the prior
-  valid file. Snapshots use shared `Arc<RawOptionChainSnapshot>` handles.
+  valid file. Snapshots use shared `Arc<RawOptionChainSnapshot>` handles. Async
+  GEX cache loads use typed `CacheReadError` and `CacheLoadState` values with
+  bounded exponential backoff retries from `take_cache_load_requests(now)` and
+  stale-epoch/invalidation protection.
 - The heatmap tracks discontinuities explicitly in `HistoricalDepth` with an O(1)
   gap-bridging guard and bounded discontinuity history. Paused snapshots replay
   incrementally in timestamp order with `MAX_PAUSE_BUFFER_SNAPSHOTS = 2,048` and
-  `MAX_PAUSE_REPLAY_PER_STEP = 256`; depth-disconnect discontinuities propagate
-  downstream.
+  `MAX_PAUSE_REPLAY_PER_STEP = 256`. Depth coalescing/resync emits
+  `Event::DepthDiscontinuous` (`Coalesced`/`Resynced`), `TickerStore` marks the
+  discontinuity, and both `Heatmap` and `ShaderHeatmap` records mark the gap;
+  `ShaderHeatmap`/`GridRing` clear gap columns without bridging.
 - Background OS threads handle logger writes, startup cleanup, the bounded cache
   worker and the GEX persistence worker.
 
@@ -288,17 +318,17 @@ paths and scope-adjusted deviations:
 | Exchange depth sync | Duplicated in venue hubs | `exchange/src/adapter/depth_sync.rs` with `DepthSyncMachine` and `DepthSyncPolicy`; venue wire/sequence rules stay in policies |
 | Exchange interval parsing | Duplicated per venue | `exchange/src/adapter/timeframe_parse.rs` with explicit Bybit/MEXC alias tables |
 | Exchange dispatch | Repeated per-venue match arms | Macro-based dispatch in `exchange/src/adapter.rs`; shared `oi_request_limit`; `AdapterHandles` public surface unchanged |
-| WebSocket transport | Bounded event channel with drop telemetry | `exchange/src/adapter/ws.rs` bounds raw frames (`RAW_FRAME_QUEUE_CAPACITY = 512`, `8 MiB` byte cap, empty-queue oversized-frame admission), preserves heartbeats under backpressure, uses non-blocking `OpCode::Ping`, guards child I/O tasks with `AbortOnDrop`, and uses a per-event bounded `EventQueue` with documented `unbounded-channel` opt-in |
+| WebSocket transport | Bounded event channel with drop telemetry | `exchange/src/adapter/ws.rs` bounds raw frames (`RAW_FRAME_QUEUE_CAPACITY = 512`, `8 MiB` byte cap, empty-queue oversized-frame admission), enforces strict `queue.len() <= slot_capacity`, bounded `BookDelta` levels and truncated disconnect reasons, lossless flap/quality compaction, `capacity_waker` + `send_critical_async`, bounded connected critical wait preserving heartbeat liveness, per-ticker Binance orderflow trade isolation, and a per-event bounded `EventQueue` with documented `unbounded-channel` opt-in |
 | GEX domain | `data/src/chart/gex.rs` (4,458 lines) | `data/src/chart/gex/{mod,types,config,calc,metrics,flows,proxy,zones,tests}.rs` with full public re-exports |
 | Saved-state persistence | Mixed into `data/src/lib.rs` (1,787 lines) | `data/src/persistence/{mod,state_io,migration,cleanup,tests}.rs`; `data/src/lib.rs` is a 30-line facade |
 | Kline overlays | Inside `src/chart/kline.rs` (8,104 lines) | `src/chart/kline/overlay/{mod,gex,vwap,session_profile,bubbles}.rs`; `kline.rs` stays at its upstream path (4,660 lines) and uses shared viewport/mapping/render contexts |
 | Application shell | One large `Flowsurface::update` in `src/main.rs` (2,905 lines) | `src/app/{mod,market_events,tick,layout_window,modals}.rs`; `src/main.rs` is 1,526 lines; `update` remains a thin dispatcher |
 | Dashboard routing | Per-event pane scans and per-tick rebuilds | `src/screen/dashboard/{stream_index,streams,backfill}.rs`; `dashboard.rs` stays at its upstream path (4,372 lines) and writes to `MarketData` (`src/connector/market.rs`) backed by `TickerStore` (`data/src/store.rs`) |
 | Market state | Venue events handled directly per pane with fetcher cache only | Canonical identity across `StreamRouteKey` in `StreamIndex`, `Ticker`-keyed `TickerStore`, `MarketPolicy` depth retention `max` merge, `IcebergDetectorRegistry` canonical ticker match + retargeting, and canonical backfill watermarks; `StreamCache` caches metadata-aware streams, GEX consumers and `MarketPolicy` |
-| GEX connector | One `src/connector/gex.rs` (2,854 lines) | `src/connector/gex.rs` re-export facade (27 lines) plus `coordinator.rs`, `fetch.rs`, `persistence.rs` and test-only `tests.rs` |
-| Cache I/O | Synchronous redb calls in fetcher futures and UI clear | Event-driven bounded persistent cache worker in `src/connector/persistent_cache.rs` (`CACHE_WORKER_QUEUE_CAPACITY`, byte budget, `Notify` + `Semaphore` control invalidation, epoch gating, panic isolation, shutdown drain); zero direct UI redb calls; `src/connector/fetcher.rs` (2,533 lines) with `format.rs` and `policy.rs` extracted |
+| GEX connector | One `src/connector/gex.rs` (2,854 lines) | `src/connector/gex.rs` re-export facade (27 lines) plus `coordinator.rs`, `fetch.rs`, `persistence.rs` and test-only `tests.rs`; async cache loads track `CacheLoadState` with typed `CacheReadError`, bounded backoff retries and stale-epoch protection |
+| Cache I/O | Synchronous redb calls in fetcher futures and UI clear | Event-driven bounded persistent cache worker in `src/connector/persistent_cache.rs` (`CACHE_WORKER_QUEUE_CAPACITY`, byte budget, `Notify` + `Semaphore` control invalidation, epoch gating, panic isolation, explicit `shutdown_with_timeout`/`flush_with_timeout` with `CACHE_WORKER_SHUTDOWN_TIMEOUT = 3s`); zero direct UI redb calls; `src/connector/fetcher.rs` (2,533 lines) with `format.rs` and `policy.rs` extracted |
 | GEX snapshot persistence | Synchronous write in `update` | Atomic GEX persistence with `(owner_id, epoch)` ownership, epoch-tagged fetches, non-blocking UI invalidation and cross-platform atomic replacement preserving the prior valid file; coordinator owns dirty revision and completion message |
-| Charts / heatmap | Deep book clones and unbounded pause buffer | `HeatmapChart` stores bounded `Arc<Depth>` pause entries; `HistoricalDepth` tracks explicit discontinuities (O(1) gap-bridging guard, bounded history); incremental timestamp-ordered replay (`MAX_PAUSE_BUFFER_SNAPSHOTS = 2,048`, `MAX_PAUSE_REPLAY_PER_STEP = 256`); depth-disconnect discontinuities propagate downstream |
+| Charts / heatmap | Deep book clones and unbounded pause buffer | `HeatmapChart` stores bounded `Arc<Depth>` pause entries; `HistoricalDepth` tracks explicit discontinuities (O(1) gap-bridging guard, bounded history); incremental timestamp-ordered replay (`MAX_PAUSE_BUFFER_SNAPSHOTS = 2,048`, `MAX_PAUSE_REPLAY_PER_STEP = 256`); `Event::DepthDiscontinuous` propagates through `TickerStore::mark_depth_discontinuity` to both `Heatmap` and `ShaderHeatmap`, and `ShaderHeatmap`/`GridRing` clear gap columns |
 | Phase II modularization | Logic spread across dashboard, fetcher and overlay files | `dashboard/backfill.rs`, `fetcher/{format,policy}.rs` and `kline/overlay/bubbles.rs`; shared `oi_request_limit`; `KlineIndicator::ALL` catalog contract |
 
 ### 3.1 Size reductions against baseline
@@ -321,25 +351,35 @@ Baseline is `931e6bd` unless marked otherwise.
 | Correctness | Unit tests, characterization tests (`exchange/tests`, `data/tests`), deterministic concurrency/backpressure tests, workspace doctests |
 | Performance | Release microbenchmarks (`exchange/benches`, `data/benches`) and zero-dependency end-to-end replay benchmarks (`data/benches/e2e_replay.rs`) recorded in `BENCHMARKS.md`; GEX scenario ~2.2x faster than M3 before-state |
 | Compatibility | Saved-state v1 tests, `market.redb` schema 3 / `FSCACHE1` validation, template v1 limits, GEX snapshot schema 1, indicator catalog v1 and `.ind` CLI validation; `Cargo.lock` and `indicator-engine/` identical to `origin/develop` (`af06eb9`); upstream compatibility in [UPSTREAM.md](UPSTREAM.md) |
-| Maintainability | Cohesive Phase II modules (`dashboard/backfill.rs`, `fetcher/{format,policy}.rs`, `kline/overlay/bubbles.rs`), shared render contexts and `oi_request_limit`, `KlineIndicator::ALL` catalog contract, ADRs 01–13 and upstream seam inventory |
+| Maintainability | Cohesive Phase II modules (`dashboard/backfill.rs`, `fetcher/{format,policy}.rs`, `kline/overlay/bubbles.rs`), shared render contexts and `oi_request_limit`, `KlineIndicator::ALL` catalog contract, ADRs 01–15 and upstream seam inventory |
 | Operability | Logger levels, debug terminal, connectivity state machine, bounded cache worker, event-aware WebSocket backpressure, canonical backfill watermarks |
-| CI | [develop-ci.yml](../../.github/workflows/develop-ci.yml) quality job: fmt, default-features check, all-features check, clippy, all tests, doctests, core and catalog indicator validation; [.github/workflows/refactor-ci.yml](../../.github/workflows/refactor-ci.yml) quality-only cross-platform workflow (Ubuntu, Windows, macOS) configured for `refactor/**`; release procedure in [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) |
+| CI | [develop-ci.yml](../../.github/workflows/develop-ci.yml) quality job: fmt, default-features check, all-features check, default-features and all-features clippy/tests/doctests, core and catalog indicator validation; [.github/workflows/refactor-ci.yml](../../.github/workflows/refactor-ci.yml) quality-only cross-platform workflow (Ubuntu, Windows, macOS) configured for `refactor/**`; release procedure in [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) |
 
 ### 3.3 Known limitations
 
-- Phase II M9–M11 is complete on Windows x64. Linux and macOS CI are configured
-  in `.github/workflows/refactor-ci.yml` but were not executed locally;
-  Windows-only native popout docking guards require Linux/macOS CI verification.
+- Phase II M9–M11.1 is implemented on Windows x64. Task 1 CI fix verified green
+  on Linux `ubuntu-latest`, macOS `macos-15-intel` and Windows `windows-latest`
+  in `Refactor CI` run `52102695781`; the final post-M11.1 cross-platform
+  `Refactor CI` run is pending push and Windows-only native popout docking
+  guards require that final Linux/macOS verification.
 - No manual GUI smoke test was executed (per `AGENTS.md`). Automated validation
-  does not replace manual GUI testing or live API checks.
+  does not replace manual GUI testing or live API checks; manual checks include
+  native popout docking on Windows, live feed reconnect/backfill visuals,
+  heatmap/shader-heatmap visual gap rendering, and clean exit/restart with
+  persisted cache.
 - The branch has the same `Cargo.lock` and `indicator-engine/` as `origin/develop`
   (`af06eb9`). Against `upstream/main` (`1db6b67`, tag `v0.9.1`), the read-only
   merge-tree comparison reports 116 conflicting paths / 118 conflict notices, 3
-  more conflicting paths than `origin/develop` (113 / 115). All 3 added conflicts
-  are `CONFLICT (content)` in `exchange/Cargo.toml`, Bybit stream and MEXC
-  stream; see [UPSTREAM.md](UPSTREAM.md).
+  more conflicting paths than `origin/develop` (113 / 115); M11.1 introduces zero
+  new conflicts. All 3 added conflicts are `CONFLICT (content)` in
+  `exchange/Cargo.toml`, Bybit stream and MEXC stream; `Event::DepthReceived` is
+  kept unchanged in upstream adapters (`bybit`, `hyperliquid`, `okex`) to
+  minimize merge surface; see [UPSTREAM.md](UPSTREAM.md).
 - Backpressure is event-aware: raw frames are bounded at 512 slots / 8 MiB,
-  per-event queues are bounded, and `unbounded-channel` is a documented opt-in.
+  per-event queues keep the strict `queue.len() <= slot_capacity` invariant,
+  critical control delivery uses `send_critical_async` without starving
+  heartbeats, Binance multi-market raw orderflow is isolated per ticker, and
+  `unbounded-channel` is a documented opt-in.
 - Automated benchmark thresholds and fuzz/property-test suites are follow-ups;
   benchmarks currently provide recorded comparisons.
 

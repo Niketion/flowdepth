@@ -263,6 +263,61 @@ new dependencies, and Windows, Linux and macOS quality checks are configured in
 
 **Evidence.** `2cd9e24`, `4e91140`, `f37d22b`, `f3e989b`, `15453b9`, `49fd1e3`.
 
+## ADR-14 — Genuinely bounded WS critical queues and per-market orderflow isolation
+
+**Status:** Accepted (M11.1)
+
+**Context.** High-rate WebSocket events can exceed queue bounds or lose signal
+while critical control/state events must not be blocked by burst traffic.
+Binance multi-market raw orderflow batches can also mix markets or shed data
+without per-market gap markers.
+
+**Decision.** Keep the strict `queue.len() <= slot_capacity` invariant in
+`exchange/src/adapter/ws.rs`, bound `BookDelta` levels and truncate disconnect
+reasons, preserve flap/quality signal through lossless compaction, and add
+`capacity_waker` + `send_critical_async` with a bounded connected critical wait
+that preserves heartbeat liveness. Isolate Binance multi-market raw orderflow
+trades through per-ticker `TradeAdapter` buffers with a global cap, isolated
+shedding/gap markers, a zero-allocation homogeneous fast path, mixed-batch
+per-ticker partitioning, and guaranteed multi-market `Reconnect` delivery on
+disconnect.
+
+**Consequences.** Transport and event queues remain bounded under pressure,
+critical control/state delivery stays live without starving heartbeats, and
+multi-market orderflow trades cannot contaminate another market or lose their
+gap accounting. The `unbounded-channel` path remains an explicit opt-in.
+
+**Evidence.** `c2d2a46`, `fcf104f`.
+
+## ADR-15 — Explicit depth discontinuity propagation and bounded cache worker shutdown/recovery
+
+**Status:** Accepted (M11.1)
+
+**Context.** Depth coalescing and snapshot resync can hide gaps if discontinuities
+are not propagated to stored depth and rendered heatmaps. GEX cache loading and
+cache worker shutdown/restart also need explicit recovery and drain paths so
+transient failures or process lifecycle events cannot hang or lose consistency.
+
+**Decision.** Emit `Event::DepthDiscontinuous { stream, time, depth, reason }`
+with `DepthDiscontinuityReason::{Coalesced, Resynced}`, expose
+`DepthSyncMachine::take_resynced`, and propagate through
+`TickerStore::mark_depth_discontinuity` to both `Heatmap` and `ShaderHeatmap`
+(including `market_streams_disconnected` marking and `ShaderHeatmap`/`GridRing`
+gap-column clearing). For GEX cache loads, add typed `CacheReadError` and
+`CacheLoadState` (`NotRequested`/`Loading`/`Loaded`/`LoadedEmpty`/
+`TemporaryFailure`) with bounded exponential backoff retries from
+`take_cache_load_requests(now)` and stale-epoch/invalidation protection. Add
+explicit `&self` `shutdown_with_timeout` and `flush_with_timeout` on
+`CACHE_WORKER` with `CACHE_WORKER_SHUTDOWN_TIMEOUT = 3s`, wired on exit,
+restart, startup exit and post-`daemon.run()`.
+
+**Consequences.** Depth gaps are explicit end-to-end in stored depth and both
+heatmap renderers without bridging. GEX transient failures recover with bounded
+retries while stale results are rejected, and the cache worker drains or
+restarts within a bounded timeout without leaking reservations.
+
+**Evidence.** `e13d330`, `64ef482`, `4078fa9`.
+
 ## Supporting decisions
 
 | Area | Decision | Evidence |

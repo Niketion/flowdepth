@@ -1,14 +1,15 @@
 # Upstream Merge Simulation and Compatibility Report
 
-Status: M11 upstream compatibility report (evaluated 2026-12-26). Evaluated code
-revision: `refactor/enterprise-reengineering` at `49fd1e3`.
+Status: M11.1 upstream compatibility report (evaluated 2026-12-27). Evaluated code
+revision: `refactor/enterprise-reengineering` at `3d63d7c` (M11.1 re-verification;
+initial M11 evaluation was at `49fd1e3` on 2026-12-26).
 
 ## References and method
 
 | Ref | Commit | Role / merge base with `upstream/main` |
 | --- | --- | --- |
 | `origin/develop` | `af06eb9` | Sync base; merge base with `upstream/main`: `bc545fc` |
-| `refactor/enterprise-reengineering` | `49fd1e3` | Refactored branch; merge base with `upstream/main`: `bc545fc` |
+| `refactor/enterprise-reengineering` | `3d63d7c` | Refactored branch (M11.1 re-verification); merge base with `upstream/main`: `bc545fc` |
 | `upstream/main` | `1db6b67` (tag `v0.9.1`) | Sync target |
 
 The comparison was isolated and read-only. Commands ran without a checkout,
@@ -16,7 +17,7 @@ merge commit or index change:
 
 ```sh
 git merge-tree --write-tree --name-only origin/develop upstream/main
-git merge-tree --write-tree --name-only 49fd1e3 upstream/main
+git merge-tree --write-tree --name-only 3d63d7c upstream/main
 ```
 
 `git merge-tree --write-tree` writes only tree objects to the Git object store.
@@ -26,12 +27,14 @@ git merge-tree --write-tree --name-only 49fd1e3 upstream/main
 | Left side | Left commit | Merge tree OID | Exit | Conflicting paths | Conflict notices | Content | Add/add | Modify/delete | Other |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `origin/develop` | `af06eb9` | `b437ba219f3ffa1faa35deca3371c788577107f2` | 1 | 113 | 115 | 56 | 5 | 52 | 2 |
-| `refactor/enterprise-reengineering` | `49fd1e3` | `12b37480cccfac59159060c8aff8ca2a00cb64a5` | 1 | 116 | 118 | 59 | 5 | 52 | 2 |
+| `refactor/enterprise-reengineering` | `3d63d7c` | — | 1 | 116 | 118 | 59 | 5 | 52 | 2 |
 
-Comparison of `refactor/enterprise-reengineering` (`49fd1e3`) against
-`origin/develop` (`af06eb9`), both merged with `upstream/main` (`1db6b67`):
-+3 conflicting paths and +3 conflict notices. Both runs exit 1 because they
-conflict with `upstream/main`.
+The initial M11 evaluation at `49fd1e3` recorded merge tree OID
+`12b37480cccfac59159060c8aff8ca2a00cb64a5`. M11.1 re-verification at `3d63d7c`
+keeps 116 conflicting paths / 118 conflict notices vs `origin/develop`
+(`af06eb9`) 113 / 115: +3 conflicting paths and +3 conflict notices, zero new
+conflicts introduced by M11.1. Both runs exit 1 because they conflict with
+`upstream/main`.
 
 ### Newly introduced conflicts
 
@@ -43,9 +46,13 @@ Three conflicts are newly introduced. All three are `CONFLICT (content)`:
 | `exchange/src/adapter/hub/bybit/stream.rs` | `CONFLICT (content)` | M2 shared `timeframe_parse` |
 | `exchange/src/adapter/hub/mexc/stream.rs` | `CONFLICT (content)` | M2 shared `DepthSyncMachine` + `timeframe_parse` |
 
-Removed conflicts: 0.
+Removed conflicts: 0. M11.1 adds zero new conflicts.
 
-The M4–M10 modularizations add zero conflicts. These paths do not conflict today:
+Upstream adapters `bybit`, `hyperliquid` and `okex` keep `Event::DepthReceived`
+unchanged to minimize the merge surface; `Event::DepthDiscontinuous` is a
+typed seam used by the Flowdepth depth-continuity path.
+
+The M4–M11.1 modularizations add zero conflicts. These paths do not conflict today:
 
 - `src/chart/kline/overlay/*`
 - `src/screen/dashboard/{stream_index,streams,backfill}.rs`
@@ -64,8 +71,8 @@ around them, and keep the added Flowdepth modules in place.
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Lockfile | `git diff origin/develop..49fd1e3 -- Cargo.lock` | Empty (zero churn) |
-| Indicator engine | `git diff origin/develop..49fd1e3 -- indicator-engine/` | Empty (zero drift) |
+| Lockfile | `git diff origin/develop..3d63d7c -- Cargo.lock` | Empty (zero churn) |
+| Indicator engine | `git diff origin/develop..3d63d7c -- indicator-engine/` | Empty (zero drift) |
 
 The branch has the same `Cargo.lock` and `indicator-engine/` as `origin/develop`.
 `indicator-engine` remains upstream-shared and unchanged.
@@ -84,9 +91,12 @@ The branch has the same `Cargo.lock` and `indicator-engine/` as `origin/develop`
 
 ## Remaining platform-specific risks and limits
 
-- Linux and macOS CI are configured in `.github/workflows/refactor-ci.yml` but
-  were not executed locally. Local validation ran on Windows x64.
-- Windows-only native popout docking guards require Linux/macOS CI verification.
+- Task 1 cross-platform CI fix (`b75b742`) verified green on Linux `ubuntu-latest`,
+  macOS `macos-15-intel` and Windows `windows-latest` in `Refactor CI` run
+  `52102695781`; the final post-M11.1 `Refactor CI` run on `3d63d7c` is pending
+  push. Local final validation ran on Windows x64.
+- Windows-only native popout docking guards require final Linux/macOS CI
+  verification.
 - No manual GUI smoke test was executed (per `AGENTS.md`). Automated checks do
   not replace manual GUI testing or live API checks.
 
@@ -96,7 +106,9 @@ The branch has the same `Cargo.lock` and `indicator-engine/` as `origin/develop`
    `exchange/Cargo.toml`, `exchange/src/adapter/hub/bybit/stream.rs` and
    `exchange/src/adapter/hub/mexc/stream.rs`.
 2. Resolve the 113 pre-existing conflicts from `origin/develop` as the baseline;
-   this refactoring removes zero conflicts and adds three.
+   this refactoring removes zero conflicts and adds three (M11.1 adds zero new
+   conflicts; `Event::DepthReceived` stays unchanged in the upstream `bybit`,
+   `hyperliquid` and `okex` adapters).
 3. Keep added Flowdepth modules in place (`src/app/`, `src/connector/gex/`,
    `src/connector/fetcher/{format,policy}.rs`, `src/chart/kline/overlay/`,
    `src/screen/dashboard/{stream_index,streams,backfill}.rs`,

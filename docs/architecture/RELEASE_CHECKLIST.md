@@ -1,7 +1,7 @@
 # Release Qualification Checklist and Operational Runbook
 
-Status: M11-B release qualification pack for branch
-`refactor/enterprise-reengineering` at verified code commit `49fd1e3`.
+Status: M11.1 release qualification pack for branch
+`refactor/enterprise-reengineering` at verified code commit `3d63d7c`.
 Local qualification platform: Windows x64, `rustc 1.95.0`.
 
 Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md),
@@ -12,14 +12,15 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md),
 
 ### 1.1 Code quality and formatting
 
-- [x] `cargo fmt --all -- --check` passed on `49fd1e3` (Windows x64, `rustc 1.95.0`).
+- [x] `cargo fmt --all -- --check` passed on `3d63d7c` (Windows x64, `rustc 1.95.0`).
 - [x] `cargo clippy --workspace --all-targets --locked -- -D warnings` passed (default features).
 - [x] `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` passed (all features).
-- [x] Zero targeted `#[allow(...)]` regressions in `49fd1e3`.
+- [x] Zero targeted `#[allow(...)]` regressions in `3d63d7c`.
+- [x] `.github/workflows/develop-ci.yml` `quality` job hardened with default-features Clippy, tests, and doctests alongside the existing all-features steps, so PRs targeting `develop` run all bounded WebSocket tests.
 
 ### 1.2 Complete 11-command workspace quality gate
 
-Verified locally on `49fd1e3` (Windows x64, `rustc 1.95.0`) with
+Verified locally on `3d63d7c` (Windows x64, `rustc 1.95.0`) with
 `RUSTFLAGS="-D warnings"` as used by CI:
 
 | # | Command | Result |
@@ -29,8 +30,8 @@ Verified locally on `49fd1e3` (Windows x64, `rustc 1.95.0`) with
 | 3 | `cargo check --workspace --all-targets --all-features --locked` | Passed |
 | 4 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Passed |
 | 5 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Passed |
-| 6 | `cargo test --workspace --all-targets --locked` | 659 passed, 0 failed, 13 ignored |
-| 7 | `cargo test --workspace --all-targets --all-features --locked` | 647 passed, 0 failed, 12 ignored |
+| 6 | `cargo test --workspace --all-targets --locked` | 688 passed, 0 failed, 13 ignored |
+| 7 | `cargo test --workspace --all-targets --all-features --locked` | 667 passed, 0 failed, 12 ignored |
 | 8 | `cargo test --workspace --doc --locked` | 6 passed, 0 failed |
 | 9 | `cargo test --workspace --doc --all-features --locked` | 6 passed, 0 failed |
 | 10 | `cargo run --locked -p flowsurface-indicator-engine --bin flowsurface-indicator -- test data/indicators/sources --namespace core` | 9/9 passed |
@@ -38,16 +39,14 @@ Verified locally on `49fd1e3` (Windows x64, `rustc 1.95.0`) with
 
 #### Test breakdown
 
-| Package | Default features (`--all-targets --locked`) | All features (`--all-targets --all-features --locked`) |
-| --- | --- | --- |
-| `flowsurface` | 321 passed / 9 ignored | 321 passed / 9 ignored |
-| `flowsurface-data` | 170 passed / 0 ignored | 170 passed / 0 ignored |
-| `flowsurface-exchange` | 98 passed / 2 ignored | 86 passed / 1 ignored |
-| `flowsurface-indicator-engine` | 70 passed / 2 ignored | 70 passed / 2 ignored |
-| **Total** | **659 passed, 0 failed, 13 ignored** | **647 passed, 0 failed, 12 ignored** |
+| Configuration | Result |
+| --- | --- |
+| Default features (`--all-targets --locked`) | **688 passed, 0 failed, 13 ignored** |
+| All features (`--all-targets --all-features --locked`) | **667 passed, 0 failed, 12 ignored** |
+| Doctests (default and `--all-features`) | **6 passed, 0 failed** each |
+| Indicator engine sources | **9/9 core + 27/27 catalog passed** |
 
-Doctests: 6 passed, 0 failed under both default features and `--all-features`
-(3 `flowsurface-data`, 3 `flowsurface-exchange`).
+Doctests: 6 passed, 0 failed under both default features and `--all-features`.
 
 Indicator engine sources: 9/9 core and 27/27 catalog passed.
 
@@ -83,25 +82,32 @@ cargo test --release -p flowsurface-exchange --locked ws_backpressure_replay_ben
 
 #### Not yet executed
 
-- [ ] Linux `ubuntu-latest` and macOS `macos-15-intel` remote CI runners
-  configured in `.github/workflows/refactor-ci.yml` are pending push. Local
-  validation ran on Windows x64 only.
-- [ ] Manual GUI smoke test was not launched, per `AGENTS.md`.
+- [x] Task 1 cross-platform CI fix (`b75b742`) verified green on Linux
+  `ubuntu-latest`, macOS `macos-15-intel`, and Windows `windows-latest` in
+  `Refactor CI` run `52102695781`.
+- [ ] Final post-M11.1 `Refactor CI` run on `3d63d7c` is pending push; do not
+  claim the final cross-platform run is green yet. Local final validation ran
+  on Windows x64 only.
+- [ ] Manual GUI smoke tests require human execution (not launched per `AGENTS.md`):
+  - Native popout docking on Windows.
+  - Live feed reconnect/backfill visual verification.
+  - Heatmap and shader-heatmap visual gap rendering.
+  - Clean exit and restart with persisted cache.
 - [ ] Non-Windows compilation of the Windows-only native popout docking guards
-  requires Linux/macOS CI verification.
+  requires final Linux/macOS CI verification.
 
 ### 1.3 Compatibility and invariants
 
 | Check | Result |
 | --- | --- |
-| `Cargo.lock` vs `origin/develop` (`af06eb9`) | `git diff origin/develop..49fd1e3 -- Cargo.lock` is empty |
-| `indicator-engine/` vs `origin/develop` (`af06eb9`) | `git diff origin/develop..49fd1e3 -- indicator-engine/` is empty |
+| `Cargo.lock` vs `origin/develop` (`af06eb9`) | `git diff origin/develop..3d63d7c -- Cargo.lock` is empty |
+| `indicator-engine/` vs `origin/develop` (`af06eb9`) | `git diff origin/develop..3d63d7c -- indicator-engine/` is empty |
 | Saved state | `saved-state.json` v1 preserved |
 | Market cache | `market.redb` schema 3 / `FSCACHE1` preserved |
 | GEX snapshot cache | `gex_option_chain_v1.json` schema 1 preserved |
 | Dashboard templates | Template v1 preserved |
 | Indicator catalog | Indicator catalog v1 preserved |
-| Upstream merge-tree | `49fd1e3` vs `upstream/main` (`1db6b67`, tag `v0.9.1`): 116 conflicting paths / 118 conflict notices; 3 more content conflicts than `af06eb9` (113 / 115), zero removed; new conflicts are `exchange/Cargo.toml`, `exchange/src/adapter/hub/bybit/stream.rs`, `exchange/src/adapter/hub/mexc/stream.rs`; see [UPSTREAM.md](UPSTREAM.md) |
+| Upstream merge-tree | `3d63d7c` vs `upstream/main` (`1db6b67`, tag `v0.9.1`): 116 conflicting paths / 118 conflict notices; 3 more than `af06eb9` (113 / 115), zero removed and zero new conflicts introduced by M11.1; new conflicts are `exchange/Cargo.toml`, `exchange/src/adapter/hub/bybit/stream.rs`, `exchange/src/adapter/hub/mexc/stream.rs`; see [UPSTREAM.md](UPSTREAM.md) |
 
 ### 1.4 Release and PR readiness
 
@@ -116,7 +122,7 @@ cargo test --release -p flowsurface-exchange --locked ws_backpressure_replay_ben
   Freebuff MCP as implementation agent. Include compatibility impact.
 - [ ] Decide whether to remove or archive the root `TODO.md` before the final PR.
 - [x] Local 11-command workspace quality gate, compatibility invariants, and
-  release checklist/runbook are complete for `49fd1e3`.
+  release checklist/runbook are complete for `3d63d7c`.
 
 ## 2. Operational Runbook
 
@@ -178,7 +184,7 @@ against the normal data directory when testing.
   its backups before removing them from the isolated directory. Saved-state v1
   remains compatible.
 
-## 3. Independent AGY Review Log (Phase II: M9A – M11)
+## 3. Independent AGY Review Log (Phase II: M9A – M11.1)
 
 AGY acted as architect/reviewer; Freebuff MCP acted as implementation agent.
 Completed tasks either passed independent review on the first pass (`APPROVED`
@@ -235,3 +241,19 @@ Freebuff persistent conversation ID: `2026-12-26T23-08-44.378Z`
 | Task | Commit(s) and subject | Changed files | Review cycle | Verified tests |
 | --- | --- | --- | --- | --- |
 | M11 docs (this pack) | Pending final commit (this documentation pack) | `docs/architecture/ADR.md`, `docs/architecture/ARCHITECTURE.md`, `docs/architecture/UPSTREAM.md`, `docs/architecture/RELEASE_CHECKLIST.md`, `docs/architecture/ROADMAP.md`, `TODO.md` | `REQUEST_CHANGES` (this review polish) -> `APPROVED` (pending final commit) | Documentation-only; `git diff --check`; local 11-command gate on `49fd1e3` recorded in section 1.2; remote Linux/macOS CI and manual GUI smoke test pending |
+
+### M11.1 — Final stabilization and acceptance
+
+Freebuff persistent conversation IDs: `2026-12-26T23-08-44.378Z` (Tasks 1–6); `2026-12-27T13-38-19.237Z` (Tasks 7–8)
+
+| Task | Commit(s) and subject | Review / verification |
+| --- | --- | --- |
+| M11.1 Task 1 | `ea8ae11` `docs(todo): add M11.1 stabilization tracking section`; `b75b742` `fix(app): guard Windows-only Arc import in layout_window` | Verified green on Linux `ubuntu-latest`, macOS `macos-15-intel`, Windows `windows-latest` (`Refactor CI` run `52102695781`) |
+| M11.1 Task 2 | `c2d2a46` `fix(exchange): enforce genuinely bounded websocket event queues` | Strict queue invariant, bounded `BookDelta`/disconnect reasons, lossless compaction, `capacity_waker` + `send_critical_async`, bounded critical wait preserving heartbeat liveness |
+| M11.1 Task 3 | `fcf104f` `fix(binance): isolate multi-market raw orderflow trade batches and gaps` | Per-ticker `TradeAdapter` buffering with global cap and isolated shedding/gap markers, homogeneous fast path + mixed-batch partitioning, guaranteed multi-market `Reconnect` delivery |
+| M11.1 Task 4 | `64ef482` `fix(gex): track async cache load states and recover from transient failures` | Typed `CacheReadError`, `CacheLoadState`, bounded exponential backoff retries from `take_cache_load_requests(now)`, stale-epoch/invalidation protection |
+| M11.1 Task 5 | `4078fa9` `fix(cache): add bounded explicit shutdown and restart flush for cache worker` | `shutdown_with_timeout` + `flush_with_timeout` on `CACHE_WORKER`, `CACHE_WORKER_SHUTDOWN_TIMEOUT = 3s`, wired on exit/restart/startup exit/post-`daemon.run()` |
+| M11.1 Task 6 | `e13d330` `fix(heatmap): propagate depth coalescing and resync discontinuities end-to-end` | `Event::DepthDiscontinuous` (`Coalesced`/`Resynced`), `DepthSyncMachine::take_resynced`, `TickerStore::mark_depth_discontinuity`, `ShaderHeatmap`/`GridRing` gap clearing, both heatmap types marked on disconnect |
+| M11.1 Task 7 | `3d63d7c` `perf(bench): add persistent-instance sustained-session soak benchmarks` | Persistent-instance soak benchmarks + `TickerStore::approx_bytes`; local 11-command gate on `3d63d7c` passed (688 default / 667 all-features / 6 doctests / 9+27 indicators); upstream merge-tree 118 notices vs `origin/develop` 115 (+3, zero new by M11.1) |
+| M11.1 Task 7 (CI) | `develop-ci.yml` hardening | Added default-features Clippy, tests, and doctests to the `quality` job so PRs targeting `develop` run all bounded WebSocket tests |
+| M11.1 Task 8 | Final qualification gate and M11.1 qualification report | Local 11-command gate passed on `3d63d7c`; final post-M11.1 cross-platform `Refactor CI` run pending push |
