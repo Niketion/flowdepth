@@ -254,6 +254,41 @@ fn flush_persistent_cache(app: &mut Flowsurface) {
     }
 }
 
+fn shutdown_persistent_cache_on_exit() {
+    use crate::connector::persistent_cache::{
+        CACHE_WORKER_SHUTDOWN_TIMEOUT, CacheShutdownOutcome, shutdown_market_cache_worker,
+    };
+
+    let outcome = shutdown_market_cache_worker(CACHE_WORKER_SHUTDOWN_TIMEOUT);
+    match outcome {
+        CacheShutdownOutcome::NotStarted
+        | CacheShutdownOutcome::Drained
+        | CacheShutdownOutcome::AlreadyShutdown => {}
+        CacheShutdownOutcome::TimedOut
+        | CacheShutdownOutcome::WorkerFailed
+        | CacheShutdownOutcome::WorkerUnavailable => {
+            log::warn!("CACHE WorkerShutdownNotDrained | outcome={outcome:?}");
+        }
+    }
+}
+
+fn flush_persistent_cache_on_restart() {
+    use crate::connector::persistent_cache::{
+        CACHE_WORKER_SHUTDOWN_TIMEOUT, CacheFlushOutcome, flush_market_cache_worker,
+    };
+
+    let outcome = flush_market_cache_worker(CACHE_WORKER_SHUTDOWN_TIMEOUT);
+    match outcome {
+        CacheFlushOutcome::NotStarted | CacheFlushOutcome::Flushed => {}
+        CacheFlushOutcome::Closed
+        | CacheFlushOutcome::TimedOut
+        | CacheFlushOutcome::WorkerFailed
+        | CacheFlushOutcome::WorkerUnavailable => {
+            log::warn!("CACHE WorkerFlushNotDrained | outcome={outcome:?}");
+        }
+    }
+}
+
 pub(crate) fn handle_exit_requested(
     app: &mut Flowsurface,
     windows: HashMap<window::Id, WindowSpec>,
@@ -264,6 +299,7 @@ pub(crate) fn handle_exit_requested(
         log::warn!("SAVED_STATE SaveSkipped | reason=awaiting_corrupt_state_confirmation");
     }
     flush_persistent_cache(app);
+    shutdown_persistent_cache_on_exit();
     power_guard::windows_power::cleanup();
     iced::exit()
 }
@@ -292,6 +328,7 @@ pub(crate) fn handle_restart_requested(
                 log::warn!("SAVED_STATE SaveSkipped | reason=awaiting_corrupt_state_confirmation");
             }
             flush_persistent_cache(app);
+            flush_persistent_cache_on_restart();
             app.restart()
         }
         None => {

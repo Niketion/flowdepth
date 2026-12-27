@@ -24,7 +24,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{
-    Arc, Mutex, OnceLock,
+    Arc, Condvar, Mutex, OnceLock,
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     mpsc,
 };
@@ -45,6 +45,8 @@ const CACHE_WORKER_QUEUE_CAPACITY: usize = 256;
 const CACHE_WORKER_MAX_BYTES: usize = 64 * 1024 * 1024;
 const CACHE_CONTROL_WAITERS: usize = 8;
 const CACHE_WARN_INTERVAL: Duration = Duration::from_secs(1);
+/// Bounded time budget for draining pending cache work at exit or restart.
+pub(crate) const CACHE_WORKER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Monotonic generation bumped whenever cached data is invalidated.
 static CACHE_EPOCH: AtomicU64 = AtomicU64::new(0);
@@ -472,6 +474,26 @@ impl CacheReadError {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CacheShutdownOutcome {
+    NotStarted,
+    Drained,
+    AlreadyShutdown,
+    TimedOut,
+    WorkerFailed,
+    WorkerUnavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CacheFlushOutcome {
+    NotStarted,
+    Flushed,
+    Closed,
+    TimedOut,
+    WorkerFailed,
+    WorkerUnavailable,
+}
+
 enum JobCancellation {
     /// Reply jobs skip execution when the caller future is dropped before the job starts.
     Cancellable(Arc<AtomicBool>),
@@ -503,6 +525,8 @@ struct WorkerShared {
     queue_space: tokio::sync::Notify,
     /// Bounds the number of control submissions that wait for queue space at once.
     control_waiters: tokio::sync::Semaphore,
+    /// Set when the worker loop exits, including during unwinding.
+    exited: (Mutex<bool>, Condvar),
 }
 
 impl WorkerShared {
@@ -554,8 +578,8 @@ struct CacheJob {
 }
 
 struct CacheWorker {
-    sender: Option<mpsc::SyncSender<CacheJob>>,
-    join: Option<std::thread::JoinHandle<()>>,
+    sender: Mutex<Option<mpsc::SyncSender<CacheJob>>>,
+    join: Mutex<Option<std::thread::JoinHandle<()>>>,
     shared: Arc<WorkerShared>,
     closed: AtomicBool,
 }
@@ -582,6 +606,7 @@ impl CacheWorker {
             last_warnings: Mutex::new(BTreeMap::new()),
             queue_space: tokio::sync::Notify::new(),
             control_waiters: tokio::sync::Semaphore::new(CACHE_CONTROL_WAITERS),
+            exited: (Mutex::new(false), Condvar::new()),
         });
         let worker_shared = Arc::clone(&shared);
         let join = std::thread::Builder::new()
@@ -592,8 +617,8 @@ impl CacheWorker {
                 error.to_string()
             })?;
         Ok(Self {
-            sender: Some(sender),
-            join: Some(join),
+            sender: Mutex::new(Some(sender)),
+            join: Mutex::new(Some(join)),
             shared,
             closed: AtomicBool::new(false),
         })
@@ -619,9 +644,6 @@ impl CacheWorker {
             );
             return Err(CacheEnqueueError::StaleEpoch);
         }
-        let Some(sender) = self.sender.as_ref() else {
-            return Err(CacheEnqueueError::Closed);
-        };
         let Some(reservation) = self.shared.reserve(payload_bytes) else {
             self.shared.warn_limited("budget_full", || {
                 format!(
@@ -638,7 +660,17 @@ impl CacheWorker {
             task,
             reservation,
         };
-        match sender.try_send(job) {
+        let send_result = {
+            let sender = self
+                .sender
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(sender) = sender.as_ref() else {
+                return Err(CacheEnqueueError::Closed);
+            };
+            sender.try_send(job)
+        };
+        match send_result {
             Ok(()) => Ok(()),
             Err(mpsc::TrySendError::Full(job)) => {
                 self.shared.warn_limited("queue_full", || {
@@ -686,9 +718,6 @@ impl CacheWorker {
             {
                 return Err(CacheEnqueueError::StaleEpoch);
             }
-            let Some(sender) = self.sender.as_ref() else {
-                return Err(CacheEnqueueError::Closed);
-            };
             let notified = self.shared.queue_space.notified();
             tokio::pin!(notified);
             let _ = notified.as_mut().enable();
@@ -703,7 +732,17 @@ impl CacheWorker {
                     bytes: 0,
                 },
             };
-            match sender.try_send(job) {
+            let send_result = {
+                let sender = self
+                    .sender
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                match sender.as_ref() {
+                    Some(sender) => sender.try_send(job),
+                    None => return Err(CacheEnqueueError::Closed),
+                }
+            };
+            match send_result {
                 Ok(()) => return Ok(()),
                 Err(mpsc::TrySendError::Full(job)) => {
                     let CacheJob { task: job_task, .. } = job;
@@ -724,24 +763,143 @@ impl CacheWorker {
         }
     }
 
-    /// Closes submissions, drains queued work, and joins the worker thread.
-    fn shutdown(&mut self) {
+    /// Closes submissions, waits up to `timeout` for queued work to drain, and
+    /// joins the worker thread when it exits in time.
+    fn shutdown_with_timeout(&self, timeout: Duration) -> CacheShutdownOutcome {
         self.closed.store(true, Ordering::Release);
-        let _ = self.sender.take();
-        if let Some(join) = self.join.take() {
-            let _ = join.join();
+        self.shared.control_waiters.close();
+        self.shared.queue_space.notify_waiters();
+        let sender = self
+            .sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        drop(sender);
+
+        let (exited_lock, exited_condvar) = &self.shared.exited;
+        let exited = exited_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (exited, _) = exited_condvar
+            .wait_timeout_while(exited, timeout, |exited| !*exited)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let exited_done = *exited;
+        drop(exited);
+        if !exited_done {
+            log::warn!(
+                "CACHE WorkerShutdownTimeout | timeout_ms={}",
+                timeout.as_millis()
+            );
+            return CacheShutdownOutcome::TimedOut;
+        }
+
+        let join = self
+            .join
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let Some(join) = join else {
+            return CacheShutdownOutcome::AlreadyShutdown;
+        };
+        match join.join() {
+            Ok(()) => CacheShutdownOutcome::Drained,
+            Err(_) => {
+                log::error!("CACHE WorkerFailed | operation=shutdown");
+                CacheShutdownOutcome::WorkerFailed
+            }
+        }
+    }
+
+    /// Drains pending jobs without closing the worker, so an in-process restart
+    /// can continue to use the same cache worker.
+    pub(crate) fn flush_with_timeout(&self, timeout: Duration) -> CacheFlushOutcome {
+        self.flush_with_barrier(timeout, Box::new(|| {}))
+    }
+
+    fn flush_with_barrier(&self, timeout: Duration, barrier: CacheTask) -> CacheFlushOutcome {
+        let deadline = Instant::now() + timeout;
+        let (reply_tx, reply_rx) = mpsc::sync_channel::<()>(1);
+        let task: CacheTask = Box::new(move || {
+            barrier();
+            let _ = reply_tx.send(());
+        });
+        let mut job = Some(CacheJob {
+            operation: "flush",
+            epoch: None,
+            cancellation: JobCancellation::Write,
+            task,
+            reservation: ByteReservation {
+                shared: Arc::clone(&self.shared),
+                bytes: 0,
+            },
+        });
+        loop {
+            if self.closed.load(Ordering::Acquire) {
+                return CacheFlushOutcome::Closed;
+            }
+            let send_result = {
+                let sender = self
+                    .sender
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                match sender.as_ref() {
+                    Some(sender) => sender.try_send(job.take().expect("flush job retained")),
+                    None => return CacheFlushOutcome::Closed,
+                }
+            };
+            match send_result {
+                Ok(()) => break,
+                Err(mpsc::TrySendError::Full(rejected)) => {
+                    job = Some(rejected);
+                    let now = Instant::now();
+                    if now >= deadline {
+                        log::warn!(
+                            "CACHE WorkerFlushTimedOut | timeout_ms={} stage=queue",
+                            timeout.as_millis()
+                        );
+                        return CacheFlushOutcome::TimedOut;
+                    }
+                    std::thread::sleep((deadline - now).min(Duration::from_millis(1)));
+                }
+                Err(mpsc::TrySendError::Disconnected(_rejected)) => {
+                    self.closed.store(true, Ordering::Release);
+                    return CacheFlushOutcome::Closed;
+                }
+            }
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match reply_rx.recv_timeout(remaining) {
+            Ok(()) => CacheFlushOutcome::Flushed,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                log::warn!(
+                    "CACHE WorkerFlushTimedOut | timeout_ms={} stage=reply",
+                    timeout.as_millis()
+                );
+                CacheFlushOutcome::TimedOut
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                log::error!("CACHE WorkerFailed | operation=flush");
+                CacheFlushOutcome::WorkerFailed
+            }
         }
     }
 }
 
 impl Drop for CacheWorker {
     fn drop(&mut self) {
-        self.shutdown();
+        let _ = self.shutdown_with_timeout(CACHE_WORKER_SHUTDOWN_TIMEOUT);
     }
 }
 
 #[cfg(test)]
 impl CacheWorker {
+    fn flush_with_barrier_for_test<F>(&self, timeout: Duration, barrier: F) -> CacheFlushOutcome
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        self.flush_with_barrier(timeout, Box::new(barrier))
+    }
+
     async fn enqueue_reply_job_result_for_test<T, F>(
         &self,
         operation: &'static str,
@@ -843,7 +1001,25 @@ impl CacheWorkerBenchHandle {
     }
 }
 
+struct WorkerExitGuard(Arc<WorkerShared>);
+
+impl Drop for WorkerExitGuard {
+    fn drop(&mut self) {
+        let mut exited = self
+            .0
+            .exited
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *exited = true;
+        drop(exited);
+        self.0.exited.1.notify_all();
+        self.0.queue_space.notify_waiters();
+    }
+}
+
 fn worker_loop(receiver: mpsc::Receiver<CacheJob>, shared: Arc<WorkerShared>) {
+    let _exit_guard = WorkerExitGuard(Arc::clone(&shared));
     while let Ok(job) = receiver.recv() {
         shared.queue_space.notify_waiters();
         run_cache_job(job);
@@ -899,6 +1075,64 @@ fn cache_worker() -> Result<&'static CacheWorker, &'static str> {
         })
         .as_ref()
         .map_err(String::as_str)
+}
+
+/// Drains and shuts down the global cache worker for process exit without
+/// initializing a worker that was never started.
+pub(crate) fn shutdown_market_cache_worker(timeout: Duration) -> CacheShutdownOutcome {
+    let outcome = match CACHE_WORKER.get() {
+        None => CacheShutdownOutcome::NotStarted,
+        Some(Err(_)) => CacheShutdownOutcome::WorkerUnavailable,
+        Some(Ok(worker)) => worker.shutdown_with_timeout(timeout),
+    };
+    match outcome {
+        CacheShutdownOutcome::TimedOut => log::warn!(
+            "CACHE WorkerShutdownNotDrained | outcome=TimedOut timeout_ms={}",
+            timeout.as_millis()
+        ),
+        CacheShutdownOutcome::WorkerFailed => {
+            log::error!("CACHE WorkerShutdownFailed | outcome=WorkerFailed");
+        }
+        CacheShutdownOutcome::WorkerUnavailable => {
+            log::warn!("CACHE WorkerUnavailable | operation=shutdown");
+        }
+        CacheShutdownOutcome::NotStarted
+        | CacheShutdownOutcome::Drained
+        | CacheShutdownOutcome::AlreadyShutdown => {}
+    }
+    outcome
+}
+
+/// Drains pending writes in the global cache worker without closing it, so an
+/// in-process restart can keep using the cache.
+pub(crate) fn flush_market_cache_worker(timeout: Duration) -> CacheFlushOutcome {
+    let outcome = match CACHE_WORKER.get() {
+        None => CacheFlushOutcome::NotStarted,
+        Some(Err(_)) => CacheFlushOutcome::WorkerUnavailable,
+        Some(Ok(worker)) => worker.flush_with_timeout(timeout),
+    };
+    match outcome {
+        CacheFlushOutcome::Closed => {
+            log::warn!(
+                "CACHE WorkerFlushClosed | timeout_ms={}",
+                timeout.as_millis()
+            );
+        }
+        CacheFlushOutcome::TimedOut => {
+            log::warn!(
+                "CACHE WorkerFlushNotDrained | timeout_ms={}",
+                timeout.as_millis()
+            );
+        }
+        CacheFlushOutcome::WorkerFailed => {
+            log::error!("CACHE WorkerFailed | operation=flush");
+        }
+        CacheFlushOutcome::WorkerUnavailable => {
+            log::warn!("CACHE WorkerUnavailable | operation=flush");
+        }
+        CacheFlushOutcome::NotStarted | CacheFlushOutcome::Flushed => {}
+    }
+    outcome
 }
 
 struct CancelOnDrop(Arc<AtomicBool>);
@@ -3342,7 +3576,7 @@ mod tests {
 
     #[test]
     fn worker_shutdown_drains_queued_work_joins_and_rejects_new_jobs() {
-        let mut worker = CacheWorker::spawn_with_limits(8, 100, "test-cache-worker-shutdown")
+        let worker = CacheWorker::spawn_with_limits(8, 100, "test-cache-worker-shutdown")
             .expect("cache worker");
         let (drain_tx, drain_rx) = mpsc::sync_channel(3);
         for index in 0..3 {
@@ -3359,12 +3593,24 @@ mod tests {
                 )
                 .expect("queued before shutdown");
         }
-        worker.shutdown();
+        assert_eq!(
+            worker.shutdown_with_timeout(Duration::from_secs(2)),
+            CacheShutdownOutcome::Drained
+        );
+        assert_eq!(
+            worker.shutdown_with_timeout(Duration::from_secs(2)),
+            CacheShutdownOutcome::AlreadyShutdown,
+            "repeated shutdown must be idempotent"
+        );
         let drained = (0..3)
             .map(|_| drain_rx.recv().expect("shutdown drained queued job"))
             .collect::<Vec<_>>();
         assert_eq!(drained, vec![0, 1, 2]);
         assert_eq!(worker.shared.reserved_bytes_for_test(), 0);
+        assert_eq!(
+            worker.flush_with_timeout(Duration::from_millis(50)),
+            CacheFlushOutcome::Closed
+        );
         assert_eq!(
             worker.try_enqueue(Box::new(|| {})),
             Err(CacheEnqueueError::Closed),
@@ -3386,6 +3632,368 @@ mod tests {
             || 1usize,
         ));
         assert_eq!(closed_result, Err(CacheReadError::WorkerUnavailable));
+    }
+
+    #[test]
+    fn concurrent_shutdown_calls_are_idempotent() {
+        use std::sync::{Arc, Barrier, Condvar, Mutex};
+
+        let worker = Arc::new(
+            CacheWorker::spawn_with_limits(4, 100, "test-cache-worker-shutdown-concurrent")
+                .expect("cache worker"),
+        );
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let (started_tx, started_rx) = mpsc::sync_channel(1);
+        let blocker_gate = Arc::clone(&gate);
+        worker
+            .try_enqueue_job(
+                "blocker",
+                0,
+                None,
+                JobCancellation::Write,
+                Box::new(move || {
+                    let _ = started_tx.send(());
+                    let (lock, condvar) = &*blocker_gate;
+                    let mut released = lock.lock().unwrap();
+                    while !*released {
+                        released = condvar.wait(released).unwrap();
+                    }
+                }),
+            )
+            .expect("blocker enqueue");
+        started_rx.recv().expect("blocker started");
+
+        let start_barrier = Arc::new(Barrier::new(2));
+        let handles = (0..2)
+            .map(|_| {
+                let worker = Arc::clone(&worker);
+                let start_barrier = Arc::clone(&start_barrier);
+                std::thread::spawn(move || {
+                    start_barrier.wait();
+                    worker.shutdown_with_timeout(Duration::from_secs(2))
+                })
+            })
+            .collect::<Vec<_>>();
+        std::thread::sleep(Duration::from_millis(20));
+        {
+            let (lock, condvar) = &*gate;
+            *lock.lock().unwrap() = true;
+            condvar.notify_all();
+        }
+        let outcomes = handles
+            .into_iter()
+            .map(|handle| handle.join().expect("shutdown thread"))
+            .collect::<Vec<_>>();
+        assert!(outcomes.contains(&CacheShutdownOutcome::Drained));
+        assert!(outcomes.contains(&CacheShutdownOutcome::AlreadyShutdown));
+    }
+
+    #[test]
+    fn shutdown_unblocks_waiting_control_submission_with_closed() {
+        use std::sync::{Arc, Condvar, Mutex};
+
+        let worker = Arc::new(
+            CacheWorker::spawn_with_limits(1, 100, "test-cache-worker-shutdown-control")
+                .expect("cache worker"),
+        );
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let (started_tx, started_rx) = mpsc::sync_channel(1);
+        let blocker_gate = Arc::clone(&gate);
+        worker
+            .try_enqueue_job(
+                "blocker",
+                0,
+                None,
+                JobCancellation::Write,
+                Box::new(move || {
+                    let _ = started_tx.send(());
+                    let (lock, condvar) = &*blocker_gate;
+                    let mut released = lock.lock().unwrap();
+                    while !*released {
+                        released = condvar.wait(released).unwrap();
+                    }
+                }),
+            )
+            .expect("blocker enqueue");
+        started_rx.recv().expect("blocker started");
+
+        let (fill_tx, fill_rx) = mpsc::sync_channel(1);
+        worker
+            .try_enqueue_job(
+                "fill",
+                0,
+                None,
+                JobCancellation::Write,
+                Box::new(move || {
+                    let _ = fill_tx.send(());
+                }),
+            )
+            .expect("filler fills the queue");
+
+        let (clear_ran_tx, clear_ran_rx) = mpsc::sync_channel(1);
+        let mut clear_future = Box::pin(worker.enqueue_control_job(
+            "clear_all",
+            None,
+            Box::new(move || {
+                let _ = clear_ran_tx.send(());
+            }),
+        ));
+        {
+            use std::task::{Context, Poll, Wake, Waker};
+            struct NoopWake;
+            impl Wake for NoopWake {
+                fn wake(self: Arc<Self>) {}
+            }
+            let waker = Waker::from(Arc::new(NoopWake));
+            let mut cx = Context::from_waker(&waker);
+            assert!(
+                matches!(clear_future.as_mut().poll(&mut cx), Poll::Pending),
+                "control submission must wait while the queue is full"
+            );
+        }
+
+        let shutdown_worker = Arc::clone(&worker);
+        let shutdown_thread = std::thread::spawn(move || {
+            shutdown_worker.shutdown_with_timeout(Duration::from_secs(2))
+        });
+        assert_eq!(
+            block_on_cache_future(clear_future),
+            Err(CacheEnqueueError::Closed),
+            "shutdown must unblock the waiting control submission"
+        );
+        {
+            let (lock, condvar) = &*gate;
+            *lock.lock().unwrap() = true;
+            condvar.notify_all();
+        }
+        fill_rx.recv().expect("filler drained");
+        assert_eq!(
+            shutdown_thread.join().expect("shutdown thread"),
+            CacheShutdownOutcome::Drained
+        );
+        assert!(
+            clear_ran_rx.try_recv().is_err(),
+            "closed control job must not run"
+        );
+    }
+
+    #[test]
+    fn shutdown_times_out_promptly_when_blocked_and_later_drains() {
+        use std::sync::{Arc, Condvar, Mutex};
+
+        let worker = CacheWorker::spawn_with_limits(4, 100, "test-cache-worker-shutdown-timeout")
+            .expect("cache worker");
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let (started_tx, started_rx) = mpsc::sync_channel(1);
+        let blocker_gate = Arc::clone(&gate);
+        worker
+            .try_enqueue_job(
+                "blocker",
+                0,
+                None,
+                JobCancellation::Write,
+                Box::new(move || {
+                    let _ = started_tx.send(());
+                    let (lock, condvar) = &*blocker_gate;
+                    let mut released = lock.lock().unwrap();
+                    while !*released {
+                        released = condvar.wait(released).unwrap();
+                    }
+                }),
+            )
+            .expect("blocker enqueue");
+        started_rx.recv().expect("blocker started");
+
+        let start = Instant::now();
+        assert_eq!(
+            worker.shutdown_with_timeout(Duration::from_millis(50)),
+            CacheShutdownOutcome::TimedOut
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "shutdown timeout must return promptly"
+        );
+        assert_eq!(
+            worker.shutdown_with_timeout(Duration::from_millis(50)),
+            CacheShutdownOutcome::TimedOut,
+            "a still blocked worker must time out again"
+        );
+
+        {
+            let (lock, condvar) = &*gate;
+            *lock.lock().unwrap() = true;
+            condvar.notify_all();
+        }
+        assert_eq!(
+            worker.shutdown_with_timeout(Duration::from_secs(2)),
+            CacheShutdownOutcome::Drained
+        );
+        assert_eq!(
+            worker.shutdown_with_timeout(Duration::from_secs(2)),
+            CacheShutdownOutcome::AlreadyShutdown
+        );
+    }
+
+    #[test]
+    fn panic_is_isolated_subsequent_writes_drain_and_shutdown_succeeds() {
+        let worker = CacheWorker::spawn_with_limits(8, 100, "test-cache-worker-panic-shutdown")
+            .expect("cache worker");
+        worker
+            .try_enqueue_job(
+                "panic",
+                10,
+                None,
+                JobCancellation::Write,
+                Box::new(|| panic!("boom")),
+            )
+            .expect("panicking job enqueue");
+        let (write_tx, write_rx) = mpsc::sync_channel(1);
+        worker
+            .try_enqueue_job(
+                "after_panic",
+                10,
+                None,
+                JobCancellation::Write,
+                Box::new(move || {
+                    let _ = write_tx.send(77usize);
+                }),
+            )
+            .expect("queued write after panic");
+        assert_eq!(write_rx.recv().expect("queued write drained"), 77);
+        assert_eq!(
+            worker.shared.reserved_bytes_for_test(),
+            0,
+            "panicking job must release its reservation"
+        );
+        assert_eq!(
+            worker.shutdown_with_timeout(Duration::from_secs(2)),
+            CacheShutdownOutcome::Drained
+        );
+    }
+
+    #[test]
+    fn flush_drains_pending_writes_keeps_worker_open_and_times_out_when_blocked() {
+        use std::sync::{Arc, Condvar, Mutex};
+
+        let worker = CacheWorker::spawn_with_limits(8, 1000, "test-cache-worker-flush")
+            .expect("cache worker");
+        let (done_tx, done_rx) = mpsc::sync_channel(3);
+        for index in 0..3usize {
+            let tx = done_tx.clone();
+            worker
+                .try_enqueue_job(
+                    "queued_write",
+                    10,
+                    None,
+                    JobCancellation::Write,
+                    Box::new(move || {
+                        let _ = tx.send(index);
+                    }),
+                )
+                .expect("queued write before flush");
+        }
+        assert_eq!(
+            worker.flush_with_timeout(Duration::from_secs(2)),
+            CacheFlushOutcome::Flushed
+        );
+        let drained = (0..3)
+            .map(|_| {
+                done_rx
+                    .try_recv()
+                    .expect("write drained before flush returned")
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(drained, vec![0, 1, 2]);
+
+        let (after_tx, after_rx) = mpsc::sync_channel(1);
+        worker
+            .try_enqueue_job(
+                "after_flush",
+                10,
+                None,
+                JobCancellation::Write,
+                Box::new(move || {
+                    let _ = after_tx.send(1usize);
+                }),
+            )
+            .expect("flush must keep the worker open");
+        assert_eq!(after_rx.recv().expect("write after flush ran"), 1);
+
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let (started_tx, started_rx) = mpsc::sync_channel(1);
+        let blocker_gate = Arc::clone(&gate);
+        worker
+            .try_enqueue_job(
+                "blocker",
+                0,
+                None,
+                JobCancellation::Write,
+                Box::new(move || {
+                    let _ = started_tx.send(());
+                    let (lock, condvar) = &*blocker_gate;
+                    let mut released = lock.lock().unwrap();
+                    while !*released {
+                        released = condvar.wait(released).unwrap();
+                    }
+                }),
+            )
+            .expect("blocker enqueue");
+        started_rx.recv().expect("blocker started");
+
+        let start = Instant::now();
+        assert_eq!(
+            worker.flush_with_timeout(Duration::from_millis(50)),
+            CacheFlushOutcome::TimedOut
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "flush timeout must return promptly"
+        );
+        {
+            let (lock, condvar) = &*gate;
+            *lock.lock().unwrap() = true;
+            condvar.notify_all();
+        }
+        assert_eq!(
+            worker.flush_with_timeout(Duration::from_secs(2)),
+            CacheFlushOutcome::Flushed
+        );
+        let (post_tx, post_rx) = mpsc::sync_channel(1);
+        worker
+            .try_enqueue_job(
+                "post_timeout_flush",
+                10,
+                None,
+                JobCancellation::Write,
+                Box::new(move || {
+                    let _ = post_tx.send(2usize);
+                }),
+            )
+            .expect("worker remains open after timed out flush");
+        assert_eq!(post_rx.recv().expect("post-flush write ran"), 2);
+        assert_eq!(
+            worker.shutdown_with_timeout(Duration::from_secs(2)),
+            CacheShutdownOutcome::Drained
+        );
+    }
+
+    #[test]
+    fn flush_reports_worker_failure_when_barrier_reply_drops() {
+        let worker = CacheWorker::spawn_with_limits(4, 100, "test-cache-worker-flush-failed")
+            .expect("cache worker");
+        assert_eq!(
+            worker.flush_with_barrier_for_test(Duration::from_secs(2), || panic!("barrier boom")),
+            CacheFlushOutcome::WorkerFailed
+        );
+        assert_eq!(
+            worker.flush_with_timeout(Duration::from_secs(2)),
+            CacheFlushOutcome::Flushed,
+            "worker must remain usable after a panicking barrier"
+        );
+        assert_eq!(
+            worker.shutdown_with_timeout(Duration::from_secs(2)),
+            CacheShutdownOutcome::Drained
+        );
     }
 
     #[test]

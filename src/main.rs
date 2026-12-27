@@ -123,6 +123,9 @@ fn main() {
         log::error!("{message}");
         logger::report_stderr(&message);
     }
+    let _ = connector::persistent_cache::shutdown_market_cache_worker(
+        connector::persistent_cache::CACHE_WORKER_SHUTDOWN_TIMEOUT,
+    );
 }
 
 struct Flowsurface {
@@ -668,6 +671,9 @@ impl Flowsurface {
             }
             Message::StartupExitWithoutOverwrite => {
                 self.save_state_enabled = false;
+                connector::persistent_cache::shutdown_market_cache_worker(
+                    connector::persistent_cache::CACHE_WORKER_SHUTDOWN_TIMEOUT,
+                );
                 power_guard::windows_power::cleanup();
                 iced::exit()
             }
