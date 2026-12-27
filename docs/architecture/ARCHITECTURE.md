@@ -1,9 +1,11 @@
 # Flowdepth Architecture
 
 Status: Phase II M9–M11.1 implemented on Windows x64 (branch
-`refactor/enterprise-reengineering`, commit `3d63d7c`; M11.1 Tasks 1–7 verified,
-Task 8 local qualification complete with final cross-platform CI pending;
-realigned with `origin/develop` at `af06eb9` by merge commit `338343f`; upstream
+`refactor/enterprise-reengineering`, commit `36b4a35`; M11.1 Done & Verified for
+automated cross-platform qualification; manual GUI smoke test pending human
+execution; final `Refactor CI` run `52123977769` on `36b4a35` passed Linux
+`ubuntu-latest`, macOS `macos-15-intel`, and Windows `windows-latest`; realigned
+with `origin/develop` at `af06eb9` by merge commit `338343f`; upstream
 reference `upstream/main` at `1db6b67`, tag `v0.9.1`). Cross-platform CI is
 configured in `.github/workflows/refactor-ci.yml`; `.github/workflows/develop-ci.yml`
 runs default-features Clippy, tests, and doctests alongside all-features steps.
@@ -353,20 +355,21 @@ Baseline is `931e6bd` unless marked otherwise.
 | Compatibility | Saved-state v1 tests, `market.redb` schema 3 / `FSCACHE1` validation, template v1 limits, GEX snapshot schema 1, indicator catalog v1 and `.ind` CLI validation; `Cargo.lock` and `indicator-engine/` identical to `origin/develop` (`af06eb9`); upstream compatibility in [UPSTREAM.md](UPSTREAM.md) |
 | Maintainability | Cohesive Phase II modules (`dashboard/backfill.rs`, `fetcher/{format,policy}.rs`, `kline/overlay/bubbles.rs`), shared render contexts and `oi_request_limit`, `KlineIndicator::ALL` catalog contract, ADRs 01–15 and upstream seam inventory |
 | Operability | Logger levels, debug terminal, connectivity state machine, bounded cache worker, event-aware WebSocket backpressure, canonical backfill watermarks |
-| CI | [develop-ci.yml](../../.github/workflows/develop-ci.yml) quality job: fmt, default-features check, all-features check, default-features and all-features clippy/tests/doctests, core and catalog indicator validation; [.github/workflows/refactor-ci.yml](../../.github/workflows/refactor-ci.yml) quality-only cross-platform workflow (Ubuntu, Windows, macOS) configured for `refactor/**`; release procedure in [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) |
+| CI | [develop-ci.yml](../../.github/workflows/develop-ci.yml) quality job: fmt, default-features check, all-features check, default-features and all-features clippy/tests/doctests, core and catalog indicator validation; [.github/workflows/refactor-ci.yml](../../.github/workflows/refactor-ci.yml) quality-only cross-platform workflow (Ubuntu, Windows, macOS) configured for `refactor/**`, final post-M11.1 run `52123977769` passed all three on `36b4a35`; release procedure in [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) |
 
 ### 3.3 Known limitations
 
-- Phase II M9–M11.1 is implemented on Windows x64. Task 1 CI fix verified green
-  on Linux `ubuntu-latest`, macOS `macos-15-intel` and Windows `windows-latest`
-  in `Refactor CI` run `52102695781`; the final post-M11.1 cross-platform
-  `Refactor CI` run is pending push and Windows-only native popout docking
-  guards require that final Linux/macOS verification.
-- No manual GUI smoke test was executed (per `AGENTS.md`). Automated validation
-  does not replace manual GUI testing or live API checks; manual checks include
-  native popout docking on Windows, live feed reconnect/backfill visuals,
-  heatmap/shader-heatmap visual gap rendering, and clean exit/restart with
-  persisted cache.
+- Phase II M9–M11.1 is implemented on Windows x64. Automated qualification is
+  verified: Task 1 `Refactor CI` run `52102695781` passed on Linux
+  `ubuntu-latest`, macOS `macos-15-intel`, and Windows `windows-latest`; the
+  final post-M11.1 `Refactor CI` run `52123977769` on `36b4a35` passed on all
+  three platforms, including non-Windows compilation of the Windows-only native
+  popout docking guards.
+- Manual GUI smoke tests still require human execution (GUI not launched per
+  `AGENTS.md`). Automated validation does not replace manual GUI testing or
+  live API checks; manual checks include native popout docking on Windows,
+  live feed reconnect/backfill visuals, heatmap/shader-heatmap visual gap
+  rendering, and clean exit/restart with persisted cache.
 - The branch has the same `Cargo.lock` and `indicator-engine/` as `origin/develop`
   (`af06eb9`). Against `upstream/main` (`1db6b67`, tag `v0.9.1`), the read-only
   merge-tree comparison reports 116 conflicting paths / 118 conflict notices, 3

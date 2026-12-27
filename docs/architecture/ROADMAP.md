@@ -2,11 +2,14 @@
 
 Living tracker for the enterprise refactoring of Flowdepth. Started from `931e6bd` on branch
 `refactor/enterprise-reengineering`. Currently realigned with `origin/develop` at `af06eb9`
-(M8, merge commit `338343f`). Latest verified code commit: `3d63d7c` (M11.1 Tasks 1–7
-Done & Verified; Task 8 in progress).
-M11.1 final qualification is In progress: the local 11-command Windows quality gate passed
-on `3d63d7c` (688 default / 667 all-features / 6 doctests / 9+27 indicators); the final
-post-M11.1 remote Linux/macOS/Windows CI run and optional manual GUI check are pending.
+(M8, merge commit `338343f`). Latest verified code commit: `36b4a35` (M11.1 Done & Verified
+for automated cross-platform qualification; manual GUI smoke test pending human execution).
+M11.1 final qualification is Done & Verified: the local 11-command Windows quality gate
+passed on `3d63d7c` (688 default / 667 all-features / 6 doctests / 9+27 indicators), and
+the final post-M11.1 `Refactor CI` run `52123977769` on `36b4a35` passed on Linux
+`ubuntu-latest` (job `161175096478`, 5m51s), macOS `macos-15-intel` (job `161175096281`,
+15m22s), and Windows `windows-latest` (job `161175096590`, 16m38s). The optional manual
+GUI smoke test still requires human execution per `AGENTS.md`.
 Upstream reference: `upstream/main` at `1db6b67` (tag `v0.9.1`).
 
 Status values: `Planned`, `In progress`, `Done`, `Done & Verified`, `Blocked`.
@@ -26,8 +29,8 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [UPSTRE
 | M8 | Upstream realignment and post-merge reconciliation (Phase II) | `338343f`, `6965b0b` | Merge `origin/develop` (`af06eb9`): resolve library and `src/` conflicts; keep kline overlay modules, `src/app/` handlers, offloaded redb cache and `StreamIndex`/`StreamCache`; integrate `TickerStore`/`MarketData`, partial-coverage fetches, unified kline sync, native popout docking and `modal::settings` | fmt/check/clippy/tests pass; clean merge commit `338343f`; architecture and roadmap updated | Done & Verified |
 | M9 | Correctness, stability and performance (Phase II) | `04cc9d8`, `42e4928`, `37ca5fd`, `7f08286`, `406c283`, `75f18ce`, `4ca47d4`, `2cd9e24`, `3a8bde7` | M9A canonical identity, bounded cache worker, atomic GEX persistence and heatmap discontinuities; M9B bounded WS transport and event-aware backpressure; M9C release and end-to-end replay benchmarks with `origin/develop` (`af06eb9`) comparison and regression thresholds. M9A closure gate passed with `RUSTFLAGS="-D warnings"` in default and `--all-features` (631 passed, 0 failed, 11 ignored; 6/6 doctests; 9/9 core + 27/27 catalog `.ind` sources) | All workspace quality gates pass in default and `--all-features`; backpressure/resync has deterministic concurrency tests; release and replay benchmarks recorded in `BENCHMARKS.md`; M9A, M9B and M9C verified | Done & Verified |
 | M10 | Deep architectural re-engineering (Phase II) | `4e91140`, `f37d22b`, `f3e989b`, `15453b9`, `49fd1e3` | Dashboard reconnect backfill module, fetcher format/policy submodules, volume bubbles overlay, shared `oi_request_limit`, `KlineIndicator::ALL` catalog contract and cross-platform quality-only CI workflow | Discovery and approved improvements complete; fmt/clippy/tests/doctests/indicator validation pass in default and `--all-features`; upstream compatibility preserved | Done & Verified |
-| M11 | Final qualification and upstream compatibility (Phase II) | Pending final documentation commit | Final validation, architecture/ADR/benchmark docs and upstream sync; isolated merge-tree simulation against `upstream/main` at `1db6b67` (tag `v0.9.1`); local 11-command gate on `49fd1e3` (659 passed default / 647 all-features, 0 failed; 6 doctests; 9 core + 27 catalog); [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) and runbook | Local Windows qualification complete; upstream compatibility report against `1db6b67` current; release checklist complete; remote Linux/macOS CI and optional manual GUI check pending | In progress (Local Windows qualification complete; awaiting remote Linux/macOS CI + optional manual GUI check) |
-| M11.1 | Final stabilization and acceptance (Phase II) | `ea8ae11`, `b75b742`, `c2d2a46`, `fcf104f`, `64ef482`, `4078fa9`, `e13d330`, `3d63d7c` | Bounded WS critical queues and Binance multi-market trade isolation; GEX async cache recovery; bounded cache worker shutdown/restart flush; end-to-end depth discontinuity propagation; persistent-instance soak benchmarks; `develop-ci.yml` default-features Clippy/tests/doctests | Tasks 1–7 verified; local 11-command gate on `3d63d7c` passed (688 default / 667 all-features, 0 failed; 6 doctests; 9 core + 27 catalog); upstream merge-tree remains 118 notices vs `origin/develop` 115 (+3, zero new by M11.1) | In progress (Task 8 local gate passed; awaiting final post-M11.1 cross-platform CI run) |
+| M11 | Final qualification and upstream compatibility (Phase II) | `495b6f1`, `88a45dd` | Final validation, architecture/ADR/benchmark docs and upstream sync; isolated merge-tree simulation against `upstream/main` at `1db6b67` (tag `v0.9.1`); local 11-command gate on `49fd1e3` (659 passed default / 647 all-features, 0 failed; 6 doctests; 9 core + 27 catalog); [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) and runbook | Local Windows qualification complete; upstream compatibility report against `1db6b67` current; release checklist complete; final cross-platform `Refactor CI` run `52123977769` passed on Linux, macOS, and Windows; optional manual GUI check pending human execution | Done & Verified (automated qualification; manual GUI smoke test pending human execution) |
+| M11.1 | Final stabilization and acceptance (Phase II) | `ea8ae11`, `b75b742`, `c2d2a46`, `fcf104f`, `64ef482`, `4078fa9`, `e13d330`, `3d63d7c`, `4ce0429`, `495b6f1`, `88a45dd`, `36b4a35` | Bounded WS critical queues and Binance multi-market trade isolation; GEX async cache recovery; bounded cache worker shutdown/restart flush; end-to-end depth discontinuity propagation; persistent-instance soak benchmarks; `develop-ci.yml` default-features Clippy/tests/doctests; final qualification docs and Windows CI reservation-test sync | Tasks 1–8 verified; local 11-command gate on `3d63d7c` passed (688 default / 667 all-features, 0 failed; 6 doctests; 9 core + 27 catalog); final post-M11.1 `Refactor CI` run `52123977769` on `36b4a35` passed Linux, macOS, and Windows; upstream merge-tree remains 118 notices vs `origin/develop` 115 (+3, zero new by M11.1); optional manual GUI smoke test pending human execution | Done & Verified (automated cross-platform qualification; manual GUI smoke test pending human execution) |
 
 ## Milestone 1 — detailed checklist (Done & Verified)
 
@@ -204,18 +207,18 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [UPSTRE
 - [x] Preserve contracts and upstream mergeability; the final local 11-command gate is verified on `49fd1e3` (details in M11 and [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md)).
 - [x] Update [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [BENCHMARKS.md](BENCHMARKS.md), [UPSTREAM.md](UPSTREAM.md) and this roadmap for Phase II.
 
-### Milestone 11 — detailed checklist (In progress — local Windows qualification complete; awaiting remote Linux/macOS CI + optional manual GUI check)
+### Milestone 11 — detailed checklist (Done & Verified — automated qualification; manual GUI smoke test pending human execution)
 
-- [x] Update [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [BENCHMARKS.md](BENCHMARKS.md), [UPSTREAM.md](UPSTREAM.md), [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) and this roadmap (pending final documentation commit).
+- [x] Update [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [BENCHMARKS.md](BENCHMARKS.md), [UPSTREAM.md](UPSTREAM.md), [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) and this roadmap (committed with `495b6f1` and `88a45dd`).
 - [x] Re-run the isolated `git merge-tree --write-tree` simulation against `upstream/main` at `1db6b67` (tag `v0.9.1`) and refresh [UPSTREAM.md](UPSTREAM.md): 116 conflicting paths / 118 notices vs `origin/develop` 113 / 115, +3 content conflicts, zero removed.
 - [x] Verify automated compatibility with `origin/develop` (`af06eb9`): `Cargo.lock` and `indicator-engine/` diffs are empty; saved-state v1, `market.redb` schema 3 / `FSCACHE1`, `gex_option_chain_v1.json` schema 1, template v1 and indicator catalog v1 preserved; see [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md).
 - [x] Verify default-features and `--all-features` builds locally on Windows x64 and run the complete 11-command CI quality gate on `49fd1e3` (`rustc 1.95.0`, `RUSTFLAGS="-D warnings"`): fmt/check/clippy passed; default tests 659 passed / 0 failed / 13 ignored; all-features tests 647 passed / 0 failed / 12 ignored; doctests 6 passed / 0 failed in both configs; indicator sources 9/9 core + 27/27 catalog.
 - [x] Finalize release checklist and runbooks in [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md), including the AGY review log, telemetry playbook and isolated-data test steps.
-- [ ] Push to run the remote Linux (`ubuntu-latest`) and macOS (`macos-15-intel`) runners in `.github/workflows/refactor-ci.yml`; verify non-Windows compilation of docking guards and multi-platform release checks.
-- [ ] Optional manual GUI smoke test with isolated `FLOWSURFACE_DATA_PATH` (not launched per `AGENTS.md`).
+- [x] Push and run the remote Linux (`ubuntu-latest`), macOS (`macos-15-intel`), and Windows (`windows-latest`) runners in `.github/workflows/refactor-ci.yml`: final post-M11.1 `Refactor CI` run `52123977769` on `36b4a35` passed all three (including non-Windows compilation of docking guards and multi-platform release checks).
+- [ ] Optional manual GUI smoke test with isolated `FLOWSURFACE_DATA_PATH` still requires human execution (GUI not launched per `AGENTS.md`).
 - [ ] Remove or archive root `TODO.md` before the final PR if not meant to stay.
 
-### Milestone 11.1 — detailed checklist (In progress — Tasks 1–7 verified; Task 8 local gate passed, final CI pending)
+### Milestone 11.1 — detailed checklist (Done & Verified — automated cross-platform qualification; manual GUI smoke test pending human execution)
 
 - [x] **Task 1 — `ea8ae11` `docs(todo): add M11.1 stabilization tracking section`; `b75b742` `fix(app): guard Windows-only Arc import in layout_window`** — verified green on Linux `ubuntu-latest`, macOS `macos-15-intel`, Windows `windows-latest` (`Refactor CI` run `52102695781`).
 - [x] **Task 2 — `c2d2a46` `fix(exchange): enforce genuinely bounded websocket event queues`** — strict `queue.len() <= slot_capacity`, bounded `BookDelta` levels/truncated disconnect reasons, lossless flap/quality compaction, `capacity_waker` + `send_critical_async`, bounded connected critical wait preserving heartbeat liveness.
@@ -223,9 +226,10 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [UPSTRE
 - [x] **Task 4 — `64ef482` `fix(gex): track async cache load states and recover from transient failures`** — typed `CacheReadError`, `CacheLoadState` (`NotRequested`/`Loading`/`Loaded`/`LoadedEmpty`/`TemporaryFailure`), bounded exponential backoff retries from `take_cache_load_requests(now)`, stale-epoch/invalidation protection.
 - [x] **Task 5 — `4078fa9` `fix(cache): add bounded explicit shutdown and restart flush for cache worker`** — `shutdown_with_timeout` + `flush_with_timeout` on `CACHE_WORKER`, `CACHE_WORKER_SHUTDOWN_TIMEOUT = 3s`, wired on exit, restart, startup exit, and post-`daemon.run()`.
 - [x] **Task 6 — `e13d330` `fix(heatmap): propagate depth coalescing and resync discontinuities end-to-end`** — `Event::DepthDiscontinuous` (`Coalesced`/`Resynced`), `DepthSyncMachine::take_resynced`, `TickerStore::mark_depth_discontinuity`, `ShaderHeatmap`/`GridRing` gap-column clearing, `market_streams_disconnected` marking both `Heatmap` and `ShaderHeatmap`.
-- [x] **Task 7 — `3d63d7c` `perf(bench): add persistent-instance sustained-session soak benchmarks`** — persistent-instance soak in `data/benches/e2e_replay.rs` and `src/bench_replay.rs` + `TickerStore::approx_bytes`; `develop-ci.yml` hardening adds default-features Clippy, tests, and doctests to the `quality` job so PRs targeting `develop` run all bounded WebSocket tests.
+- [x] **Task 7 — `3d63d7c` `perf(bench): add persistent-instance sustained-session soak benchmarks`** — persistent-instance soak in `data/benches/e2e_replay.rs` and `src/bench_replay.rs` + `TickerStore::approx_bytes`.
 - [x] Local 11-command quality gate on `3d63d7c` (Windows x64, `rustc 1.95.0`, `RUSTFLAGS="-D warnings"`): fmt/check/clippy PASS; 688 default tests passed (13 ignored); 667 all-features tests passed (12 ignored); 6 doctests; 9/9 core + 27/27 catalog `.ind` sources; `Cargo.lock` and `indicator-engine/` unchanged vs `af06eb9`.
-- [ ] **Task 8 — final qualification gate, final post-M11.1 cross-platform `Refactor CI` run, and M11.1 qualification report** — in progress; awaiting push for final Linux/macOS/Windows CI run (Task 1 run `52102695781` already green; do not claim the final post-M11.1 run is green yet) and optional manual GUI smoke test.
+- [x] **Qualification follow-ups** — `4ce0429` `ci(develop): run default-features clippy, tests, and doctests on develop PRs` (adds default-features Clippy, tests, and doctests to the `quality` job so PRs targeting `develop` run all bounded WebSocket tests); `495b6f1` `docs(benchmarks): record M11.1 persistent soak and interleaved A/B results`; `88a45dd` `docs(architecture): update roadmap, checklist, ADRs, architecture, and upstream report for M11.1`; `36b4a35` `test(cache): synchronize reservation check in panic shutdown test` (fixes the Windows test race from run `52121581603`).
+- [x] **Task 8 — final qualification gate, final post-M11.1 cross-platform `Refactor CI` run, and M11.1 qualification report** — local 11-command quality gate passed on `3d63d7c` (688 default / 667 all-features / 6 doctests / 9+27 indicators); final post-M11.1 `Refactor CI` run `52123977769` on `36b4a35` passed on Linux `ubuntu-latest` (job `161175096478`, 5m51s), macOS `macos-15-intel` (job `161175096281`, 15m22s), and Windows `windows-latest` (job `161175096590`, 16m38s). Manual GUI smoke test still requires human execution per `AGENTS.md`.
 
 ## Decisions
 
@@ -256,9 +260,9 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [UPSTRE
 ## Open questions and follow-ups
 
 - Post-M7: regression thresholds are defined in [BENCHMARKS.md](BENCHMARKS.md) from M9C measurements; automate the +30% median alert in CI.
-- M11.1: push to trigger the final post-M11.1 `.github/workflows/refactor-ci.yml` run on Linux `ubuntu-latest`, macOS `macos-15-intel` and Windows `windows-latest`; verify the CI quality gate on all three runners.
+- M11.1: automated qualification is complete — final post-M11.1 `Refactor CI` run `52123977769` on `36b4a35` passed on Linux, macOS, and Windows; optional manual GUI smoke test remains pending human execution per `AGENTS.md`.
 - M11: decide whether to remove or archive root `TODO.md` before the final PR.
-- M11: optional manual GUI smoke test with isolated `FLOWSURFACE_DATA_PATH` (not launched per `AGENTS.md`).
+- M11: optional manual GUI smoke test with isolated `FLOWSURFACE_DATA_PATH` still requires human execution (not launched per `AGENTS.md`).
 - Upstream onboarding: resolve the 113 pre-existing merge-tree conflicts from `origin/develop` (`af06eb9`) plus the 3 added content conflicts documented in [UPSTREAM.md](UPSTREAM.md) against `upstream/main` at `1db6b67` (tag `v0.9.1`).
 - Post-M7: port upstream `KlineChart` rewrite features (presets, catalog browser, multi-ticker Time and Sales, shader heatmap studies) and add fuzz/property-test suites.
 - Post-M9A: validate native popout docking/redocking paths and non-Windows builds.
@@ -318,10 +322,13 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [UPSTRE
   12 ignored all-features, 6 doctests, 9/9 core + 27/27 catalog sources.
 - 2026-12-26 — M11 in progress: refreshed `ARCHITECTURE.md`, `ADR.md` (ADR-09–13) and
   `UPSTREAM.md` (merge-tree simulation against `1db6b67`); added `RELEASE_CHECKLIST.md`
-  with runbook and AGY review log; reconciled `ROADMAP.md`/`TODO.md` (pending final
-  documentation commit). Local Windows qualification complete; remote Linux/macOS CI
-  and optional manual GUI check pending.
-- 2026-12-27 — M11.1 stabilization accepted: `ea8ae11`, `b75b742`, `c2d2a46`, `fcf104f`,
-  `64ef482`, `4078fa9`, `e13d330`, `3d63d7c`; local 11-command gate on `3d63d7c`
-  passed (688 default / 667 all-features / 6 doctests / 9 core + 27 catalog); final
-  post-M11.1 cross-platform CI pending push.
+  with runbook and AGY review log; reconciled `ROADMAP.md`/`TODO.md` (documentation pack
+  committed with `495b6f1` and `88a45dd`). Local Windows qualification complete; remote
+  cross-platform CI qualification followed in M11.1 (`52123977769`); optional manual GUI
+  check remains pending human execution.
+- 2026-12-27 — M11.1 Done & Verified: `ea8ae11`, `b75b742`, `c2d2a46`, `fcf104f`,
+  `64ef482`, `4078fa9`, `e13d330`, `3d63d7c`, `4ce0429`, `495b6f1`, `88a45dd`,
+  `36b4a35`; local 11-command gate on `3d63d7c` passed (688 default / 667 all-features /
+  6 doctests / 9 core + 27 catalog); final post-M11.1 cross-platform `Refactor CI` run
+  `52123977769` on `36b4a35` passed Linux `ubuntu-latest`, macOS `macos-15-intel`, and
+  Windows `windows-latest`; manual GUI smoke test pending human execution.

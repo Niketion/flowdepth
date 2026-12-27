@@ -1,8 +1,11 @@
 # Release Qualification Checklist and Operational Runbook
 
 Status: M11.1 release qualification pack for branch
-`refactor/enterprise-reengineering` at verified code commit `3d63d7c`.
-Local qualification platform: Windows x64, `rustc 1.95.0`.
+`refactor/enterprise-reengineering` at latest verified code commit `36b4a35`.
+Local qualification platform: Windows x64, `rustc 1.95.0` (local 11-command gate on
+`3d63d7c`). Final post-M11.1 `Refactor CI` run `52123977769` on `36b4a35` passed on
+Linux `ubuntu-latest`, macOS `macos-15-intel`, and Windows `windows-latest`. Manual
+GUI smoke tests still require human execution per `AGENTS.md`.
 
 Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md),
 [UPSTREAM.md](UPSTREAM.md), [BENCHMARKS.md](BENCHMARKS.md),
@@ -16,7 +19,7 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md),
 - [x] `cargo clippy --workspace --all-targets --locked -- -D warnings` passed (default features).
 - [x] `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` passed (all features).
 - [x] Zero targeted `#[allow(...)]` regressions in `3d63d7c`.
-- [x] `.github/workflows/develop-ci.yml` `quality` job hardened with default-features Clippy, tests, and doctests alongside the existing all-features steps, so PRs targeting `develop` run all bounded WebSocket tests.
+- [x] `.github/workflows/develop-ci.yml` `quality` job hardened in `4ce0429` with default-features Clippy, tests, and doctests alongside the existing all-features steps, so PRs targeting `develop` run all bounded WebSocket tests.
 
 ### 1.2 Complete 11-command workspace quality gate
 
@@ -85,16 +88,17 @@ cargo test --release -p flowsurface-exchange --locked ws_backpressure_replay_ben
 - [x] Task 1 cross-platform CI fix (`b75b742`) verified green on Linux
   `ubuntu-latest`, macOS `macos-15-intel`, and Windows `windows-latest` in
   `Refactor CI` run `52102695781`.
-- [ ] Final post-M11.1 `Refactor CI` run on `3d63d7c` is pending push; do not
-  claim the final cross-platform run is green yet. Local final validation ran
-  on Windows x64 only.
-- [ ] Manual GUI smoke tests require human execution (not launched per `AGENTS.md`):
+- [x] Final post-M11.1 cross-platform `Refactor CI` run `52123977769` on
+  `36b4a35` passed on all three platforms: Linux `ubuntu-latest` (job
+  `161175096478`, 5m51s), macOS `macos-15-intel` (job `161175096281`, 15m22s),
+  and Windows `windows-latest` (job `161175096590`, 16m38s).
+- [ ] Manual GUI smoke tests still require human execution (not launched per `AGENTS.md`):
   - Native popout docking on Windows.
   - Live feed reconnect/backfill visual verification.
   - Heatmap and shader-heatmap visual gap rendering.
   - Clean exit and restart with persisted cache.
-- [ ] Non-Windows compilation of the Windows-only native popout docking guards
-  requires final Linux/macOS CI verification.
+- [x] Non-Windows compilation of the Windows-only native popout docking guards
+  verified by final Linux/macOS `Refactor CI` run `52123977769` on `36b4a35`.
 
 ### 1.3 Compatibility and invariants
 
@@ -111,18 +115,21 @@ cargo test --release -p flowsurface-exchange --locked ws_backpressure_replay_ben
 
 ### 1.4 Release and PR readiness
 
-- [ ] Push `refactor/enterprise-reengineering` to trigger the cross-platform
-  `.github/workflows/refactor-ci.yml` quality-only workflow.
-- [ ] Optional manual GUI run with an isolated `FLOWSURFACE_DATA_PATH`; record
-  the built commit, platform, and any manual limitations. Do not launch the GUI
-  without explicit user request.
+- [x] `refactor/enterprise-reengineering` pushed and cross-platform
+  `.github/workflows/refactor-ci.yml` quality-only workflow verified: final
+  post-M11.1 `Refactor CI` run `52123977769` on `36b4a35` passed on all three
+  platforms.
+- [ ] Optional manual GUI run with an isolated `FLOWSURFACE_DATA_PATH` still
+  requires human execution (do not launch the GUI without an explicit user
+  request); record the built commit, platform, and any manual limitations.
 - [ ] Write the PR description using
   [`.github/PULL_REQUEST_TEMPLATE.md`](../../.github/PULL_REQUEST_TEMPLATE.md)
   with explicit AI-assistance disclosure: AGY as architect/reviewer and
   Freebuff MCP as implementation agent. Include compatibility impact.
 - [ ] Decide whether to remove or archive the root `TODO.md` before the final PR.
 - [x] Local 11-command workspace quality gate, compatibility invariants, and
-  release checklist/runbook are complete for `3d63d7c`.
+  release checklist/runbook are complete for `3d63d7c`; automated cross-platform
+  qualification is verified on `36b4a35`.
 
 ## 2. Operational Runbook
 
@@ -190,8 +197,8 @@ AGY acted as architect/reviewer; Freebuff MCP acted as implementation agent.
 Completed tasks either passed independent review on the first pass (`APPROVED`
 after independent diff review and validation) or had concrete
 `REQUEST_CHANGES` findings fixed before `APPROVED`, as recorded in the
-`Review cycle` column below. The M11 documentation pack awaits its final commit
-after this review polish.
+`Review cycle` column below. The M11 documentation pack was committed with
+`495b6f1` and `88a45dd`.
 
 ### M9A — Correctness remediation
 
@@ -232,7 +239,7 @@ Freebuff persistent conversation ID: `2026-12-26T22-12-09.290Z`
 | M10-1 (M10B) | `4e91140` `refactor(dashboard): extract reconnect backfill state and policies into dashboard::backfill` | `src/screen/dashboard.rs`, `src/screen/dashboard/backfill.rs` | `APPROVED` (first pass) | Dashboard backfill/reconnect unit tests; final local gate on `49fd1e3` |
 | M10-2 (M10D) | `f37d22b` `refactor(fetcher): extract diagnostic formatters and pure fetch policies into submodules` | `src/connector/fetcher.rs`, `src/connector/fetcher/format.rs`, `src/connector/fetcher/policy.rs` | `APPROVED` (first pass) | Fetcher format/policy unit tests; final local gate on `49fd1e3` |
 | M10-3 (M10C) | `f3e989b` `refactor(charts): extract volume bubbles overlay from kline into kline::overlay::bubbles` | `src/chart/kline.rs`, `src/chart/kline/overlay/bubbles.rs`, `src/chart/kline/overlay/mod.rs` | `APPROVED` (first pass) | Kline overlay unit tests; final local gate on `49fd1e3` |
-| M10-4 (CI + M10E + M10F) | `15453b9` `ci(quality): add cross-platform quality-only workflow for refactor branches`; `49fd1e3` `refactor(exchange): share OI limit helper and verify indicator catalog invariants` | `.github/workflows/refactor-ci.yml`; `data/src/chart/indicator.rs`, `data/src/chart/indicator/catalog.rs`, `exchange/src/adapter.rs`, `exchange/src/adapter/hub/binance/fetch.rs`, `exchange/src/adapter/hub/bybit/fetch.rs` | `APPROVED` (first pass) | OI limit unit tests, indicator catalog invariant tests, and local 11-command gate on `49fd1e3` (659 passed / 13 ignored default; 647 passed / 12 ignored all-features; 6 doctests; 9 core + 27 catalog sources); remote Linux/macOS CI pending push |
+| M10-4 (CI + M10E + M10F) | `15453b9` `ci(quality): add cross-platform quality-only workflow for refactor branches`; `49fd1e3` `refactor(exchange): share OI limit helper and verify indicator catalog invariants` | `.github/workflows/refactor-ci.yml`; `data/src/chart/indicator.rs`, `data/src/chart/indicator/catalog.rs`, `exchange/src/adapter.rs`, `exchange/src/adapter/hub/binance/fetch.rs`, `exchange/src/adapter/hub/bybit/fetch.rs` | `APPROVED` (first pass) | OI limit unit tests, indicator catalog invariant tests, and local 11-command gate on `49fd1e3` (659 passed / 13 ignored default; 647 passed / 12 ignored all-features; 6 doctests; 9 core + 27 catalog sources); later verified cross-platform by final post-M11.1 `Refactor CI` run `52123977769` on `36b4a35` |
 
 ### M11 — Final qualification and upstream compatibility
 
@@ -240,7 +247,7 @@ Freebuff persistent conversation ID: `2026-12-26T23-08-44.378Z`
 
 | Task | Commit(s) and subject | Changed files | Review cycle | Verified tests |
 | --- | --- | --- | --- | --- |
-| M11 docs (this pack) | Pending final commit (this documentation pack) | `docs/architecture/ADR.md`, `docs/architecture/ARCHITECTURE.md`, `docs/architecture/UPSTREAM.md`, `docs/architecture/RELEASE_CHECKLIST.md`, `docs/architecture/ROADMAP.md`, `TODO.md` | `REQUEST_CHANGES` (this review polish) -> `APPROVED` (pending final commit) | Documentation-only; `git diff --check`; local 11-command gate on `49fd1e3` recorded in section 1.2; remote Linux/macOS CI and manual GUI smoke test pending |
+| M11 docs (this pack) | `495b6f1` `docs(benchmarks): record M11.1 persistent soak and interleaved A/B results`; `88a45dd` `docs(architecture): update roadmap, checklist, ADRs, architecture, and upstream report for M11.1` | `docs/architecture/ADR.md`, `docs/architecture/ARCHITECTURE.md`, `docs/architecture/UPSTREAM.md`, `docs/architecture/RELEASE_CHECKLIST.md`, `docs/architecture/ROADMAP.md`, `TODO.md` | `REQUEST_CHANGES` (review polish) -> `APPROVED` | Documentation-only; `git diff --check`; local 11-command gate on `49fd1e3` recorded in section 1.2; final post-M11.1 `Refactor CI` run `52123977769` passed on all three platforms; manual GUI smoke test pending human execution |
 
 ### M11.1 — Final stabilization and acceptance
 
@@ -255,5 +262,8 @@ Freebuff persistent conversation IDs: `2026-12-26T23-08-44.378Z` (Tasks 1–6); 
 | M11.1 Task 5 | `4078fa9` `fix(cache): add bounded explicit shutdown and restart flush for cache worker` | `shutdown_with_timeout` + `flush_with_timeout` on `CACHE_WORKER`, `CACHE_WORKER_SHUTDOWN_TIMEOUT = 3s`, wired on exit/restart/startup exit/post-`daemon.run()` |
 | M11.1 Task 6 | `e13d330` `fix(heatmap): propagate depth coalescing and resync discontinuities end-to-end` | `Event::DepthDiscontinuous` (`Coalesced`/`Resynced`), `DepthSyncMachine::take_resynced`, `TickerStore::mark_depth_discontinuity`, `ShaderHeatmap`/`GridRing` gap clearing, both heatmap types marked on disconnect |
 | M11.1 Task 7 | `3d63d7c` `perf(bench): add persistent-instance sustained-session soak benchmarks` | Persistent-instance soak benchmarks + `TickerStore::approx_bytes`; local 11-command gate on `3d63d7c` passed (688 default / 667 all-features / 6 doctests / 9+27 indicators); upstream merge-tree 118 notices vs `origin/develop` 115 (+3, zero new by M11.1) |
-| M11.1 Task 7 (CI) | `develop-ci.yml` hardening | Added default-features Clippy, tests, and doctests to the `quality` job so PRs targeting `develop` run all bounded WebSocket tests |
-| M11.1 Task 8 | Final qualification gate and M11.1 qualification report | Local 11-command gate passed on `3d63d7c`; final post-M11.1 cross-platform `Refactor CI` run pending push |
+| M11.1 Task 7 (CI) | `4ce0429` `ci(develop): run default-features clippy, tests, and doctests on develop PRs` | Added default-features Clippy, tests, and doctests to the `quality` job so PRs targeting `develop` run all bounded WebSocket tests |
+| M11.1 follow-up | `495b6f1` `docs(benchmarks): record M11.1 persistent soak and interleaved A/B results` | Recorded M11.1 persistent-instance soak and 3-round interleaved A/B benchmark results; updated `TODO.md` and `BENCHMARKS.md` |
+| M11.1 follow-up | `88a45dd` `docs(architecture): update roadmap, checklist, ADRs, architecture, and upstream report for M11.1` | Updated `ROADMAP.md`, `RELEASE_CHECKLIST.md`, `ADR.md` (ADR-14/ADR-15), `ARCHITECTURE.md`, and `UPSTREAM.md` for verified M11.1 facts |
+| M11.1 follow-up | `36b4a35` `test(cache): synchronize reservation check in panic shutdown test` | Fixed deterministic Windows test race from `Refactor CI` run `52121581603`; targeted test and full `connector::persistent_cache` module passed locally with `RUSTFLAGS="-D warnings"` (1 + 29 tests) |
+| M11.1 Task 8 | Final qualification gate and M11.1 qualification report | Local 11-command gate passed on `3d63d7c`; final post-M11.1 cross-platform `Refactor CI` run `52123977769` on `36b4a35` passed on Linux `ubuntu-latest` (job `161175096478`, 5m51s), macOS `macos-15-intel` (job `161175096281`, 15m22s), and Windows `windows-latest` (job `161175096590`, 16m38s); manual GUI smoke tests still require human execution per `AGENTS.md` |

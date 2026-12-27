@@ -2,7 +2,9 @@
 
 Status: M11.1 upstream compatibility report (evaluated 2026-12-27). Evaluated code
 revision: `refactor/enterprise-reengineering` at `3d63d7c` (M11.1 re-verification;
-initial M11 evaluation was at `49fd1e3` on 2026-12-26).
+initial M11 evaluation was at `49fd1e3` on 2026-12-26). Latest verified code commit
+is `36b4a35`; final post-M11.1 `Refactor CI` run `52123977769` passed on Linux,
+macOS, and Windows.
 
 ## References and method
 
@@ -92,13 +94,16 @@ The branch has the same `Cargo.lock` and `indicator-engine/` as `origin/develop`
 ## Remaining platform-specific risks and limits
 
 - Task 1 cross-platform CI fix (`b75b742`) verified green on Linux `ubuntu-latest`,
-  macOS `macos-15-intel` and Windows `windows-latest` in `Refactor CI` run
-  `52102695781`; the final post-M11.1 `Refactor CI` run on `3d63d7c` is pending
-  push. Local final validation ran on Windows x64.
-- Windows-only native popout docking guards require final Linux/macOS CI
-  verification.
-- No manual GUI smoke test was executed (per `AGENTS.md`). Automated checks do
-  not replace manual GUI testing or live API checks.
+  macOS `macos-15-intel`, and Windows `windows-latest` in `Refactor CI` run
+  `52102695781`. The final post-M11.1 `Refactor CI` run `52123977769` on `36b4a35`
+  passed on all three platforms: `ubuntu-latest` (job `161175096478`, 5m51s),
+  `macos-15-intel` (job `161175096281`, 15m22s), and `windows-latest` (job
+  `161175096590`, 16m38s).
+- Windows-only native popout docking guards were verified by the final Linux/macOS
+  `Refactor CI` run `52123977769`.
+- Manual GUI smoke tests still require human execution (GUI not launched per
+  `AGENTS.md`). Automated checks do not replace manual GUI testing or live API
+  checks.
 
 ## Remaining merge considerations
 
