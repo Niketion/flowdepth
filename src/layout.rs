@@ -104,49 +104,6 @@ impl Default for SavedState {
     }
 }
 
-impl From<&Dashboard> for data::Dashboard {
-    fn from(dashboard: &Dashboard) -> Self {
-        use pane_grid::Node;
-
-        fn from_layout(panes: &pane_grid::State<pane::State>, node: pane_grid::Node) -> data::Pane {
-            match node {
-                Node::Split {
-                    axis, ratio, a, b, ..
-                } => data::Pane::Split {
-                    axis: match axis {
-                        pane_grid::Axis::Horizontal => Axis::Horizontal,
-                        pane_grid::Axis::Vertical => Axis::Vertical,
-                    },
-                    ratio,
-                    a: Box::new(from_layout(panes, *a)),
-                    b: Box::new(from_layout(panes, *b)),
-                },
-                Node::Pane(pane) => panes
-                    .get(pane)
-                    .map_or(data::Pane::default(), data::Pane::from),
-            }
-        }
-
-        let main_window_layout = dashboard.panes.layout().clone();
-
-        let popouts_layout: Vec<(data::Pane, WindowSpec)> = dashboard
-            .popout
-            .iter()
-            .map(|(_, (pane, spec))| (from_layout(pane, pane.layout().clone()), *spec))
-            .collect();
-
-        data::Dashboard {
-            pane: from_layout(&dashboard.panes, main_window_layout),
-            popout: {
-                popouts_layout
-                    .iter()
-                    .map(|(pane, window_spec)| (pane.clone(), *window_spec))
-                    .collect()
-            },
-        }
-    }
-}
-
 pub fn dashboard_from_data(dashboard: data::Dashboard, layout_id: Uuid) -> Dashboard {
     let popout_windows = dashboard
         .popout

@@ -4,16 +4,17 @@ pub mod sidebar;
 pub mod tickers_table;
 
 mod backfill;
+mod docking;
 mod gex;
 mod ingestion;
+mod layout;
 mod stream_index;
 mod streams;
 
-#[cfg(test)]
-mod redocking_tests;
-
 use backfill::BackfillTracker;
+use docking::{DockingOutcome, PopoutPlacement, StreamUpdate};
 use ingestion::{TradeFetchTracker, queue_pane_fetch};
+pub use layout::StartupLoadStatus;
 pub use sidebar::Sidebar;
 use stream_index::{PaneKey, StreamIndex, ready_streams};
 use streams::StreamCache;
@@ -44,7 +45,7 @@ use exchange::{
 };
 
 use iced::{
-    Element, Length, Subscription, Task, Vector,
+    Element, Length, Subscription, Task,
     widget::{
         PaneGrid, center, container,
         pane_grid::{self, Configuration},
@@ -99,12 +100,6 @@ pub enum Message {
     RequestPalette,
 }
 
-enum PopoutPlacement {
-    Manual(pane_grid::Pane),
-    #[cfg(any(target_os = "windows", test))]
-    Edge(pane_grid::Edge),
-}
-
 pub struct Dashboard {
     pub panes: pane_grid::State<pane::State>,
     pub focus: Option<(window::Id, pane_grid::Pane)>,
@@ -117,24 +112,6 @@ pub struct Dashboard {
     backfill: BackfillTracker,
     market: crate::connector::market::MarketData,
     trade_fetches: TradeFetchTracker,
-}
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct StartupLoadStatus {
-    pub pane_count: usize,
-    pub unresolved_streams: usize,
-    pub initializing_panes: usize,
-    pub loading_panes: usize,
-    pub loading_gex: usize,
-}
-
-impl StartupLoadStatus {
-    pub fn is_ready(self) -> bool {
-        self.unresolved_streams == 0
-            && self.initializing_panes == 0
-            && self.loading_panes == 0
-            && self.loading_gex == 0
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -253,32 +230,7 @@ impl Dashboard {
         popout_windows: Vec<(Configuration<pane::State>, WindowSpec)>,
         layout_id: uuid::Uuid,
     ) -> Self {
-        let panes = pane_grid::State::with_configuration(panes);
-
-        let mut popout = HashMap::new();
-
-        for (pane, specs) in popout_windows {
-            popout.insert(
-                window::Id::unique(),
-                (pane_grid::State::with_configuration(pane), specs),
-            );
-        }
-
-        let mut dashboard = Self {
-            panes,
-            focus: None,
-            streams: UniqueStreams::default(),
-            stream_index: StreamIndex::default(),
-            stream_cache: Mutex::new(StreamCache::default()),
-            popout,
-            layout_id,
-            backfill: BackfillTracker::default(),
-            market: crate::connector::market::MarketData::new(),
-            trade_fetches: TradeFetchTracker::default(),
-        };
-        dashboard.sync_stream_index_from_panes();
-        dashboard.rebuild_streams_from_index();
-        dashboard
+        layout::from_config(panes, popout_windows, layout_id)
     }
 
     pub fn load_layout(
@@ -287,78 +239,30 @@ impl Dashboard {
         windowing_mode: WindowingMode,
         open_native_popouts: bool,
     ) -> Task<Message> {
-        let mut keys_to_remove = Vec::new();
-
-        for (old_window_id, (_, specs)) in &self.popout {
-            keys_to_remove.push((*old_window_id, *specs));
+        let outcome = layout::load_layout(
+            &mut self.panes,
+            &mut self.popout,
+            windowing_mode,
+            open_native_popouts,
+        );
+        if outcome.reindex_streams {
+            self.invalidate_stream_cache();
+            self.sync_stream_index_from_panes();
         }
-
-        let open_popouts = if windowing_mode.allows_native_popout() {
-            if open_native_popouts {
-                self.open_popout_windows()
-            } else {
-                log::info!(
-                    "WINDOW StartupPopoutsDeferred | count={} reason=startup_loading",
-                    self.popout.len()
-                );
-                Task::none()
-            }
-        } else {
-            // In embedded mode, merge popout panes back into the main pane grid
-            log::info!(
-                "WINDOW NativePopoutBlocked | pane=load_layout reason={reason}",
-                reason = windowing_mode.reason()
-            );
-            for (_, (pane_state, _)) in keys_to_remove
-                .iter()
-                .filter_map(|(id, _)| self.popout.remove(id).map(|ps| (*id, ps)))
-            {
-                // Merge each popout pane into the main grid
-                for (_, state) in pane_state.panes {
-                    let _ = self.panes.split(
-                        pane_grid::Axis::Vertical,
-                        self.panes.iter().last().map(|(p, _)| *p).unwrap(),
-                        state,
-                    );
-                }
-            }
-            Task::none()
-        };
-
         self.reconcile_gex_liquidity_references(main_window);
-        open_popouts.chain(self.refresh_streams(main_window))
+        outcome.task.chain(self.refresh_streams(main_window))
     }
 
     pub fn open_popout_windows(&mut self) -> Task<Message> {
-        let existing = self
-            .popout
-            .iter()
-            .map(|(id, (_, specs))| (*id, *specs))
-            .collect::<Vec<_>>();
-        let mut open_tasks = Vec::with_capacity(existing.len());
-        let mut rekeyed = Vec::with_capacity(existing.len());
-
-        for (old_window_id, window_spec) in existing {
-            let (window, task) = window::open(window::Settings {
-                position: window::Position::Specific(window_spec.position()),
-                size: window_spec.size(),
-                exit_on_close_request: false,
-                ..window::settings()
-            });
-            open_tasks.push(task.then(|_| Task::none()));
-
-            if let Some((pane, specs)) = self.popout.remove(&old_window_id) {
-                rekeyed.push((window, (pane, specs)));
-            }
+        let outcome = docking::open_popout_windows(&mut self.popout);
+        if matches!(
+            outcome.stream_update,
+            StreamUpdate::Reindex | StreamUpdate::Refresh
+        ) {
+            self.invalidate_stream_cache();
+            self.sync_stream_index_from_panes();
         }
-
-        for (window, pane) in rekeyed {
-            self.popout.insert(window, pane);
-        }
-        self.invalidate_stream_cache();
-        self.sync_stream_index_from_panes();
-
-        Task::batch(open_tasks)
+        outcome.task
     }
 
     pub fn update(
@@ -369,7 +273,6 @@ impl Dashboard {
         data_sources: &DataSources,
         windowing_mode: WindowingMode,
     ) -> (Task<Message>, Option<Event>) {
-        let handles = &data_sources.exchange;
         match message {
             Message::News(id, event) => {
                 // Subscriptions follow the pane UUID when its grid and window change.
@@ -391,11 +294,7 @@ impl Dashboard {
                 }
             }
             Message::SavePopoutSpecs(specs) => {
-                for (window_id, new_spec) in specs {
-                    if let Some((_, spec)) = self.popout.get_mut(&window_id) {
-                        *spec = new_spec;
-                    }
-                }
+                docking::save_popout_specs(&mut self.popout, specs);
             }
             Message::ErrorOccurred(pane_id, err) => match pane_id {
                 Some(id) => {
@@ -411,225 +310,16 @@ impl Dashboard {
                     );
                 }
             },
-            Message::Pane(window, message) => match message {
-                pane::Message::PaneClicked(pane) => {
-                    self.focus = Some((window, pane));
-                }
-                pane::Message::PaneResized(pane_grid::ResizeEvent { split, ratio }) => {
-                    self.panes.resize(split, ratio);
-                }
-                pane::Message::PaneDragged(event) => {
-                    if let pane_grid::DragEvent::Dropped { pane, target } = event {
-                        self.panes.drop(pane, target);
-                        return (self.refresh_streams(main_window.id), None);
-                    }
-                }
-                pane::Message::SplitPane(axis, pane) => {
-                    let focus_pane = if let Some((new_pane, _)) =
-                        self.panes.split(axis, pane, pane::State::new())
-                    {
-                        Some(new_pane)
-                    } else {
-                        None
-                    };
-
-                    if let Some(focus_pane) = focus_pane {
-                        self.focus = Some((window, focus_pane));
-                    }
-                }
-                pane::Message::ClosePane(pane) => {
-                    if let Some((_, sibling)) = self.panes.close(pane) {
-                        self.focus = Some((window, sibling));
-                        return (self.refresh_streams(main_window.id), None);
-                    }
-                }
-                pane::Message::MaximizePane(pane) => {
-                    self.panes.maximize(pane);
-                }
-                pane::Message::Restore => {
-                    self.panes.restore();
-                }
-                pane::Message::VisualConfigChanged(pane, cfg, to_sync) => {
-                    let mut refresh_streams = false;
-
-                    if to_sync {
-                        if let Some(state) = self.get_pane(main_window.id, window, pane) {
-                            let studies_cfg = state.content.studies();
-                            let clusters_cfg = state.content.clusters();
-
-                            self.iter_all_panes_mut(main_window.id)
-                                .for_each(|(_, _, state)| {
-                                    let should_apply = match state.settings.visual_config {
-                                        Some(ref current_cfg) => {
-                                            std::mem::discriminant(current_cfg)
-                                                == std::mem::discriminant(&cfg)
-                                        }
-                                        None => matches!(
-                                            (&cfg, &state.content),
-                                            (
-                                                data::layout::pane::VisualConfig::Kline(_),
-                                                pane::Content::Kline { .. }
-                                            ) | (
-                                                data::layout::pane::VisualConfig::Heatmap(_),
-                                                pane::Content::Heatmap { .. }
-                                                    | pane::Content::ShaderHeatmap { .. }
-                                            ) | (
-                                                data::layout::pane::VisualConfig::TimeAndSales(_),
-                                                pane::Content::TimeAndSales(_)
-                                            ) | (
-                                                data::layout::pane::VisualConfig::Comparison(_),
-                                                pane::Content::Comparison(_)
-                                            ) | (
-                                                data::layout::pane::VisualConfig::Gex(_),
-                                                pane::Content::Gex { .. }
-                                            )
-                                        ),
-                                    };
-
-                                    if should_apply {
-                                        state.settings.visual_config = Some(cfg.clone());
-                                        refresh_streams |=
-                                            state.content.change_visual_config(cfg.clone());
-                                        state.reconcile_candlestick_trade_stream();
-                                        state.reconcile_gex_liquidity_stream();
-
-                                        state.apply_synced_settings(&studies_cfg, &clusters_cfg);
-                                    }
-                                });
-                        }
-                    } else if let Some(state) = self.get_mut_pane(main_window.id, window, pane) {
-                        state.settings.visual_config = Some(cfg.clone());
-                        refresh_streams = state.content.change_visual_config(cfg);
-                        state.reconcile_candlestick_trade_stream();
-                        state.reconcile_gex_liquidity_stream();
-                    }
-
-                    refresh_streams |= self.reconcile_gex_liquidity_references(main_window.id);
-                    self.invalidate_gex_consumers_cache();
-                    if refresh_streams {
-                        return (self.refresh_streams(main_window.id), None);
-                    }
-                }
-                pane::Message::SwitchLinkGroup(pane, group) => {
-                    if group.is_none() {
-                        if let Some(state) = self.get_mut_pane(main_window.id, window, pane) {
-                            state.link_group = None;
-                        }
-                        self.reconcile_gex_liquidity_references(main_window.id);
-                        return (self.refresh_streams(main_window.id), None);
-                    }
-
-                    let maybe_ticker_info = self
-                        .iter_all_panes(main_window.id)
-                        .filter(|(w, p, _)| !(*w == window && *p == pane))
-                        .find_map(|(_, _, other_state)| {
-                            if other_state.link_group == group {
-                                other_state.stream_pair()
-                            } else {
-                                None
-                            }
-                        });
-
-                    let mut link_task = Task::none();
-                    if let Some(state) = self.get_mut_pane(main_window.id, window, pane) {
-                        state.link_group = group;
-                        state.modal = None;
-
-                        if let Some(ticker_info) = maybe_ticker_info
-                            && state.stream_pair() != Some(ticker_info)
-                        {
-                            let pane_id = state.unique_id();
-                            let content_kind = state.content.kind();
-
-                            let streams =
-                                state.set_content_and_streams(vec![ticker_info], content_kind);
-                            self.streams.extend(streams.iter());
-
-                            for stream in &streams {
-                                if let StreamKind::Kline { .. } = stream {
-                                    link_task = fetcher::kline_fetch_task(
-                                        handles.clone(),
-                                        *layout_id,
-                                        pane_id,
-                                        *stream,
-                                        None,
-                                        None,
-                                    )
-                                    .map(Message::from);
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    self.reconcile_gex_liquidity_references(main_window.id);
-                    return (link_task.chain(self.refresh_streams(main_window.id)), None);
-                }
-                pane::Message::Popout => {
-                    return (self.popout_pane(main_window, windowing_mode), None);
-                }
-                pane::Message::Merge(pane) => {
-                    return (
-                        self.return_popout(main_window.id, window, PopoutPlacement::Manual(pane)),
-                        None,
-                    );
-                }
-                pane::Message::PaneEvent(pane, local) => {
-                    if matches!(
-                        &local,
-                        pane::Event::ShowModal(crate::modal::pane::Modal::Indicators)
-                    ) {
-                        self.focus = Some((window, pane));
-                        for (other_window, other_pane, state) in
-                            self.iter_all_panes_mut(main_window.id)
-                        {
-                            if other_window == window
-                                && other_pane != pane
-                                && state.modal == Some(crate::modal::pane::Modal::Indicators)
-                            {
-                                state.modal = None;
-                            }
-                        }
-                    }
-                    let dispatch_cursor = self.market.store().live_trade_cursor();
-                    let mut pending_trade_fetches = Vec::new();
-                    if let Some(state) = self.get_mut_pane(main_window.id, window, pane) {
-                        let effect = state.update(local);
-                        let task = match effect {
-                            None => Task::none(),
-                            Some(pane::Effect::RefreshStreams) => {
-                                self.refresh_streams(main_window.id)
-                            }
-                            Some(pane::Effect::RequestFetch(reqs)) => queue_pane_fetch(
-                                state,
-                                reqs,
-                                data_sources,
-                                *layout_id,
-                                dispatch_cursor,
-                                &mut pending_trade_fetches,
-                            )
-                            .chain(self.refresh_streams(main_window.id)),
-                            Some(pane::Effect::SwitchTickersInGroup(ticker_info)) => {
-                                self.switch_tickers_in_group(handles, main_window.id, ticker_info)
-                            }
-                            Some(pane::Effect::ScrollNews(id)) => iced::widget::operation::snap_to(
-                                id,
-                                iced::widget::scrollable::RelativeOffset { x: 0.0, y: 0.0 },
-                            ),
-                            Some(pane::Effect::FocusWidget(id)) => {
-                                iced::widget::operation::focus(id)
-                            }
-                        };
-                        self.trade_fetches.extend(pending_trade_fetches);
-                        let streams_changed =
-                            self.sync_pane_stream_index(main_window.id, window, pane);
-                        if streams_changed {
-                            let _ = self.refresh_streams(main_window.id);
-                        }
-                        self.invalidate_gex_consumers_cache();
-                        return (task, None);
-                    }
-                }
-            },
+            Message::Pane(window, message) => {
+                return self.update_pane_message(
+                    window,
+                    message,
+                    main_window,
+                    layout_id,
+                    data_sources,
+                    windowing_mode,
+                );
+            }
             Message::RequestPalette => {
                 return (Task::none(), Some(Event::RequestPalette));
             }
@@ -753,46 +443,194 @@ impl Dashboard {
         (Task::none(), None)
     }
 
+    fn update_pane_message(
+        &mut self,
+        window: window::Id,
+        message: pane::Message,
+        main_window: &Window,
+        layout_id: &uuid::Uuid,
+        data_sources: &DataSources,
+        windowing_mode: WindowingMode,
+    ) -> (Task<Message>, Option<Event>) {
+        let handles = &data_sources.exchange;
+        match message {
+            pane::Message::PaneClicked(pane) => {
+                self.focus = Some((window, pane));
+            }
+            pane::Message::PaneResized(pane_grid::ResizeEvent { split, ratio }) => {
+                self.panes.resize(split, ratio);
+            }
+            pane::Message::PaneDragged(event) => {
+                if let pane_grid::DragEvent::Dropped { pane, target } = event {
+                    self.panes.drop(pane, target);
+                    return (self.refresh_streams(main_window.id), None);
+                }
+            }
+            pane::Message::SplitPane(axis, pane) => {
+                layout::split_pane(&mut self.panes, &mut self.focus, window, axis, pane);
+            }
+            pane::Message::ClosePane(pane) => {
+                if layout::close_pane(&mut self.panes, &mut self.focus, window, pane) {
+                    return (self.refresh_streams(main_window.id), None);
+                }
+            }
+            pane::Message::MaximizePane(pane) => {
+                self.panes.maximize(pane);
+            }
+            pane::Message::Restore => {
+                self.panes.restore();
+            }
+            pane::Message::VisualConfigChanged(pane, cfg, to_sync) => {
+                let refresh_streams = layout::apply_visual_config(
+                    &mut self.panes,
+                    &mut self.popout,
+                    main_window.id,
+                    window,
+                    pane,
+                    cfg,
+                    to_sync,
+                );
+                self.invalidate_gex_consumers_cache();
+                if refresh_streams {
+                    return (self.refresh_streams(main_window.id), None);
+                }
+            }
+            pane::Message::SwitchLinkGroup(pane, group) => {
+                let group_is_none = group.is_none();
+                let link_task = layout::switch_link_group(
+                    &mut self.panes,
+                    &mut self.popout,
+                    &mut self.streams,
+                    handles,
+                    main_window.id,
+                    *layout_id,
+                    window,
+                    pane,
+                    group,
+                );
+                self.reconcile_gex_liquidity_references(main_window.id);
+                if group_is_none {
+                    return (self.refresh_streams(main_window.id), None);
+                }
+                return (link_task.chain(self.refresh_streams(main_window.id)), None);
+            }
+            pane::Message::Popout => {
+                return (self.popout_pane(main_window, windowing_mode), None);
+            }
+            pane::Message::Merge(pane) => {
+                return (
+                    self.return_popout(main_window.id, window, PopoutPlacement::Manual(pane)),
+                    None,
+                );
+            }
+            pane::Message::PaneEvent(pane, local) => {
+                let task = self.handle_pane_event(
+                    handles,
+                    data_sources,
+                    main_window,
+                    *layout_id,
+                    window,
+                    pane,
+                    local,
+                );
+                return (task, None);
+            }
+        }
+
+        (Task::none(), None)
+    }
+
+    fn handle_pane_event(
+        &mut self,
+        handles: &AdapterHandles,
+        data_sources: &DataSources,
+        main_window: &Window,
+        layout_id: uuid::Uuid,
+        window: window::Id,
+        pane: pane_grid::Pane,
+        local: pane::Event,
+    ) -> Task<Message> {
+        if matches!(
+            &local,
+            pane::Event::ShowModal(crate::modal::pane::Modal::Indicators)
+        ) {
+            self.focus = Some((window, pane));
+            for (other_window, other_pane, state) in self.iter_all_panes_mut(main_window.id) {
+                if other_window == window
+                    && other_pane != pane
+                    && state.modal == Some(crate::modal::pane::Modal::Indicators)
+                {
+                    state.modal = None;
+                }
+            }
+        }
+        let dispatch_cursor = self.market.store().live_trade_cursor();
+        let mut pending_trade_fetches = Vec::new();
+        if let Some(state) = self.get_mut_pane(main_window.id, window, pane) {
+            let effect = state.update(local);
+            let task = match effect {
+                None => Task::none(),
+                Some(pane::Effect::RefreshStreams) => self.refresh_streams(main_window.id),
+                Some(pane::Effect::RequestFetch(reqs)) => queue_pane_fetch(
+                    state,
+                    reqs,
+                    data_sources,
+                    layout_id,
+                    dispatch_cursor,
+                    &mut pending_trade_fetches,
+                )
+                .chain(self.refresh_streams(main_window.id)),
+                Some(pane::Effect::SwitchTickersInGroup(ticker_info)) => {
+                    self.switch_tickers_in_group(handles, main_window.id, ticker_info)
+                }
+                Some(pane::Effect::ScrollNews(id)) => iced::widget::operation::snap_to(
+                    id,
+                    iced::widget::scrollable::RelativeOffset { x: 0.0, y: 0.0 },
+                ),
+                Some(pane::Effect::FocusWidget(id)) => iced::widget::operation::focus(id),
+            };
+            self.trade_fetches.extend(pending_trade_fetches);
+            let streams_changed = self.sync_pane_stream_index(main_window.id, window, pane);
+            if streams_changed {
+                let _ = self.refresh_streams(main_window.id);
+            }
+            self.invalidate_gex_consumers_cache();
+            return task;
+        }
+        Task::none()
+    }
+
     fn popout_pane(
         &mut self,
         main_window: &Window,
         windowing_mode: WindowingMode,
     ) -> Task<Message> {
-        if !windowing_mode.allows_native_popout() {
-            log::info!(
-                "WINDOW NativePopoutBlocked | reason={reason}",
-                reason = windowing_mode.reason()
-            );
-            // In embedded mode, maximize the pane instead of popping out
-            if let Some((_, pane_id)) = self.focus {
-                self.panes.maximize(pane_id);
+        let outcome = docking::popout_pane(
+            &mut self.panes,
+            &mut self.popout,
+            &mut self.focus,
+            main_window,
+            windowing_mode,
+        );
+        self.apply_docking_outcome(main_window.id, outcome)
+    }
+
+    fn apply_docking_outcome(
+        &mut self,
+        main: window::Id,
+        outcome: DockingOutcome,
+    ) -> Task<Message> {
+        match outcome.stream_update {
+            StreamUpdate::None => {}
+            StreamUpdate::Reindex => {
+                self.invalidate_stream_cache();
+                self.sync_stream_index_from_panes();
             }
-            return Task::none();
+            StreamUpdate::Refresh => {
+                let _ = self.refresh_streams(main);
+            }
         }
-
-        if let Some((_, id)) = self.focus.take()
-            && let Some((pane, _)) = self.panes.close(id)
-        {
-            let (window, task) = window::open(window::Settings {
-                position: main_window
-                    .position
-                    .map(|point| window::Position::Specific(point + Vector::new(20.0, 20.0)))
-                    .unwrap_or_default(),
-                exit_on_close_request: false,
-                min_size: Some(iced::Size::new(400.0, 300.0)),
-                ..window::settings()
-            });
-
-            let (state, id) = pane_grid::State::new(pane);
-            self.popout.insert(window, (state, WindowSpec::default()));
-            let _ = self.refresh_streams(main_window.id);
-
-            return task.then(move |window| {
-                Task::done(Message::Pane(window, pane::Message::PaneClicked(id)))
-            });
-        }
-
-        Task::none()
+        outcome.task
     }
 
     #[cfg(target_os = "windows")]
@@ -802,51 +640,30 @@ impl Dashboard {
         source: window::Id,
         zone: crate::docking::Zone,
     ) -> Task<Message> {
-        self.return_popout(main, source, PopoutPlacement::Edge(Self::dock_edge(zone)))
-    }
-
-    #[cfg(target_os = "windows")]
-    fn dock_edge(zone: crate::docking::Zone) -> pane_grid::Edge {
-        match zone {
-            crate::docking::Zone::Left => pane_grid::Edge::Left,
-            crate::docking::Zone::Right => pane_grid::Edge::Right,
-            crate::docking::Zone::Top => pane_grid::Edge::Top,
-            crate::docking::Zone::Bottom => pane_grid::Edge::Bottom,
-        }
+        let outcome = docking::dock_popout(
+            &mut self.panes,
+            &mut self.popout,
+            &mut self.focus,
+            main,
+            source,
+            zone,
+        );
+        self.apply_docking_outcome(main, outcome)
     }
 
     #[cfg(target_os = "windows")]
     pub fn export_docking_pane(&self, source: window::Id) -> Option<(uuid::Uuid, data::Pane)> {
-        let state = self.docking_pane(source)?;
-        Some((state.unique_id(), data::Pane::from(state)))
-    }
-
-    #[cfg(target_os = "windows")]
-    fn docking_pane(&self, source: window::Id) -> Option<&pane::State> {
-        let (popup, _) = self.popout.get(&source)?;
-        popup
-            .iter()
-            .next()
-            .filter(|_| popup.len() == 1)
-            .map(|(_, state)| state)
+        docking::export_docking_pane(&self.popout, source)
     }
 
     #[cfg(target_os = "windows")]
     pub fn docking_pane_id(&self, source: window::Id) -> Option<uuid::Uuid> {
-        self.docking_pane(source).map(pane::State::unique_id)
-    }
-
-    #[cfg(target_os = "windows")]
-    fn find_docking_pane(&self, pane: uuid::Uuid) -> Option<(window::Id, &pane::State)> {
-        self.popout.keys().find_map(|&source| {
-            let state = self.docking_pane(source)?;
-            (state.unique_id() == pane).then_some((source, state))
-        })
+        docking::docking_pane_id(&self.popout, source)
     }
 
     #[cfg(target_os = "windows")]
     pub fn has_docking_pane(&self, pane: uuid::Uuid) -> bool {
-        self.find_docking_pane(pane).is_some()
+        docking::has_docking_pane(&self.popout, pane)
     }
 
     #[cfg(target_os = "windows")]
@@ -856,18 +673,13 @@ impl Dashboard {
         pane: uuid::Uuid,
         snapshot: &data::Pane,
     ) -> Option<Task<Message>> {
-        let Some((source, state)) = self.find_docking_pane(pane) else {
-            return Some(Task::none());
+        let outcome =
+            docking::close_exported_pane(&mut self.popout, &mut self.focus, pane, snapshot)?;
+        let task = match outcome.stream_update {
+            StreamUpdate::Refresh => self.refresh_streams(main).chain(outcome.task),
+            _ => outcome.task,
         };
-        let snapshot = serde_json::to_value(snapshot).ok()?;
-        if serde_json::to_value(data::Pane::from(state)).ok()? != snapshot {
-            return None;
-        }
-        self.popout.remove(&source);
-        if self.focus.is_some_and(|(window, _)| window == source) {
-            self.focus = None;
-        }
-        Some(self.refresh_streams(main).chain(window::close(source)))
+        Some(task)
     }
 
     #[cfg(target_os = "windows")]
@@ -877,42 +689,14 @@ impl Dashboard {
         zone: crate::docking::Zone,
         saved: data::Pane,
     ) -> Option<Task<Message>> {
-        if self.panes.maximized().is_some() || matches!(saved, data::Pane::Split { .. }) {
-            return None;
-        }
-        let Configuration::Pane(state) = crate::layout::configuration(saved) else {
-            return None;
-        };
-        let destination = Self::reserve_docking_slot(&mut self.panes, Some(Self::dock_edge(zone)))?;
-        *self.panes.get_mut(destination)? = state;
-        self.focus = Some((main, destination));
+        docking::import_docking_pane(&mut self.panes, &mut self.focus, main, zone, saved)?;
         self.reconcile_gex_liquidity_references(main);
         Some(self.refresh_streams(main))
     }
 
     #[cfg(target_os = "windows")]
     pub fn docking_minimum(&self) -> Option<crate::docking::Point> {
-        use crate::docking::{GRID_GAP, PANE_MIN, Point};
-
-        // Match PaneGrid's split-axis minimum calculation for the existing tree.
-        fn minimum(node: &pane_grid::Node) -> Point {
-            match node {
-                pane_grid::Node::Pane(_) => Point(PANE_MIN, PANE_MIN),
-                pane_grid::Node::Split { axis, a, b, .. } => {
-                    let Point(ax, ay) = minimum(a);
-                    let Point(bx, by) = minimum(b);
-                    match axis {
-                        pane_grid::Axis::Horizontal => Point(ax.max(bx), ay + by + GRID_GAP),
-                        pane_grid::Axis::Vertical => Point(ax + bx + GRID_GAP, ay.max(by)),
-                    }
-                }
-            }
-        }
-
-        self.panes
-            .maximized()
-            .is_none()
-            .then(|| minimum(self.panes.layout()))
+        docking::docking_minimum(&self.panes)
     }
 
     fn return_popout(
@@ -921,75 +705,33 @@ impl Dashboard {
         source: window::Id,
         placement: PopoutPlacement,
     ) -> Task<Message> {
-        if self.transfer_popout(main, source, placement).is_none() {
-            return Task::none();
-        }
-        if !self.popout.contains_key(&source) {
-            return window::close(source);
-        }
-        #[cfg(target_os = "windows")]
-        if self.popout[&source].0.len() == 1 {
-            return window::docking::enable_popup(source);
-        }
-        Task::none()
+        let outcome = docking::return_popout(
+            &mut self.panes,
+            &mut self.popout,
+            &mut self.focus,
+            main,
+            source,
+            placement,
+        );
+        self.apply_docking_outcome(main, outcome)
     }
 
+    #[cfg(test)]
     fn transfer_popout(
         &mut self,
         main: window::Id,
         source: window::Id,
         placement: PopoutPlacement,
     ) -> Option<pane_grid::Pane> {
-        if source == main {
-            return None;
-        }
-        let (popup, _) = self.popout.get_mut(&source)?;
-        let (source_pane, edge) = match placement {
-            PopoutPlacement::Manual(pane) => (pane, None),
-            #[cfg(any(target_os = "windows", test))]
-            PopoutPlacement::Edge(edge) => {
-                if popup.len() != 1 || self.panes.maximized().is_some() {
-                    return None;
-                }
-                (*popup.iter().next()?.0, Some(edge))
-            }
-        };
-        popup.get(source_pane)?;
-
-        // Reserve the destination before removing the original state. Moving a pane
-        // to a grid edge uses iced's own root split operation.
-        let destination = Self::reserve_docking_slot(&mut self.panes, edge)?;
-        let destination_state = self.panes.get_mut(destination)?;
-        if popup.len() == 1 {
-            *destination_state = popup
-                .panes
-                .remove(&source_pane)
-                .expect("validated popup pane");
-            self.popout.remove(&source);
-        } else if let Some((pane, _)) = popup.close(source_pane) {
-            *destination_state = pane;
-        } else {
-            self.panes.close(destination);
-            return None;
-        }
-        self.focus = Some((main, destination));
+        let destination = docking::transfer_popout(
+            &mut self.panes,
+            &mut self.popout,
+            &mut self.focus,
+            main,
+            source,
+            placement,
+        )?;
         let _ = self.refresh_streams(main);
-        Some(destination)
-    }
-
-    fn reserve_docking_slot(
-        grid: &mut pane_grid::State<pane::State>,
-        edge: Option<pane_grid::Edge>,
-    ) -> Option<pane_grid::Pane> {
-        let target = grid.iter().last().map(|(&pane, _)| pane)?;
-        let axis = match edge {
-            Some(pane_grid::Edge::Left | pane_grid::Edge::Right) => pane_grid::Axis::Vertical,
-            _ => pane_grid::Axis::Horizontal,
-        };
-        let (destination, _) = grid.split(axis, target, pane::State::new())?;
-        if let Some(edge) = edge {
-            grid.move_to_edge(destination, edge);
-        }
         Some(destination)
     }
 
@@ -999,13 +741,7 @@ impl Dashboard {
         window: window::Id,
         pane: pane_grid::Pane,
     ) -> Option<&pane::State> {
-        if main_window == window {
-            self.panes.get(pane)
-        } else {
-            self.popout
-                .get(&window)
-                .and_then(|(panes, _)| panes.get(pane))
-        }
+        layout::get_pane(&self.panes, &self.popout, main_window, window, pane)
     }
 
     fn get_mut_pane(
@@ -1014,13 +750,7 @@ impl Dashboard {
         window: window::Id,
         pane: pane_grid::Pane,
     ) -> Option<&mut pane::State> {
-        if main_window == window {
-            self.panes.get_mut(pane)
-        } else {
-            self.popout
-                .get_mut(&window)
-                .and_then(|(panes, _)| panes.get_mut(pane))
-        }
+        layout::get_mut_pane(&mut self.panes, &mut self.popout, main_window, window, pane)
     }
 
     fn get_mut_pane_state_by_uuid(
@@ -1028,35 +758,21 @@ impl Dashboard {
         main_window: window::Id,
         uuid: uuid::Uuid,
     ) -> Option<&mut pane::State> {
-        self.iter_all_panes_mut(main_window)
-            .find(|(_, _, state)| state.unique_id() == uuid)
-            .map(|(_, _, state)| state)
+        layout::get_mut_pane_state_by_uuid(&mut self.panes, &mut self.popout, main_window, uuid)
     }
 
     fn iter_all_panes(
         &self,
         main_window: window::Id,
     ) -> impl Iterator<Item = (window::Id, pane_grid::Pane, &pane::State)> {
-        self.panes
-            .iter()
-            .map(move |(pane, state)| (main_window, *pane, state))
-            .chain(self.popout.iter().flat_map(|(window_id, (panes, _))| {
-                panes.iter().map(|(pane, state)| (*window_id, *pane, state))
-            }))
+        layout::iter_all_panes(&self.panes, &self.popout, main_window)
     }
 
     fn iter_all_panes_mut(
         &mut self,
         main_window: window::Id,
     ) -> impl Iterator<Item = (window::Id, pane_grid::Pane, &mut pane::State)> {
-        self.panes
-            .iter_mut()
-            .map(move |(pane, state)| (main_window, *pane, state))
-            .chain(self.popout.iter_mut().flat_map(|(window_id, (panes, _))| {
-                panes
-                    .iter_mut()
-                    .map(|(pane, state)| (*window_id, *pane, state))
-            }))
+        layout::iter_all_panes_mut(&mut self.panes, &mut self.popout, main_window)
     }
 
     fn rebuild_streams_from_index(&mut self) -> Vec<StreamKind> {
@@ -1378,23 +1094,11 @@ impl Dashboard {
         let (window, target_pane) = if let Some(target) = target {
             target
         } else {
-            let target = self
-                .focus
-                .filter(|(window, _)| *window == main_window)
-                .map(|(_, pane)| pane)
-                .or_else(|| self.panes.iter().last().map(|(pane, _)| *pane));
-            let Some(target) = target else {
+            let Some(new_target) = layout::new_pane(&mut self.panes, main_window, self.focus)
+            else {
                 return Task::none();
             };
-            let axis = if self.panes.len() == 1 {
-                pane_grid::Axis::Vertical
-            } else {
-                pane_grid::Axis::Horizontal
-            };
-            let Some((new_pane, _)) = self.panes.split(axis, target, pane::State::new()) else {
-                return Task::none();
-            };
-            (main_window, new_pane)
+            new_target
         };
 
         self.focus = Some((window, target_pane));
@@ -1898,81 +1602,8 @@ impl Dashboard {
 
     pub fn market_policy(&self, main_window: window::Id) -> crate::connector::market::MarketPolicy {
         let mut cache = self.stream_cache.lock().expect("stream cache poisoned");
-        cache.market_policy(|| self.compute_market_policy(main_window))
-    }
-
-    fn compute_market_policy(
-        &self,
-        main_window: window::Id,
-    ) -> crate::connector::market::MarketPolicy {
-        let mut policy = crate::connector::market::MarketPolicy {
-            pinned_tickers: self.policy_active_tickers(main_window),
-            historical_trade_tickers: self.policy_historical_trade_tickers(main_window),
-            ..Default::default()
-        };
-
-        for (_, _, pane) in self.iter_all_panes(main_window) {
-            let streams = pane.streams.ready_iter().into_iter().flatten();
-            for stream in streams {
-                if let Some(subscription) = data::store::DepthSubscription::from_stream(stream) {
-                    policy.set_depth_retention(subscription, data::store::DepthRetention::Live);
-                }
-            }
-            // Heatmaps and the live tape need extended live-trade retention.
-            if matches!(
-                pane.content,
-                pane::Content::Heatmap { .. }
-                    | pane::Content::ShaderHeatmap { .. }
-                    | pane::Content::TimeAndSales(_)
-            ) {
-                for ticker in self.policy_active_tickers_for_pane(pane).into_iter() {
-                    policy.heatmap_trades.insert(ticker);
-                }
-            }
-        }
-
-        policy
-    }
-
-    fn policy_active_tickers(&self, main_window: window::Id) -> Vec<TickerInfo> {
-        let mut tickers = Vec::new();
-        for (_, _, pane_state) in self.iter_all_panes(main_window) {
-            for ticker in self.policy_active_tickers_for_pane(pane_state) {
-                if !tickers.contains(&ticker) {
-                    tickers.push(ticker);
-                }
-            }
-        }
-        tickers
-    }
-
-    fn policy_active_tickers_for_pane(&self, pane_state: &pane::State) -> Vec<TickerInfo> {
-        let mut tickers = Vec::new();
-        for stream in pane_state.streams.ready_iter().into_iter().flatten() {
-            let ticker = stream.ticker_info();
-            if !tickers.contains(&ticker) {
-                tickers.push(ticker);
-            }
-        }
-        tickers
-    }
-
-    fn policy_historical_trade_tickers(
-        &self,
-        main_window: window::Id,
-    ) -> rustc_hash::FxHashSet<TickerInfo> {
-        let mut tickers = rustc_hash::FxHashSet::default();
-        for (_, _, pane_state) in self.iter_all_panes(main_window) {
-            if !matches!(pane_state.content, pane::Content::Kline { .. }) {
-                continue;
-            }
-            for stream in pane_state.streams.ready_iter().into_iter().flatten() {
-                if let StreamKind::Trades { ticker_info } = *stream {
-                    tickers.insert(ticker_info);
-                }
-            }
-        }
-        tickers
+        cache
+            .market_policy(|| layout::compute_market_policy(&self.panes, &self.popout, main_window))
     }
 
     pub fn configured_market_streams(
@@ -1986,38 +1617,7 @@ impl Dashboard {
     }
 
     pub fn startup_load_status(&self, main_window: window::Id) -> StartupLoadStatus {
-        let mut status = StartupLoadStatus::default();
-
-        for (_, _, pane_state) in self.iter_all_panes(main_window) {
-            if matches!(pane_state.content, pane::Content::Starter) {
-                continue;
-            }
-
-            let streams_blocked = matches!(pane_state.streams, ResolvedStream::Blocked { .. });
-
-            status.pane_count += 1;
-            if matches!(
-                &pane_state.streams,
-                ResolvedStream::Waiting { streams, .. } if !streams.is_empty()
-            ) {
-                status.unresolved_streams += 1;
-            }
-            if !streams_blocked && !pane_state.content.initialized() {
-                status.initializing_panes += 1;
-            }
-            if !streams_blocked && matches!(pane_state.status, pane::Status::Loading { .. }) {
-                status.loading_panes += 1;
-            }
-            if matches!(
-                &pane_state.content,
-                pane::Content::Gex { chart: Some(chart), unsupported: false, .. }
-                    if chart.freshness() == data::chart::gex::GexFreshness::Loading
-            ) {
-                status.loading_gex += 1;
-            }
-        }
-
-        status
+        layout::startup_load_status(&self.panes, &self.popout, main_window)
     }
 
     /// Historical gap backfill after WS disconnect.
@@ -2127,35 +1727,6 @@ impl From<fetcher::FetchUpdate> for Message {
                 fetch,
             },
         }
-    }
-}
-
-#[cfg(test)]
-mod startup_load_status_tests {
-    use super::*;
-
-    #[test]
-    fn blocked_streams_do_not_prevent_startup() {
-        let mut pane = pane::State::from_config(
-            pane::Content::TimeAndSales(None),
-            Vec::new(),
-            data::layout::pane::Settings::default(),
-            None,
-        );
-        pane.streams = ResolvedStream::Blocked {
-            streams: Vec::new(),
-            reason: "metadata unavailable".to_string(),
-            last_attempt: None,
-        };
-
-        let dashboard =
-            Dashboard::from_config(Configuration::Pane(pane), Vec::new(), uuid::Uuid::new_v4());
-        let status = dashboard.startup_load_status(window::Id::unique());
-
-        assert_eq!(status.pane_count, 1);
-        assert_eq!(status.initializing_panes, 0);
-        assert_eq!(status.loading_panes, 0);
-        assert!(status.is_ready());
     }
 }
 
