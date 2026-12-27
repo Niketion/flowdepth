@@ -67,12 +67,16 @@ impl TickerStore {
             .extend(tickers.into_iter().map(|info| info.ticker));
     }
 
+    pub fn approx_bytes(&self) -> usize {
+        self.entries.values().map(TickerEntry::approx_bytes).sum()
+    }
+
     pub fn enforce_budget(&mut self, keep: Option<TickerInfo>) {
         self.enforce_limit(keep, MAX_STORE_BYTES);
     }
 
     fn enforce_limit(&mut self, keep: Option<TickerInfo>, limit: usize) {
-        let mut total: usize = self.entries.values().map(TickerEntry::approx_bytes).sum();
+        let mut total = self.approx_bytes();
         if total <= limit {
             return;
         }

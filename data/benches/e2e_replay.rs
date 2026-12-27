@@ -1067,6 +1067,280 @@ fn bench_extended_session_memory_retention() {
     );
 }
 
+const SOAK_CYCLES: u64 = 120;
+const SOAK_CYCLE_STEP_MS: u64 = 60_000;
+const SOAK_RECONNECT_INTERVAL: u64 = 15;
+const SOAK_RECONNECT_START_OFFSET_MS: u64 = 55_000;
+const SOAK_RECONNECT_HISTORY_STEP_MS: u64 = 2_000;
+const SOAK_CLEANUP_INTERVAL: u64 = 4;
+const SOAK_HEATMAP_RETENTION_MS: u64 = 50 * 60_000;
+const SOAK_DEPTH_SNAPSHOTS: usize = 4;
+const SOAK_DEPTH_OFFSETS_MS: [u64; SOAK_DEPTH_SNAPSHOTS] = [0, 15_000, 30_000, 45_000];
+const SOAK_RECONNECT_DEPTH_OFFSETS_MS: [u64; SOAK_DEPTH_SNAPSHOTS] =
+    [46_000, 50_000, 54_000, 58_000];
+const SOAK_TRADE_BATCHES: u64 = 2;
+const SOAK_TRADES_PER_BATCH: usize = 8;
+const SOAK_TRADE_BASE_OFFSET_MS: u64 = 50_000;
+const SOAK_HISTORY_BARS: usize = 90;
+
+#[derive(Clone, Copy)]
+struct SoakHeapCheckpoint {
+    cycle: u64,
+    live_above_baseline: usize,
+    store_approx_bytes: usize,
+    retained_discontinuities: usize,
+}
+
+fn soak_depth_stream(market: &MarketFixture) -> StreamKind {
+    StreamKind::Depth {
+        ticker_info: market.depth_subscription.ticker_info,
+        depth_aggr: market.depth_subscription.depth_aggr,
+        push_freq: market.depth_subscription.push_freq,
+    }
+}
+
+fn bench_sustained_session_persistent_soak() {
+    let markets: Vec<MarketFixture> = EXTENDED_MARKETS
+        .iter()
+        .enumerate()
+        .map(|(index, symbol)| market_fixture(index, symbol))
+        .collect();
+    let mut latencies = Vec::with_capacity(SOAK_CYCLES as usize);
+    let mut checkpoints = Vec::with_capacity(5);
+    let mut rng = XorShift64::new(0x50a4_cafe_2026_7a01);
+    let mut trade_id = 0u64;
+    let base_ms = floor_minute(UnixMs::now().as_u64().saturating_sub(1_200_000));
+
+    let harness_baseline = LIVE_BYTES.load(Ordering::Relaxed);
+
+    let mut store = TickerStore::default();
+    let tickers: FxHashSet<TickerInfo> = markets.iter().map(|market| market.ticker_info).collect();
+    store.set_historical_trade_tickers(tickers.clone());
+    store.set_heatmap_trades(tickers);
+    let mut active_depths = FxHashMap::default();
+    for market in &markets {
+        active_depths.insert(market.depth_subscription, DepthRetention::Heatmap);
+    }
+    store.set_depth_subscriptions(active_depths);
+
+    let mut heatmaps: Vec<HistoricalDepth> = markets
+        .iter()
+        .map(|market| {
+            HistoricalDepth::new(
+                market.ticker_info.min_qty,
+                PriceStep::from(MinTicksize::from(0.01)),
+                Timeframe::M1,
+            )
+        })
+        .collect();
+
+    for market in &markets {
+        store.stream_connected(&market.trade_stream, UnixMs::new(base_ms));
+        let mut bars = Vec::with_capacity(SOAK_HISTORY_BARS);
+        for bar in 0..SOAK_HISTORY_BARS {
+            let offset = (SOAK_HISTORY_BARS - bar) as u64;
+            let time = base_ms.saturating_sub(offset * 60_000);
+            let open = market.mid + (bar % 7) as f64 * 0.05;
+            let close = open + ((bar % 5) as f64 - 2.0) * 0.03;
+            bars.push(make_kline(time, open, close));
+        }
+        store.insert_kline_batch(market.ticker_info, Timeframe::M1, &bars);
+    }
+
+    let post_setup_baseline = LIVE_BYTES.load(Ordering::Relaxed);
+    reset_peak();
+
+    let mut previous_cycle_time_ms = base_ms;
+    let mut last_cycle_time_ms = base_ms;
+
+    for cycle in 1..=SOAK_CYCLES {
+        let cycle_start = Instant::now();
+        let is_reconnect = cycle.is_multiple_of(SOAK_RECONNECT_INTERVAL);
+        let time_ms = base_ms.saturating_add(cycle.saturating_mul(SOAK_CYCLE_STEP_MS));
+
+        if is_reconnect {
+            let reconnect_at = UnixMs::new(time_ms);
+            let history_from = previous_cycle_time_ms
+                .saturating_add(SOAK_RECONNECT_START_OFFSET_MS)
+                .saturating_add(1);
+            for (market_index, market) in markets.iter().enumerate() {
+                let depth_stream = soak_depth_stream(market);
+                store.stream_disconnected(&market.trade_stream);
+                store.stream_disconnected(&depth_stream);
+                heatmaps[market_index].mark_discontinuity();
+                store.stream_connected(&market.trade_stream, reconnect_at);
+                store.stream_connected(&depth_stream, reconnect_at);
+
+                let dispatched = store.live_trade_cursor();
+                let gap_span = reconnect_at.as_u64().saturating_sub(history_from);
+                let gap_rows_capacity =
+                    (gap_span / SOAK_RECONNECT_HISTORY_STEP_MS).saturating_add(1) as usize;
+                let mut gap_rows = Vec::with_capacity(gap_rows_capacity);
+                let mut at = history_from;
+                while at < reconnect_at.as_u64() {
+                    trade_id += 1;
+                    let price = market.mid + ((trade_id % 9) as f64 - 4.0) * 0.01;
+                    gap_rows.push(make_trade(
+                        trade_id,
+                        at,
+                        price,
+                        0.2,
+                        trade_id.is_multiple_of(2),
+                    ));
+                    at = at.saturating_add(SOAK_RECONNECT_HISTORY_STEP_MS);
+                }
+                if !gap_rows.is_empty() {
+                    store.insert_trade_history(
+                        market.ticker_info,
+                        UnixMs::new(history_from),
+                        reconnect_at,
+                        gap_rows,
+                        dispatched,
+                    );
+                }
+            }
+        }
+
+        let depth_offsets = if is_reconnect {
+            &SOAK_RECONNECT_DEPTH_OFFSETS_MS
+        } else {
+            &SOAK_DEPTH_OFFSETS_MS
+        };
+        for (market_index, market) in markets.iter().enumerate() {
+            let mid = market.mid + (cycle % 7) as f64 * 0.01;
+            for &offset in depth_offsets {
+                let at = time_ms.saturating_add(offset);
+                let depth = Arc::new(build_depth(&mut rng, mid, 8));
+                heatmaps[market_index].insert_latest_depth(depth.as_ref(), UnixMs::new(at));
+                store.insert_depth(market.depth_subscription, depth, UnixMs::new(at));
+            }
+
+            let bucket = (time_ms / 60_000) * 60_000;
+            let open = mid + (cycle % 5) as f64 * 0.02;
+            let close = open + ((cycle % 3) as f64 - 1.0) * 0.01;
+            store.upsert_live_kline(
+                market.ticker_info,
+                Timeframe::M1,
+                make_kline(bucket, open, close),
+            );
+
+            for batch in 0..SOAK_TRADE_BATCHES {
+                let mut rows = Vec::with_capacity(SOAK_TRADES_PER_BATCH);
+                for index in 0..SOAK_TRADES_PER_BATCH {
+                    trade_id += 1;
+                    let at = time_ms
+                        .saturating_add(SOAK_TRADE_BASE_OFFSET_MS)
+                        .saturating_add(batch.saturating_mul(4_000))
+                        .saturating_add(index as u64 * 100)
+                        .saturating_add(market_index as u64);
+                    let price = mid + ((index % 9) as f64 - 4.0) * 0.01;
+                    let qty = 0.05 + (index % 13) as f64 * 0.04;
+                    rows.push(make_trade(trade_id, at, price, qty, index % 3 == 0));
+                }
+                store.push_trades(market.ticker_info, rows.into_boxed_slice());
+            }
+
+            let runs = heatmaps[market_index].coalesced_runs(
+                UnixMs::new(time_ms.saturating_sub(120_000)),
+                UnixMs::new(time_ms.saturating_add(60_000)),
+                Price::from_f64(mid + 0.8),
+                Price::from_f64(mid - 0.8),
+                MarketKind::LinearPerps,
+                0.0,
+                CoalesceKind::Average(0.25),
+            );
+            black_box(runs.len());
+        }
+
+        if cycle % SOAK_CLEANUP_INTERVAL == 0 || cycle == SOAK_CYCLES {
+            let cleanup_before = UnixMs::new(time_ms.saturating_sub(SOAK_HEATMAP_RETENTION_MS));
+            for heatmap in &mut heatmaps {
+                heatmap.cleanup_old_price_levels(cleanup_before);
+            }
+            store.enforce_budget(None);
+        }
+
+        let elapsed_ns = cycle_start.elapsed().as_nanos() as f64;
+        latencies.push(elapsed_ns);
+        previous_cycle_time_ms = time_ms;
+        last_cycle_time_ms = time_ms;
+
+        if matches!(cycle, 1 | 30 | 60 | 90 | 120) {
+            let live_above_baseline = LIVE_BYTES
+                .load(Ordering::Relaxed)
+                .saturating_sub(post_setup_baseline);
+            let retained_discontinuities = heatmaps
+                .iter()
+                .map(|heatmap| heatmap.discontinuities().len())
+                .sum();
+            checkpoints.push(SoakHeapCheckpoint {
+                cycle,
+                live_above_baseline,
+                store_approx_bytes: store.approx_bytes(),
+                retained_discontinuities,
+            });
+        }
+    }
+
+    let peak_live_above_baseline = PEAK_BYTES
+        .load(Ordering::Relaxed)
+        .saturating_sub(post_setup_baseline);
+    latencies.sort_by(|left, right| left.total_cmp(right));
+    let median = percentile(&latencies, 0.5);
+    let p95 = percentile(&latencies, 0.95);
+    let p99 = percentile(&latencies, 0.99);
+    let throughput = 1e9 / median.max(1.0);
+    let frame_budget_pct = median / 16_666_666.0 * 100.0;
+    let simulated_ms = last_cycle_time_ms.saturating_sub(base_ms);
+
+    drop(heatmaps);
+    drop(store);
+    let after_drop_live = LIVE_BYTES.load(Ordering::Relaxed);
+    let retained_after_drop = after_drop_live as i64 - harness_baseline as i64;
+    let retained_after_drop_vs_post_setup = after_drop_live as i64 - post_setup_baseline as i64;
+    let final_store_approx_bytes = checkpoints
+        .last()
+        .map_or(0, |checkpoint| checkpoint.store_approx_bytes);
+    let final_retained_discontinuities = checkpoints
+        .last()
+        .map_or(0, |checkpoint| checkpoint.retained_discontinuities);
+
+    println!(
+        "\nflowsurface-data sustained persistent soak ({} cycles, {} markets)",
+        SOAK_CYCLES,
+        markets.len()
+    );
+    println!(
+        "    -> sustained_session_persistent_soak cycles={} markets={} simulated_minutes={:.1} median={} p95={} p99={} throughput={} frame_budget={:.2}%",
+        SOAK_CYCLES,
+        markets.len(),
+        simulated_ms as f64 / 60_000.0,
+        format_latency(median),
+        format_latency(p95),
+        format_latency(p99),
+        format_throughput(throughput, "cycles/s"),
+        frame_budget_pct,
+    );
+    for checkpoint in &checkpoints {
+        println!(
+            "    -> soak_checkpoint cycle={} live_heap_above_post_setup_baseline={} store_approx_bytes={} retained_discontinuities={}",
+            checkpoint.cycle,
+            format_bytes(checkpoint.live_above_baseline as f64),
+            format_bytes(checkpoint.store_approx_bytes as f64),
+            checkpoint.retained_discontinuities,
+        );
+    }
+    println!(
+        "    -> sustained_session_persistent_soak peak_live_heap_above_post_setup_baseline={} final_store_approx_bytes={} retained_discontinuities={} after_drop_live_bytes={} retained_after_drop={} retained_after_drop_vs_post_setup_baseline={}",
+        format_bytes(peak_live_above_baseline as f64),
+        format_bytes(final_store_approx_bytes as f64),
+        final_retained_discontinuities,
+        format_bytes(after_drop_live as f64),
+        format_signed_bytes(retained_after_drop),
+        format_signed_bytes(retained_after_drop_vs_post_setup),
+    );
+}
+
 fn main() {
     if std::env::args().any(|arg| arg == "--test") {
         return;
@@ -1078,4 +1352,5 @@ fn main() {
     bench_orderflow_iceberg_replay();
     bench_gex_multi_underlying_burst();
     bench_extended_session_memory_retention();
+    bench_sustained_session_persistent_soak();
 }

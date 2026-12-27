@@ -742,6 +742,521 @@ fn bench_cache_worker_saturation_replay() {
     );
 }
 
+const APP_SOAK_CYCLES: u64 = 96;
+const APP_SOAK_TEST_CYCLES: u64 = 24;
+const APP_SOAK_CYCLE_STEP_MS: u64 = 60_000;
+const APP_SOAK_BASE_AGE_MS: u64 = 7_200_000;
+const APP_SOAK_SEED: u64 = 0x5eed_5a0a_2026_0702;
+const APP_SOAK_RECONNECT_INTERVAL: u64 = 16;
+const APP_SOAK_DISCONTINUOUS_INTERVAL: u64 = 6;
+const APP_SOAK_DEPTHS_PER_CYCLE: u64 = 2;
+const APP_SOAK_TRADE_BATCHES: u64 = 2;
+const APP_SOAK_TRADES_PER_BATCH: usize = 8;
+const APP_SOAK_MAINTENANCE_INTERVAL: u64 = 8;
+const APP_SOAK_CACHE_BOUNDED_WRITES: usize = 2;
+const APP_SOAK_CACHE_BURST_INTERVAL: u64 = 4;
+const APP_SOAK_CACHE_QUEUE_BURST_WRITES: usize = CACHE_BENCH_QUEUE_CAPACITY + 4;
+const APP_SOAK_CACHE_BUDGET_BURST_WRITES: usize = CACHE_LARGE_WRITES;
+const APP_SOAK_CACHE_EPOCH_INTERVAL: u64 = 16;
+const APP_SOAK_STORE_BYTES_LIMIT: usize = 16 * 1024 * 1024;
+const APP_SOAK_MAX_DISCONTINUITIES_PER_PANE: usize = 256;
+const APP_SOAK_DEPTH_PANES: usize = 6;
+
+struct SoakCheckpoint {
+    cycle: u64,
+    store_approx_bytes: usize,
+    retained_discontinuities: usize,
+    heatmap_discontinuities: usize,
+    shader_discontinuities: usize,
+}
+
+struct AppSoakReport {
+    cycles: u64,
+    median_ns: f64,
+    p95_ns: f64,
+    p99_ns: f64,
+    throughput: f64,
+    frame_budget_pct: f64,
+    no_match_fallbacks: usize,
+    pending_backfill_hwm: usize,
+    cache_queue_hwm: usize,
+    cache_peak_reserved_bytes: usize,
+    cache_final_reserved_bytes: usize,
+    cache_admitted: usize,
+    cache_full_shed: usize,
+    cache_budget_full_shed: usize,
+    final_store_approx_bytes: usize,
+    final_heatmap_discontinuities: usize,
+    final_shader_discontinuities: usize,
+    checkpoints: Vec<SoakCheckpoint>,
+}
+
+#[derive(Default)]
+struct SoakCacheStats {
+    admitted: usize,
+    full_shed: usize,
+    budget_full_shed: usize,
+    queue_hwm: usize,
+}
+
+fn shader_heatmap_pane(market: &MarketBundle) -> pane::State {
+    let ticker_info = market.depth_stream.ticker_info();
+    let chart = crate::widget::chart::heatmap::HeatmapShader::new(
+        Basis::Time(Timeframe::M1),
+        PriceStep::from(MinTicksize::from(0.01)),
+        ticker_info,
+        Vec::new(),
+        Vec::new(),
+        None,
+    );
+    let content = pane::Content::ShaderHeatmap {
+        chart: Some(Box::new(chart)),
+        indicators: Vec::new(),
+        studies: Vec::new(),
+    };
+    let mut state = pane::State::from_config(
+        content,
+        Vec::new(),
+        data::layout::pane::Settings::default(),
+        None,
+    );
+    state.streams = ResolvedStream::Ready(vec![market.depth_stream, market.trade_stream_original]);
+    state
+}
+
+fn build_soak_dashboard() -> (Dashboard, window::Id, Vec<MarketBundle>) {
+    let main = window::Id::unique();
+    let markets: Vec<MarketBundle> = DASHBOARD_MARKETS
+        .iter()
+        .enumerate()
+        .map(|(index, symbol)| market_bundle(index, symbol))
+        .collect();
+    let main_panes: Vec<pane::State> = markets
+        .iter()
+        .enumerate()
+        .map(|(index, market)| {
+            if index.is_multiple_of(2) {
+                heatmap_pane(market)
+            } else {
+                shader_heatmap_pane(market)
+            }
+        })
+        .collect();
+    let shader_panes = main_panes
+        .iter()
+        .filter(|state| matches!(state.content, pane::Content::ShaderHeatmap { .. }))
+        .count();
+    assert_eq!(shader_panes, 3);
+    assert_eq!(main_panes.len() - shader_panes, 3);
+    let main_config = pane_tree(main_panes, Axis::Vertical);
+    let mut popouts = Vec::with_capacity(3);
+    for pair in markets.chunks(2) {
+        let left = kline_pane(&pair[0]);
+        let right = kline_pane(&pair[1]);
+        let config = Configuration::Split {
+            axis: Axis::Horizontal,
+            ratio: 0.5,
+            a: Box::new(Configuration::Pane(left)),
+            b: Box::new(Configuration::Pane(right)),
+        };
+        popouts.push((config, WindowSpec::default()));
+    }
+    let dashboard = Dashboard::from_config(main_config, popouts, uuid::Uuid::new_v4());
+    prime_dashboard_stream_caches(&dashboard, main);
+    let popout_panes: usize = dashboard
+        .popout
+        .values()
+        .map(|(panes, _)| panes.len())
+        .sum();
+    assert_eq!(dashboard.panes.len(), 6);
+    assert_eq!(dashboard.popout.len(), 3);
+    assert_eq!(dashboard.panes.len() + popout_panes, 12);
+    (dashboard, main, markets)
+}
+
+fn soak_reconnect_streams(markets: &[MarketBundle]) -> Vec<StreamKind> {
+    let mut streams = Vec::with_capacity(markets.len() * 3);
+    for market in markets {
+        streams.push(market.depth_stream);
+        streams.push(market.trade_stream_original);
+        streams.push(market.kline_stream);
+    }
+    streams
+}
+
+fn soak_depth_seed(cycle: u64, market_index: usize, snapshot: u64) -> u64 {
+    APP_SOAK_SEED
+        ^ cycle.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        ^ (market_index as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9)
+        ^ snapshot.wrapping_mul(0x94d0_49bb_1331_11eb)
+}
+
+fn soak_floor_minute(time_ms: u64) -> u64 {
+    (time_ms / 60_000) * 60_000
+}
+
+fn enqueue_soak_blocker(
+    worker: &CacheWorkerBenchHandle,
+    operation: &'static str,
+) -> Arc<(Mutex<bool>, Condvar)> {
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let (started_tx, started_rx) = mpsc::sync_channel(1);
+    let blocker_gate = Arc::clone(&gate);
+    worker
+        .try_enqueue_write(
+            operation,
+            0,
+            None,
+            Box::new(move || {
+                let _ = started_tx.send(());
+                wait_for_gate(&blocker_gate);
+            }),
+        )
+        .expect("soak cache blocker enqueue");
+    started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("soak cache blocker start");
+    gate
+}
+
+fn drain_soak_cache_worker(
+    worker: &CacheWorkerBenchHandle,
+    operation: &'static str,
+    epoch: Option<u64>,
+) {
+    let (done_tx, done_rx) = mpsc::sync_channel(1);
+    block_on_ready(worker.enqueue_control(
+        operation,
+        epoch,
+        Box::new(move || {
+            let _ = done_tx.send(());
+        }),
+    ))
+    .expect("soak cache control enqueue");
+    done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("soak cache control drain");
+}
+
+fn push_soak_cache_write_result(result: Result<(), &'static str>, stats: &mut SoakCacheStats) {
+    match result {
+        Ok(()) => stats.admitted += 1,
+        Err("Full") => stats.full_shed += 1,
+        Err("BudgetFull") => stats.budget_full_shed += 1,
+        Err(other) => panic!("unexpected soak cache write outcome: {other}"),
+    }
+}
+
+fn run_soak_cache_burst(worker: &CacheWorkerBenchHandle, epoch: u64, stats: &mut SoakCacheStats) {
+    let gate = enqueue_soak_blocker(worker, "soak_queue_blocker");
+    let mut queued = 0usize;
+    for _ in 0..APP_SOAK_CACHE_QUEUE_BURST_WRITES {
+        let admitted_before = stats.admitted;
+        let result = worker.try_enqueue_write(
+            "soak_queue_small_write",
+            CACHE_SMALL_WRITE_BYTES,
+            Some(epoch),
+            Box::new(|| {}),
+        );
+        push_soak_cache_write_result(result, stats);
+        if stats.admitted > admitted_before {
+            queued += 1;
+        }
+    }
+    stats.queue_hwm = stats.queue_hwm.max(queued);
+    release_gate(&gate);
+    drain_soak_cache_worker(worker, "soak_queue_drain", Some(epoch));
+    assert_eq!(
+        worker.reserved_bytes(),
+        0,
+        "queue burst must release cache reservations"
+    );
+
+    let gate = enqueue_soak_blocker(worker, "soak_budget_blocker");
+    for _ in 0..APP_SOAK_CACHE_BUDGET_BURST_WRITES {
+        let result = worker.try_enqueue_write(
+            "soak_budget_large_write",
+            CACHE_LARGE_WRITE_BYTES,
+            Some(epoch),
+            Box::new(|| {}),
+        );
+        push_soak_cache_write_result(result, stats);
+    }
+    release_gate(&gate);
+    drain_soak_cache_worker(worker, "soak_budget_drain", Some(epoch));
+    assert_eq!(
+        worker.reserved_bytes(),
+        0,
+        "budget burst must release cache reservations"
+    );
+}
+
+fn run_sustained_app_soak(cycles: u64) -> AppSoakReport {
+    let _epoch_guard = CACHE_EPOCH_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (mut dashboard, main, markets) = build_soak_dashboard();
+    let data_sources = test_app_data_sources();
+    let reconnect_streams = soak_reconnect_streams(&markets);
+    let cache_worker = CacheWorkerBenchHandle::spawn(
+        CACHE_BENCH_QUEUE_CAPACITY,
+        CACHE_BENCH_MAX_BYTES,
+        "bench-soak-cache-worker",
+    )
+    .expect("spawn soak cache worker");
+    let base_ms = soak_floor_minute(UnixMs::now().as_u64().saturating_sub(APP_SOAK_BASE_AGE_MS));
+    let setup_now = Instant::now();
+    let _ = dashboard.tick(setup_now, &data_sources, main);
+    let mut cache_stats = SoakCacheStats::default();
+    let mut no_match_fallbacks = 0usize;
+    let mut pending_backfill_hwm = 0usize;
+    let mut trade_id = 0u64;
+    let mut latencies = Vec::with_capacity(cycles as usize);
+    let mut checkpoints = Vec::new();
+
+    for cycle in 1..=cycles {
+        let cycle_start = Instant::now();
+        let time_ms = base_ms.saturating_add(cycle.saturating_mul(APP_SOAK_CYCLE_STEP_MS));
+        let is_reconnect = cycle.is_multiple_of(APP_SOAK_RECONNECT_INTERVAL);
+        let is_discontinuous =
+            !is_reconnect && cycle.is_multiple_of(APP_SOAK_DISCONTINUOUS_INTERVAL);
+
+        if is_reconnect {
+            let disconnect_at = UnixMs::new(time_ms.saturating_add(1_000));
+            let reconnect_at = UnixMs::new(time_ms.saturating_add(5_000));
+            dashboard.record_pending_disconnect_gaps(&reconnect_streams, disconnect_at);
+            dashboard.market_streams_disconnected(&reconnect_streams);
+            dashboard.market_streams_connected(&reconnect_streams, reconnect_at);
+            let _ = dashboard.execute_reconnect_backfill(&data_sources, main, reconnect_at);
+            pending_backfill_hwm =
+                pending_backfill_hwm.max(dashboard.pending_backfill_count_for_bench());
+            dashboard.reset_backfill_bench_state();
+        }
+
+        for (market_index, market) in markets.iter().enumerate() {
+            let mid = market.mid_price + (cycle % 11) as f64 * 0.05;
+            if !is_reconnect {
+                for snapshot in 0..APP_SOAK_DEPTHS_PER_CYCLE {
+                    let snapshot_t = time_ms
+                        .saturating_add(2_000)
+                        .saturating_add(snapshot.saturating_mul(20_000))
+                        .saturating_add(market_index as u64 * 100);
+                    let depth = bench_depth(mid, soak_depth_seed(cycle, market_index, snapshot), 6);
+                    let last_snapshot = snapshot + 1 == APP_SOAK_DEPTHS_PER_CYCLE;
+                    if is_discontinuous && last_snapshot {
+                        let reason = if (cycle / APP_SOAK_DISCONTINUOUS_INTERVAL).is_multiple_of(2)
+                        {
+                            exchange::DepthDiscontinuityReason::Coalesced
+                        } else {
+                            exchange::DepthDiscontinuityReason::Resynced
+                        };
+                        let _ = dashboard.ingest_depth_discontinuous(
+                            &market.depth_stream,
+                            UnixMs::new(snapshot_t),
+                            &depth,
+                            reason,
+                            main,
+                        );
+                    } else {
+                        let _ = dashboard.ingest_depth(
+                            &market.depth_stream,
+                            UnixMs::new(snapshot_t),
+                            &depth,
+                            main,
+                        );
+                    }
+                }
+            }
+
+            let kline_t = time_ms
+                .saturating_add(30_000)
+                .saturating_add(market_index as u64);
+            let kline_bucket = (kline_t / 300_000) * 300_000;
+            let open = mid + ((cycle % 9) as f64 - 4.0) * 0.01;
+            let close = open + (((cycle + market_index as u64) % 5) as f64 - 2.0) * 0.02;
+            let candle = make_kline(kline_bucket, open, close);
+            let _ = dashboard.update_latest_klines(
+                &market.kline_stream,
+                &candle,
+                UnixMs::new(kline_t),
+                main,
+            );
+
+            for batch in 0..APP_SOAK_TRADE_BATCHES {
+                let update_t = time_ms
+                    .saturating_add(35_000)
+                    .saturating_add(batch.saturating_mul(1_000));
+                let rows: Box<[Trade]> = (0..APP_SOAK_TRADES_PER_BATCH)
+                    .map(|offset| {
+                        trade_id += 1;
+                        let trade_t = update_t
+                            .saturating_add(offset as u64 * 10)
+                            .saturating_add(market_index as u64);
+                        let price = mid + (offset as f64 - 3.5) * 0.01;
+                        let qty = 0.05 + ((trade_id % 13) as f64) * 0.03;
+                        make_trade(trade_id, trade_t, price, qty, offset % 2 == 0)
+                    })
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice();
+                let _ = dashboard.ingest_trades(
+                    &market.trade_stream_updated,
+                    rows,
+                    UnixMs::new(update_t),
+                    main,
+                );
+            }
+        }
+
+        if cycle.is_multiple_of(APP_SOAK_MAINTENANCE_INTERVAL) {
+            let maintenance_now = setup_now + Duration::from_secs(cycle);
+            let _ = dashboard.tick(maintenance_now, &data_sources, main);
+        }
+
+        let cache_epoch = current_cache_epoch();
+        for _ in 0..APP_SOAK_CACHE_BOUNDED_WRITES {
+            let result = cache_worker.try_enqueue_write(
+                "soak_bounded_write",
+                CACHE_SMALL_WRITE_BYTES,
+                Some(cache_epoch),
+                Box::new(|| {}),
+            );
+            push_soak_cache_write_result(result, &mut cache_stats);
+        }
+        if cycle.is_multiple_of(APP_SOAK_CACHE_BURST_INTERVAL) {
+            run_soak_cache_burst(&cache_worker, cache_epoch, &mut cache_stats);
+        }
+        if cycle.is_multiple_of(APP_SOAK_CACHE_EPOCH_INTERVAL) {
+            let old_epoch = cache_epoch;
+            let new_epoch = bump_cache_epoch_for_bench();
+            assert!(new_epoch > old_epoch);
+            match cache_worker.try_enqueue_write(
+                "soak_stale_write",
+                CACHE_SMALL_WRITE_BYTES,
+                Some(old_epoch),
+                Box::new(|| {}),
+            ) {
+                Err("StaleEpoch") => {}
+                Ok(()) => panic!("stale epoch write must be rejected"),
+                Err(other) => panic!("unexpected stale write outcome: {other}"),
+            }
+            drain_soak_cache_worker(&cache_worker, "soak_epoch_control_drain", Some(new_epoch));
+            assert_eq!(
+                cache_worker.reserved_bytes(),
+                0,
+                "epoch control drain must release cache reservations"
+            );
+        }
+
+        if dashboard.stream_cache_dirty_flags() != (false, false, false) {
+            no_match_fallbacks += 1;
+            prime_dashboard_stream_caches(&dashboard, main);
+        }
+
+        latencies.push(cycle_start.elapsed().as_nanos() as f64);
+
+        if cycle == 1 || cycle == cycles / 2 || cycle == cycles {
+            let (heatmap_discontinuities, shader_discontinuities) =
+                dashboard.retained_depth_discontinuities_for_bench();
+            checkpoints.push(SoakCheckpoint {
+                cycle,
+                store_approx_bytes: dashboard.approximate_store_bytes_for_bench(),
+                retained_discontinuities: heatmap_discontinuities + shader_discontinuities,
+                heatmap_discontinuities,
+                shader_discontinuities,
+            });
+        }
+    }
+
+    drain_soak_cache_worker(
+        &cache_worker,
+        "soak_final_control_drain",
+        Some(current_cache_epoch()),
+    );
+    let cache_final_reserved_bytes = cache_worker.reserved_bytes();
+    assert_eq!(
+        cache_final_reserved_bytes, 0,
+        "soak cache worker must drain its reservations"
+    );
+    let cache_peak_reserved_bytes = cache_worker.peak_reserved_bytes();
+    let (final_heatmap_discontinuities, final_shader_discontinuities) =
+        dashboard.retained_depth_discontinuities_for_bench();
+    let final_store_approx_bytes = dashboard.approximate_store_bytes_for_bench();
+    drop(cache_worker);
+    drop(dashboard);
+
+    latencies.sort_by(|left, right| left.total_cmp(right));
+    let median_ns = percentile(&latencies, 0.5);
+    let p95_ns = percentile(&latencies, 0.95);
+    let p99_ns = percentile(&latencies, 0.99);
+    let throughput = 1e9 / median_ns.max(1.0);
+    let frame_budget_pct = median_ns / FRAME_BUDGET_NS * 100.0;
+
+    AppSoakReport {
+        cycles,
+        median_ns,
+        p95_ns,
+        p99_ns,
+        throughput,
+        frame_budget_pct,
+        no_match_fallbacks,
+        pending_backfill_hwm,
+        cache_queue_hwm: cache_stats.queue_hwm,
+        cache_peak_reserved_bytes,
+        cache_final_reserved_bytes,
+        cache_admitted: cache_stats.admitted,
+        cache_full_shed: cache_stats.full_shed,
+        cache_budget_full_shed: cache_stats.budget_full_shed,
+        final_store_approx_bytes,
+        final_heatmap_discontinuities,
+        final_shader_discontinuities,
+        checkpoints,
+    }
+}
+
+fn bench_sustained_session_soak() {
+    let report = run_sustained_app_soak(APP_SOAK_CYCLES);
+    println!(
+        "{:<48} {:<28} {:>10} {:>10} {:>10} {:>19} {:>8} {:>8} {:>8}",
+        "sustained_session_persistent_soak",
+        format!("{APP_SOAK_CYCLES} cycles / 12 panes"),
+        format_latency(report.median_ns),
+        format_latency(report.p95_ns),
+        format_latency(report.p99_ns),
+        format_throughput(report.throughput, "cycles/s"),
+        format!("{:.2}%", report.frame_budget_pct),
+        report.cache_queue_hwm,
+        report.cache_full_shed + report.cache_budget_full_shed,
+    );
+    println!(
+        "    -> sustained_session_soak cycles={} panes=12 no_match_fallbacks={} pending_backfill_hwm={} cache_admitted={} cache_full_shed={} cache_budget_full_shed={} cache_queue_hwm={} cache_peak_reserved_bytes={} cache_final_reserved_bytes={}",
+        report.cycles,
+        report.no_match_fallbacks,
+        report.pending_backfill_hwm,
+        report.cache_admitted,
+        report.cache_full_shed,
+        report.cache_budget_full_shed,
+        report.cache_queue_hwm,
+        report.cache_peak_reserved_bytes,
+        report.cache_final_reserved_bytes,
+    );
+    for checkpoint in &report.checkpoints {
+        println!(
+            "    -> sustained_session_soak checkpoint cycle={} store_approx_bytes={} retained_discontinuities={} heatmap_discontinuities={} shader_heatmap_discontinuities={}",
+            checkpoint.cycle,
+            checkpoint.store_approx_bytes,
+            checkpoint.retained_discontinuities,
+            checkpoint.heatmap_discontinuities,
+            checkpoint.shader_discontinuities,
+        );
+    }
+    println!(
+        "    -> sustained_session_soak final_store_approx_bytes={} final_heatmap_discontinuities={} final_shader_heatmap_discontinuities={}",
+        report.final_store_approx_bytes,
+        report.final_heatmap_discontinuities,
+        report.final_shader_discontinuities,
+    );
+}
+
 fn percentile(sorted: &[f64], fraction: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
@@ -948,6 +1463,53 @@ fn bench_replay_fixtures_build_and_route() {
 }
 
 #[test]
+fn sustained_session_soak_stays_bounded_and_preserves_invariants() {
+    let report = run_sustained_app_soak(APP_SOAK_TEST_CYCLES);
+    assert_eq!(report.cycles, APP_SOAK_TEST_CYCLES);
+    assert_eq!(report.no_match_fallbacks, 0);
+    assert!(report.cache_peak_reserved_bytes <= CACHE_BENCH_MAX_BYTES);
+    assert_eq!(report.cache_final_reserved_bytes, 0);
+    assert!(report.cache_queue_hwm <= CACHE_BENCH_QUEUE_CAPACITY);
+    assert!(report.cache_queue_hwm > 0);
+    assert!(report.cache_full_shed > 0);
+    assert!(report.cache_budget_full_shed > 0);
+    assert!(report.pending_backfill_hwm > 0);
+    assert!(report.final_heatmap_discontinuities > 0);
+    assert!(report.final_shader_discontinuities > 0);
+    let discontinuity_limit = APP_SOAK_MAX_DISCONTINUITIES_PER_PANE * APP_SOAK_DEPTH_PANES;
+    assert!(
+        report.final_heatmap_discontinuities + report.final_shader_discontinuities
+            <= discontinuity_limit
+    );
+    assert!(report.final_store_approx_bytes > 0);
+    assert!(report.final_store_approx_bytes <= APP_SOAK_STORE_BYTES_LIMIT);
+    assert_eq!(report.checkpoints.len(), 3);
+    for checkpoint in &report.checkpoints {
+        assert!(checkpoint.store_approx_bytes > 0);
+        assert!(checkpoint.store_approx_bytes <= APP_SOAK_STORE_BYTES_LIMIT);
+        assert!(checkpoint.retained_discontinuities <= discontinuity_limit);
+        assert_eq!(
+            checkpoint.retained_discontinuities,
+            checkpoint.heatmap_discontinuities + checkpoint.shader_discontinuities
+        );
+    }
+    let final_checkpoint = report.checkpoints.last().expect("final checkpoint");
+    assert_eq!(final_checkpoint.cycle, APP_SOAK_TEST_CYCLES);
+    assert_eq!(
+        final_checkpoint.store_approx_bytes,
+        report.final_store_approx_bytes
+    );
+    assert_eq!(
+        final_checkpoint.heatmap_discontinuities,
+        report.final_heatmap_discontinuities
+    );
+    assert_eq!(
+        final_checkpoint.shader_discontinuities,
+        report.final_shader_discontinuities
+    );
+}
+
+#[test]
 #[ignore = "release replay benchmark; run with --ignored --nocapture"]
 fn run_end_to_end_app_replay_benchmarks() {
     println!("flowsurface app deterministic end-to-end replay benchmarks");
@@ -962,4 +1524,5 @@ fn run_end_to_end_app_replay_benchmarks() {
     bench_dashboard_stream_index_multi_pane_popout_burst();
     bench_dashboard_reconnect_backfill_replay();
     bench_cache_worker_saturation_replay();
+    bench_sustained_session_soak();
 }

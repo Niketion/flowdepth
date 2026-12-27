@@ -582,6 +582,33 @@ impl Dashboard {
         self.backfill.reset_pending_state();
     }
 
+    #[cfg(test)]
+    pub(crate) fn approximate_store_bytes_for_bench(&self) -> usize {
+        self.market.store().approx_bytes()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn retained_depth_discontinuities_for_bench(&self) -> (usize, usize) {
+        let mut heatmap = 0usize;
+        let mut shader_heatmap = 0usize;
+        for state in self.panes.iter().map(|(_, state)| state).chain(
+            self.popout
+                .values()
+                .flat_map(|(panes, _)| panes.iter().map(|(_, state)| state)),
+        ) {
+            match &state.content {
+                pane::Content::Heatmap {
+                    chart: Some(chart), ..
+                } => heatmap += chart.depth_discontinuities().len(),
+                pane::Content::ShaderHeatmap {
+                    chart: Some(chart), ..
+                } => shader_heatmap += chart.depth_discontinuities().len(),
+                _ => {}
+            }
+        }
+        (heatmap, shader_heatmap)
+    }
+
     pub fn from_config(
         panes: Configuration<pane::State>,
         popout_windows: Vec<(Configuration<pane::State>, WindowSpec)>,
