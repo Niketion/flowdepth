@@ -19,7 +19,7 @@ use exchange::{
         gex_monitor::GexProxyHistoryPoint,
     },
 };
-use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
+use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition, TableError};
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -262,13 +262,13 @@ struct StoredCoverage {
     intervals: Vec<(u64, u64)>,
 }
 
-trait CacheRecord: Clone + Serialize + DeserializeOwned {
+trait CacheableRecord: Clone + Serialize + DeserializeOwned {
     fn timestamp(&self) -> UnixMs;
     fn is_semantically_valid(&self) -> bool;
     fn normalize(records: Vec<Self>) -> Vec<Self>;
 }
 
-impl CacheRecord for Kline {
+impl CacheableRecord for Kline {
     fn timestamp(&self) -> UnixMs {
         self.time
     }
@@ -299,7 +299,7 @@ impl CacheRecord for Kline {
     }
 }
 
-impl CacheRecord for Trade {
+impl CacheableRecord for Trade {
     fn timestamp(&self) -> UnixMs {
         self.time
     }
@@ -320,7 +320,7 @@ impl CacheRecord for Trade {
     }
 }
 
-impl CacheRecord for OpenInterest {
+impl CacheableRecord for OpenInterest {
     fn timestamp(&self) -> UnixMs {
         self.time
     }
@@ -338,7 +338,7 @@ impl CacheRecord for OpenInterest {
     }
 }
 
-impl CacheRecord for BubbleVolumeSummary {
+impl CacheableRecord for BubbleVolumeSummary {
     fn timestamp(&self) -> UnixMs {
         self.candle_time
     }
@@ -453,23 +453,79 @@ enum CacheEnqueueError {
     StaleEpoch,
 }
 
-/// Typed failure modes for asynchronous cache reads so callers can tell an
-/// empty result from a transient queue or worker failure.
+/// Classification of a stored cache record that exists but cannot be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CacheInvalidKind {
+    /// Malformed header, checksum mismatch, decode failure, or trailing bytes.
+    Corrupt,
+    /// Stored payload or record schema does not match `CACHE_SCHEMA`.
+    SchemaMismatch { found: u64, expected: u64 },
+    /// Stored dataset key does not match the requested key.
+    KeyMismatch,
+    /// Stored bucket start does not match the requested bucket.
+    BucketMismatch { found: u64, expected: u64 },
+}
+
+impl CacheInvalidKind {
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Corrupt => "Corrupt",
+            Self::SchemaMismatch { .. } => "SchemaMismatch",
+            Self::KeyMismatch => "KeyMismatch",
+            Self::BucketMismatch { .. } => "BucketMismatch",
+        }
+    }
+}
+
+/// Result of one validated cache record lookup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CacheRecord<T> {
+    Found(T),
+    Missing,
+    Invalid { kind: CacheInvalidKind },
+}
+
+/// A real redb/storage failure. It is never converted into `Missing` or `Invalid`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CacheStorageError {
+    operation: &'static str,
+    message: String,
+}
+
+impl CacheStorageError {
+    pub(crate) fn new(operation: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            operation,
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for CacheStorageError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}: {}", self.operation, self.message)
+    }
+}
+
+/// Typed failure modes for asynchronous cache reads so callers can tell an
+/// empty result from a storage, queue, or worker failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CacheReadError {
     QueueSaturated,
     WorkerUnavailable,
     WorkerFailed,
     CacheUnavailable,
+    Storage(CacheStorageError),
 }
 
 impl CacheReadError {
-    pub(crate) const fn label(self) -> &'static str {
+    pub(crate) fn label(&self) -> &'static str {
         match self {
             Self::QueueSaturated => "QueueSaturated",
             Self::WorkerUnavailable => "WorkerUnavailable",
             Self::WorkerFailed => "WorkerFailed",
             Self::CacheUnavailable => "CacheUnavailable",
+            Self::Storage(_) => "Storage",
         }
     }
 }
@@ -1388,6 +1444,100 @@ fn normalize_derive_maker_trades(
     normalized
 }
 
+fn gex_bucket_from_legacy(legacy: StoredBucket<LegacyGexSnapshotV1>) -> StoredBucket<GexSnapshot> {
+    StoredBucket {
+        schema: legacy.schema,
+        dataset_key: legacy.dataset_key,
+        bucket_start: legacy.bucket_start,
+        records: legacy.records.into_iter().map(GexSnapshot::from).collect(),
+    }
+}
+
+fn validate_record_identity(
+    schema: u64,
+    stored_key: &str,
+    expected_key: &str,
+    bucket_start: u64,
+    expected_bucket_start: u64,
+) -> Result<(), CacheInvalidKind> {
+    if schema != CACHE_SCHEMA {
+        return Err(CacheInvalidKind::SchemaMismatch {
+            found: schema,
+            expected: CACHE_SCHEMA,
+        });
+    }
+    if stored_key != expected_key {
+        return Err(CacheInvalidKind::KeyMismatch);
+    }
+    if bucket_start != expected_bucket_start {
+        return Err(CacheInvalidKind::BucketMismatch {
+            found: bucket_start,
+            expected: expected_bucket_start,
+        });
+    }
+    Ok(())
+}
+
+fn compatible_gex_bucket_records(
+    bucket: StoredBucket<GexSnapshot>,
+    dataset_key: &str,
+    bucket_start: u64,
+) -> Vec<GexSnapshot> {
+    match validate_record_identity(
+        bucket.schema,
+        &bucket.dataset_key,
+        dataset_key,
+        bucket.bucket_start,
+        bucket_start,
+    ) {
+        Ok(()) => bucket.records,
+        Err(kind) => {
+            log::warn!(
+                "CACHE GexBucketReset | dataset={dataset_key} bucket={bucket_start} reason={}",
+                kind.label()
+            );
+            Vec::new()
+        }
+    }
+}
+
+/// Merges one snapshot into an existing hourly bucket. A storage failure is
+/// returned to the caller before any write so an existing bucket is never
+/// overwritten because its read failed.
+fn merge_gex_bucket_records(
+    dataset_key: &str,
+    bucket_start: u64,
+    existing: Result<Option<Vec<u8>>, CacheStorageError>,
+    snapshot: &GexSnapshot,
+) -> Result<Vec<GexSnapshot>, CacheStorageError> {
+    let mut records = match existing? {
+        None => Vec::new(),
+        Some(blob) => match decode_checked::<StoredBucket<GexSnapshot>>(&blob) {
+            Ok(bucket) => compatible_gex_bucket_records(bucket, dataset_key, bucket_start),
+            Err(current_error) => {
+                match decode_checked::<StoredBucket<LegacyGexSnapshotV1>>(&blob) {
+                    Ok(legacy) => compatible_gex_bucket_records(
+                        gex_bucket_from_legacy(legacy),
+                        dataset_key,
+                        bucket_start,
+                    ),
+                    Err(_) => {
+                        log::warn!(
+                            "CACHE GexBucketReset | dataset={dataset_key} bucket={bucket_start} reason=corrupt error={current_error}"
+                        );
+                        Vec::new()
+                    }
+                }
+            }
+        },
+    };
+    records.push(snapshot.clone());
+    records.retain(GexSnapshot::is_semantically_valid);
+    records.sort_by_key(|value| value.observed_at);
+    records.dedup_by_key(|value| value.observed_at);
+    Ok(records)
+}
+
 impl MarketDataCache {
     fn open() -> Result<Self, String> {
         let path = data::data_path(Some("market_data/cache/market.redb"));
@@ -1587,6 +1737,7 @@ impl MarketDataCache {
     #[cfg(test)]
     fn read_gex_history(&self, dataset_key: &str, from: UnixMs, to: UnixMs) -> Vec<GexSnapshot> {
         self.read_gex_history_detailed(dataset_key, from, to)
+            .expect("read gex history")
             .snapshots
     }
 
@@ -1595,22 +1746,32 @@ impl MarketDataCache {
         dataset_key: &str,
         from: UnixMs,
         to: UnixMs,
-    ) -> GexHistoryCacheRead {
+    ) -> Result<GexHistoryCacheRead, CacheStorageError> {
         let mut report = GexHistoryCacheRead {
             buckets_requested: ((to.saturating_diff(from) / HOURLY_BUCKET_MS) + 1) as usize,
             ..GexHistoryCacheRead::default()
         };
-        let Ok(read) = self.db.begin_read() else {
-            return report;
-        };
-        let Ok(table) = read.open_table(GEX_HISTORY_TABLE) else {
-            return report;
+        let read = self.db.begin_read().map_err(|error| {
+            CacheStorageError::new("read_gex_history_detailed/begin_read", error.to_string())
+        })?;
+        let table = match read.open_table(GEX_HISTORY_TABLE) {
+            Ok(table) => table,
+            Err(TableError::TableDoesNotExist(..)) => return Ok(report),
+            Err(error) => {
+                return Err(CacheStorageError::new(
+                    "read_gex_history_detailed/open_table",
+                    error.to_string(),
+                ));
+            }
         };
         let prefix = format!("{dataset_key}|");
-        let Ok(iter) = table.iter() else {
-            return report;
-        };
-        for entry in iter.flatten() {
+        let iter = table.iter().map_err(|error| {
+            CacheStorageError::new("read_gex_history_detailed/iter", error.to_string())
+        })?;
+        for entry in iter {
+            let entry = entry.map_err(|error| {
+                CacheStorageError::new("read_gex_history_detailed/entry", error.to_string())
+            })?;
             let key = entry.0.value();
             if !key.starts_with(&prefix) {
                 continue;
@@ -1632,12 +1793,7 @@ impl MarketDataCache {
                 Ok(bucket) => bucket,
                 Err(_) => {
                     match decode_checked::<StoredBucket<LegacyGexSnapshotV1>>(entry.1.value()) {
-                        Ok(legacy) => StoredBucket {
-                            schema: legacy.schema,
-                            dataset_key: legacy.dataset_key,
-                            bucket_start: legacy.bucket_start,
-                            records: legacy.records.into_iter().map(GexSnapshot::from).collect(),
-                        },
+                        Ok(legacy) => gex_bucket_from_legacy(legacy),
                         Err(_) => {
                             report.corrupt_buckets += 1;
                             log::debug!(
@@ -1676,95 +1832,95 @@ impl MarketDataCache {
             .snapshots
             .dedup_by_key(|snapshot| snapshot.observed_at);
         report.deduplicated = before.saturating_sub(report.snapshots.len());
-        report
+        Ok(report)
     }
 
-    pub fn store_gex_snapshot(&self, dataset_key: &str, snapshot: &GexSnapshot) {
+    pub fn store_gex_snapshot(
+        &self,
+        dataset_key: &str,
+        snapshot: &GexSnapshot,
+    ) -> Result<(), CacheStorageError> {
         if !snapshot.is_semantically_valid() {
-            return;
+            return Ok(());
         }
         let bucket_start = snapshot.observed_at.as_u64() / HOURLY_BUCKET_MS * HOURLY_BUCKET_MS;
         let key = format!("{dataset_key}|{bucket_start:020}");
-        let mut records = self
-            .read_value(GEX_HISTORY_TABLE, &key)
-            .ok()
-            .flatten()
-            .and_then(|blob| {
-                decode_checked::<StoredBucket<GexSnapshot>>(&blob)
-                    .ok()
-                    .or_else(|| {
-                        decode_checked::<StoredBucket<LegacyGexSnapshotV1>>(&blob)
-                            .ok()
-                            .map(|legacy| StoredBucket {
-                                schema: legacy.schema,
-                                dataset_key: legacy.dataset_key,
-                                bucket_start: legacy.bucket_start,
-                                records: legacy
-                                    .records
-                                    .into_iter()
-                                    .map(GexSnapshot::from)
-                                    .collect(),
-                            })
-                    })
-            })
-            .filter(|bucket| bucket.schema == CACHE_SCHEMA && bucket.dataset_key == dataset_key)
-            .map_or_else(Vec::new, |bucket| bucket.records);
-        records.push(snapshot.clone());
-        records.retain(GexSnapshot::is_semantically_valid);
-        records.sort_by_key(|value| value.observed_at);
-        records.dedup_by_key(|value| value.observed_at);
+        let existing = self.read_value(GEX_HISTORY_TABLE, &key);
+        let records = merge_gex_bucket_records(dataset_key, bucket_start, existing, snapshot)?;
         let bucket = StoredBucket {
             schema: CACHE_SCHEMA,
             dataset_key: dataset_key.to_owned(),
             bucket_start,
             records,
         };
-        let Ok(encoded) = encode_checked(&bucket) else {
-            return;
-        };
-        let Ok(write) = self.db.begin_write() else {
-            return;
-        };
+        let encoded = encode_checked(&bucket)
+            .map_err(|error| CacheStorageError::new("store_gex_snapshot/encode", error))?;
+        let write = self.db.begin_write().map_err(|error| {
+            CacheStorageError::new("store_gex_snapshot/begin_write", error.to_string())
+        })?;
         {
-            let Ok(mut table) = write.open_table(GEX_HISTORY_TABLE) else {
-                return;
-            };
-            if table.insert(key.as_str(), encoded.as_slice()).is_err() {
-                return;
-            }
+            let mut table = write.open_table(GEX_HISTORY_TABLE).map_err(|error| {
+                CacheStorageError::new("store_gex_snapshot/open_table", error.to_string())
+            })?;
+            table
+                .insert(key.as_str(), encoded.as_slice())
+                .map_err(|error| {
+                    CacheStorageError::new("store_gex_snapshot/insert", error.to_string())
+                })?;
             let cutoff = snapshot
                 .observed_at
                 .as_u64()
                 .saturating_sub(24 * 60 * 60 * 1_000);
             let prefix = format!("{dataset_key}|");
-            let _ = table.retain(|stored_key, _| {
-                if !stored_key.starts_with(&prefix) {
-                    return true;
-                }
-                stored_key
-                    .rsplit('|')
-                    .next()
-                    .and_then(|value| value.parse::<u64>().ok())
-                    .is_none_or(|start| start + HOURLY_BUCKET_MS >= cutoff)
-            });
+            table
+                .retain(|stored_key, _| {
+                    if !stored_key.starts_with(&prefix) {
+                        return true;
+                    }
+                    stored_key
+                        .rsplit('|')
+                        .next()
+                        .and_then(|value| value.parse::<u64>().ok())
+                        .is_none_or(|start| start + HOURLY_BUCKET_MS >= cutoff)
+                })
+                .map_err(|error| {
+                    CacheStorageError::new("store_gex_snapshot/retain", error.to_string())
+                })?;
         }
-        let _ = write.commit();
+        write.commit().map_err(|error| {
+            CacheStorageError::new("store_gex_snapshot/commit", error.to_string())
+        })?;
+        Ok(())
     }
 
-    pub fn read_gex_proxy_history(&self, dataset_key: &str) -> Vec<GexProxyHistoryPoint> {
-        let Some(bucket) = self
-            .read_value(GEX_PROXY_HISTORY_TABLE, dataset_key)
-            .ok()
-            .flatten()
-            .and_then(|blob| decode_checked::<StoredBucket<GexProxyHistoryPoint>>(&blob).ok())
-            .filter(|bucket| bucket.schema == CACHE_SCHEMA && bucket.dataset_key == dataset_key)
-        else {
-            return Vec::new();
+    pub fn read_gex_proxy_history(
+        &self,
+        dataset_key: &str,
+    ) -> Result<CacheRecord<Vec<GexProxyHistoryPoint>>, CacheStorageError> {
+        let Some(blob) = self.read_value(GEX_PROXY_HISTORY_TABLE, dataset_key)? else {
+            return Ok(CacheRecord::Missing);
         };
-        normalize_gex_proxy_history(
+        let bucket = match decode_checked::<StoredBucket<GexProxyHistoryPoint>>(&blob) {
+            Ok(bucket) => bucket,
+            Err(error) => {
+                return Ok(CacheRecord::Invalid {
+                    kind: error.invalid_kind(),
+                });
+            }
+        };
+        if let Err(kind) = validate_record_identity(
+            bucket.schema,
+            &bucket.dataset_key,
+            dataset_key,
+            bucket.bucket_start,
+            0,
+        ) {
+            return Ok(CacheRecord::Invalid { kind });
+        }
+        Ok(CacheRecord::Found(normalize_gex_proxy_history(
             bucket.records,
             i64::try_from(UnixMs::now().as_u64()).unwrap_or(i64::MAX),
-        )
+        )))
     }
 
     pub fn store_gex_proxy_history(
@@ -1772,10 +1928,10 @@ impl MarketDataCache {
         dataset_key: &str,
         records: &[GexProxyHistoryPoint],
         now_ms: i64,
-    ) {
+    ) -> Result<(), CacheStorageError> {
         let records = normalize_gex_proxy_history(records.to_vec(), now_ms);
         if records.is_empty() {
-            return;
+            return Ok(());
         }
         let bucket = StoredBucket {
             schema: CACHE_SCHEMA,
@@ -1783,34 +1939,55 @@ impl MarketDataCache {
             bucket_start: 0,
             records,
         };
-        let Ok(encoded) = encode_checked(&bucket) else {
-            return;
-        };
-        let Ok(write) = self.db.begin_write() else {
-            return;
-        };
+        let encoded = encode_checked(&bucket)
+            .map_err(|error| CacheStorageError::new("store_gex_proxy_history/encode", error))?;
+        let write = self.db.begin_write().map_err(|error| {
+            CacheStorageError::new("store_gex_proxy_history/begin_write", error.to_string())
+        })?;
         {
-            let Ok(mut table) = write.open_table(GEX_PROXY_HISTORY_TABLE) else {
-                return;
-            };
-            if table.insert(dataset_key, encoded.as_slice()).is_err() {
-                return;
-            }
+            let mut table = write.open_table(GEX_PROXY_HISTORY_TABLE).map_err(|error| {
+                CacheStorageError::new("store_gex_proxy_history/open_table", error.to_string())
+            })?;
+            table
+                .insert(dataset_key, encoded.as_slice())
+                .map_err(|error| {
+                    CacheStorageError::new("store_gex_proxy_history/insert", error.to_string())
+                })?;
         }
-        let _ = write.commit();
+        write.commit().map_err(|error| {
+            CacheStorageError::new("store_gex_proxy_history/commit", error.to_string())
+        })?;
+        Ok(())
     }
 
-    pub fn read_derive_maker_trades(&self, dataset_key: &str) -> Vec<DeriveMakerTrade> {
-        let Some(bucket) = self
-            .read_value(DERIVE_MAKER_TRADES_TABLE, dataset_key)
-            .ok()
-            .flatten()
-            .and_then(|blob| decode_checked::<StoredBucket<DeriveMakerTrade>>(&blob).ok())
-            .filter(|bucket| bucket.schema == CACHE_SCHEMA && bucket.dataset_key == dataset_key)
-        else {
-            return Vec::new();
+    pub fn read_derive_maker_trades(
+        &self,
+        dataset_key: &str,
+    ) -> Result<CacheRecord<Vec<DeriveMakerTrade>>, CacheStorageError> {
+        let Some(blob) = self.read_value(DERIVE_MAKER_TRADES_TABLE, dataset_key)? else {
+            return Ok(CacheRecord::Missing);
         };
-        normalize_derive_maker_trades(bucket.records, UnixMs::now())
+        let bucket = match decode_checked::<StoredBucket<DeriveMakerTrade>>(&blob) {
+            Ok(bucket) => bucket,
+            Err(error) => {
+                return Ok(CacheRecord::Invalid {
+                    kind: error.invalid_kind(),
+                });
+            }
+        };
+        if let Err(kind) = validate_record_identity(
+            bucket.schema,
+            &bucket.dataset_key,
+            dataset_key,
+            bucket.bucket_start,
+            0,
+        ) {
+            return Ok(CacheRecord::Invalid { kind });
+        }
+        Ok(CacheRecord::Found(normalize_derive_maker_trades(
+            bucket.records,
+            UnixMs::now(),
+        )))
     }
 
     pub fn store_derive_maker_trades(
@@ -1818,7 +1995,7 @@ impl MarketDataCache {
         dataset_key: &str,
         records: &[DeriveMakerTrade],
         now: UnixMs,
-    ) {
+    ) -> Result<(), CacheStorageError> {
         let records = normalize_derive_maker_trades(records.to_vec(), now);
         let bucket = StoredBucket {
             schema: CACHE_SCHEMA,
@@ -1826,21 +2003,30 @@ impl MarketDataCache {
             bucket_start: 0,
             records,
         };
-        let Ok(encoded) = encode_checked(&bucket) else {
-            return;
-        };
-        let Ok(write) = self.db.begin_write() else {
-            return;
-        };
+        let encoded = encode_checked(&bucket)
+            .map_err(|error| CacheStorageError::new("store_derive_maker_trades/encode", error))?;
+        let write = self.db.begin_write().map_err(|error| {
+            CacheStorageError::new("store_derive_maker_trades/begin_write", error.to_string())
+        })?;
         {
-            let Ok(mut table) = write.open_table(DERIVE_MAKER_TRADES_TABLE) else {
-                return;
-            };
-            if table.insert(dataset_key, encoded.as_slice()).is_err() {
-                return;
-            }
+            let mut table = write
+                .open_table(DERIVE_MAKER_TRADES_TABLE)
+                .map_err(|error| {
+                    CacheStorageError::new(
+                        "store_derive_maker_trades/open_table",
+                        error.to_string(),
+                    )
+                })?;
+            table
+                .insert(dataset_key, encoded.as_slice())
+                .map_err(|error| {
+                    CacheStorageError::new("store_derive_maker_trades/insert", error.to_string())
+                })?;
         }
-        let _ = write.commit();
+        write.commit().map_err(|error| {
+            CacheStorageError::new("store_derive_maker_trades/commit", error.to_string())
+        })?;
+        Ok(())
     }
 
     /// Removes every persisted market-data record while keeping the database
@@ -1879,7 +2065,7 @@ impl MarketDataCache {
         Ok(())
     }
 
-    fn read_records<T: CacheRecord>(
+    fn read_records<T: CacheableRecord>(
         &self,
         kind: CacheKind,
         dataset_key: &str,
@@ -2018,7 +2204,7 @@ impl MarketDataCache {
         CacheSlice { records, gaps }
     }
 
-    fn store_records<T: CacheRecord>(
+    fn store_records<T: CacheableRecord>(
         &self,
         kind: CacheKind,
         dataset_key: &str,
@@ -2068,7 +2254,7 @@ impl MarketDataCache {
         }
     }
 
-    fn store_records_inner<T: CacheRecord>(
+    fn store_records_inner<T: CacheableRecord>(
         &self,
         kind: CacheKind,
         dataset_key: &str,
@@ -2176,12 +2362,24 @@ impl MarketDataCache {
         &self,
         definition: TableDefinition<'static, &'static str, &'static [u8]>,
         key: &str,
-    ) -> Result<Option<Vec<u8>>, String> {
-        let read = self.db.begin_read().map_err(|error| error.to_string())?;
-        let table = read
-            .open_table(definition)
-            .map_err(|error| error.to_string())?;
-        let value = table.get(key).map_err(|error| error.to_string())?;
+    ) -> Result<Option<Vec<u8>>, CacheStorageError> {
+        let read = self
+            .db
+            .begin_read()
+            .map_err(|error| CacheStorageError::new("read_value/begin_read", error.to_string()))?;
+        let table = match read.open_table(definition) {
+            Ok(table) => table,
+            Err(TableError::TableDoesNotExist(..)) => return Ok(None),
+            Err(error) => {
+                return Err(CacheStorageError::new(
+                    "read_value/open_table",
+                    error.to_string(),
+                ));
+            }
+        };
+        let value = table
+            .get(key)
+            .map_err(|error| CacheStorageError::new("read_value/get", error.to_string()))?;
         Ok(value.map(|guard| guard.value().to_vec()))
     }
 
@@ -2189,14 +2387,26 @@ impl MarketDataCache {
         &self,
         definition: TableDefinition<'static, &'static str, &'static [u8]>,
         keys: &[String],
-    ) -> Result<Vec<Option<Vec<u8>>>, String> {
-        let read = self.db.begin_read().map_err(|error| error.to_string())?;
-        let table = read
-            .open_table(definition)
-            .map_err(|error| error.to_string())?;
+    ) -> Result<Vec<Option<Vec<u8>>>, CacheStorageError> {
+        let read = self
+            .db
+            .begin_read()
+            .map_err(|error| CacheStorageError::new("read_values/begin_read", error.to_string()))?;
+        let table = match read.open_table(definition) {
+            Ok(table) => table,
+            Err(TableError::TableDoesNotExist(..)) => return Ok(vec![None; keys.len()]),
+            Err(error) => {
+                return Err(CacheStorageError::new(
+                    "read_values/open_table",
+                    error.to_string(),
+                ));
+            }
+        };
         let mut values = Vec::with_capacity(keys.len());
         for key in keys {
-            let value = table.get(key.as_str()).map_err(|error| error.to_string())?;
+            let value = table
+                .get(key.as_str())
+                .map_err(|error| CacheStorageError::new("read_values/get", error.to_string()))?;
             values.push(value.map(|guard| guard.value().to_vec()));
         }
         Ok(values)
@@ -2421,41 +2631,70 @@ fn encode_checked<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
     Ok(encoded)
 }
 
-fn decode_checked<T: DeserializeOwned>(encoded: &[u8]) -> Result<T, String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CacheDecodeError {
+    Corrupt,
+    SchemaMismatch { found: u64 },
+}
+
+impl CacheDecodeError {
+    fn invalid_kind(self) -> CacheInvalidKind {
+        match self {
+            Self::SchemaMismatch { found } => CacheInvalidKind::SchemaMismatch {
+                found,
+                expected: CACHE_SCHEMA,
+            },
+            Self::Corrupt => CacheInvalidKind::Corrupt,
+        }
+    }
+}
+
+impl std::fmt::Display for CacheDecodeError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Corrupt => formatter.write_str("corrupt cache blob"),
+            Self::SchemaMismatch { found } => {
+                write!(formatter, "unsupported cache blob schema {found}")
+            }
+        }
+    }
+}
+
+fn decode_checked<T: DeserializeOwned>(encoded: &[u8]) -> Result<T, CacheDecodeError> {
     if encoded.len() < HEADER_LEN || &encoded[..8] != CACHE_MAGIC {
-        return Err("invalid cache magic/header".to_string());
+        return Err(CacheDecodeError::Corrupt);
     }
     let schema = u64::from_le_bytes(
         encoded[8..16]
             .try_into()
-            .map_err(|_| "invalid schema header")?,
+            .map_err(|_| CacheDecodeError::Corrupt)?,
     );
     if schema != CACHE_SCHEMA {
-        return Err(format!("unsupported cache blob schema {schema}"));
+        return Err(CacheDecodeError::SchemaMismatch { found: schema });
     }
     let payload_len = u64::from_le_bytes(
         encoded[16..24]
             .try_into()
-            .map_err(|_| "invalid payload length header")?,
+            .map_err(|_| CacheDecodeError::Corrupt)?,
     );
-    let payload_len = usize::try_from(payload_len).map_err(|error| error.to_string())?;
+    let payload_len = usize::try_from(payload_len).map_err(|_| CacheDecodeError::Corrupt)?;
     if payload_len > MAX_BLOB_BYTES || encoded.len() != HEADER_LEN + payload_len {
-        return Err("invalid cache payload length".to_string());
+        return Err(CacheDecodeError::Corrupt);
     }
     let expected_crc = u32::from_le_bytes(
         encoded[24..28]
             .try_into()
-            .map_err(|_| "invalid checksum header")?,
+            .map_err(|_| CacheDecodeError::Corrupt)?,
     );
     let payload = &encoded[HEADER_LEN..];
     if crc32(payload) != expected_crc {
-        return Err("cache checksum mismatch".to_string());
+        return Err(CacheDecodeError::Corrupt);
     }
     let (value, consumed) =
         bincode::serde::decode_from_slice::<T, _>(payload, bincode::config::standard())
-            .map_err(|error| error.to_string())?;
+            .map_err(|_| CacheDecodeError::Corrupt)?;
     if consumed != payload.len() {
-        return Err("trailing bytes in cache payload".to_string());
+        return Err(CacheDecodeError::Corrupt);
     }
     Ok(value)
 }
@@ -2756,6 +2995,27 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
+    fn expect_found<T: std::fmt::Debug>(record: CacheRecord<T>) -> T {
+        match record {
+            CacheRecord::Found(value) => value,
+            other => panic!("expected cache record Found, got {other:?}"),
+        }
+    }
+
+    fn write_cache_blob(
+        cache: &MarketDataCache,
+        table: TableDefinition<'static, &'static str, &'static [u8]>,
+        key: &'static str,
+        blob: &[u8],
+    ) {
+        let write = cache.db.begin_write().unwrap();
+        {
+            let mut stored = write.open_table(table).unwrap();
+            stored.insert(key, blob).unwrap();
+        }
+        write.commit().unwrap();
+    }
+
     fn cached_gex_snapshot(observed_at: u64) -> GexSnapshot {
         GexSnapshot {
             provider: OptionsProvider::Deribit,
@@ -2799,14 +3059,22 @@ mod tests {
         };
         let first = cached_gex_snapshot(1_800_000_000_000);
         let second = cached_gex_snapshot(first.observed_at.as_u64() + HOURLY_BUCKET_MS + 15_000);
-        cache.store_gex_snapshot("canonical-series", &first);
-        cache.store_gex_snapshot("canonical-series", &second);
-        cache.store_gex_snapshot("canonical-series", &second);
-        let report = cache.read_gex_history_detailed(
-            "canonical-series",
-            first.observed_at.saturating_sub(1),
-            second.observed_at.saturating_add(1),
-        );
+        cache
+            .store_gex_snapshot("canonical-series", &first)
+            .unwrap();
+        cache
+            .store_gex_snapshot("canonical-series", &second)
+            .unwrap();
+        cache
+            .store_gex_snapshot("canonical-series", &second)
+            .unwrap();
+        let report = cache
+            .read_gex_history_detailed(
+                "canonical-series",
+                first.observed_at.saturating_sub(1),
+                second.observed_at.saturating_add(1),
+            )
+            .unwrap();
         assert_eq!(report.buckets_found, 2);
         assert_eq!(report.snapshots.len(), 2);
         assert_eq!(report.snapshots[0].observed_at, first.observed_at);
@@ -2858,14 +3126,20 @@ mod tests {
             .collect::<Vec<_>>();
         records.push(records[300].clone());
         records.push(proxy_point(now - 25 * 60 * 60 * 1_000));
-        cache.store_gex_proxy_history("source=gexmonitor|underlying=BTC", &records, now);
+        cache
+            .store_gex_proxy_history("source=gexmonitor|underlying=BTC", &records, now)
+            .unwrap();
         drop(cache);
 
         let reopened = MarketDataCache {
             db: open_initialized_database(&path).unwrap(),
             path: path.clone(),
         };
-        let restored = reopened.read_gex_proxy_history("source=gexmonitor|underlying=BTC");
+        let restored = expect_found(
+            reopened
+                .read_gex_proxy_history("source=gexmonitor|underlying=BTC")
+                .unwrap(),
+        );
         assert_eq!(restored.len(), 320);
         assert!(
             restored
@@ -2878,11 +3152,12 @@ mod tests {
                 .all(|point| point.observed_at >= now - (24 * 60 + 10) * 60_000)
         );
         reopened.clear_all().unwrap();
-        assert!(
+        assert!(matches!(
             reopened
                 .read_gex_proxy_history("source=gexmonitor|underlying=BTC")
-                .is_empty()
-        );
+                .unwrap(),
+            CacheRecord::Missing
+        ));
         drop(reopened);
         std::fs::remove_file(path).unwrap();
     }
@@ -2900,8 +3175,8 @@ mod tests {
         };
         let first = cached_gex_snapshot(1_800_000_000_000);
         let third = cached_gex_snapshot(first.observed_at.as_u64() + 2 * HOURLY_BUCKET_MS);
-        cache.store_gex_snapshot("series", &first);
-        cache.store_gex_snapshot("series", &third);
+        cache.store_gex_snapshot("series", &first).unwrap();
+        cache.store_gex_snapshot("series", &third).unwrap();
         let corrupt_start =
             first.observed_at.as_u64() / HOURLY_BUCKET_MS * HOURLY_BUCKET_MS + HOURLY_BUCKET_MS;
         let write = cache.db.begin_write().unwrap();
@@ -2915,8 +3190,9 @@ mod tests {
                 .unwrap();
         }
         write.commit().unwrap();
-        let report =
-            cache.read_gex_history_detailed("series", first.observed_at, third.observed_at);
+        let report = cache
+            .read_gex_history_detailed("series", first.observed_at, third.observed_at)
+            .unwrap();
         assert_eq!(report.snapshots.len(), 2);
         assert_eq!(report.corrupt_buckets, 1);
         drop(cache);
@@ -3020,26 +3296,204 @@ mod tests {
             "expired",
             now.saturating_sub(24 * 60 * 60 * 1_000 + 10 * 60 * 1_000 + 1),
         );
-        cache.store_derive_maker_trades(
-            "source=derive|underlying=BTC",
-            &[recent, duplicate.clone(), expired],
-            now,
-        );
+        cache
+            .store_derive_maker_trades(
+                "source=derive|underlying=BTC",
+                &[recent, duplicate.clone(), expired],
+                now,
+            )
+            .unwrap();
         drop(cache);
         let reopened = MarketDataCache {
             db: open_initialized_database(&path).unwrap(),
             path: path.clone(),
         };
-        let restored = reopened.read_derive_maker_trades("source=derive|underlying=BTC");
-        assert_eq!(restored, vec![duplicate]);
-        reopened.clear_all().unwrap();
-        assert!(
+        let restored = expect_found(
             reopened
                 .read_derive_maker_trades("source=derive|underlying=BTC")
-                .is_empty()
+                .unwrap(),
         );
+        assert_eq!(restored, vec![duplicate]);
+        reopened.clear_all().unwrap();
+        assert!(matches!(
+            reopened
+                .read_derive_maker_trades("source=derive|underlying=BTC")
+                .unwrap(),
+            CacheRecord::Missing
+        ));
         drop(reopened);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn missing_table_and_missing_keys_return_missing_or_empty_history() {
+        let path = std::env::temp_dir().join(format!(
+            "flowsurface-cache-gex-missing-{}-{}.redb",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let cache = MarketDataCache {
+            db: Database::create(&path).unwrap(),
+            path: path.clone(),
+        };
+        assert!(matches!(
+            cache.read_gex_proxy_history("missing").unwrap(),
+            CacheRecord::Missing
+        ));
+        assert!(matches!(
+            cache.read_derive_maker_trades("missing").unwrap(),
+            CacheRecord::Missing
+        ));
+        let report = cache
+            .read_gex_history_detailed("missing", UnixMs::new(0), UnixMs::new(10))
+            .unwrap();
+        assert_eq!(report.buckets_found, 0);
+        assert_eq!(report.valid, 0);
+        assert_eq!(report.corrupt_buckets, 0);
+        drop(cache);
+        let cache = MarketDataCache {
+            db: open_initialized_database(&path).unwrap(),
+            path: path.clone(),
+        };
+        assert!(matches!(
+            cache.read_gex_proxy_history("missing").unwrap(),
+            CacheRecord::Missing
+        ));
+        assert!(matches!(
+            cache.read_derive_maker_trades("missing").unwrap(),
+            CacheRecord::Missing
+        ));
+        let report = cache
+            .read_gex_history_detailed("missing", UnixMs::new(0), UnixMs::new(10))
+            .unwrap();
+        assert_eq!(report.valid, 0);
+        assert_eq!(report.corrupt_buckets, 0);
+        drop(cache);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn corrupt_and_mismatched_gex_records_return_invalid_kinds() {
+        let path = std::env::temp_dir().join(format!(
+            "flowsurface-cache-gex-invalid-{}-{}.redb",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let cache = MarketDataCache {
+            db: open_initialized_database(&path).unwrap(),
+            path: path.clone(),
+        };
+        let key = "source=gexmonitor|underlying=BTC";
+        write_cache_blob(&cache, GEX_PROXY_HISTORY_TABLE, key, b"corrupt");
+        assert!(matches!(
+            cache.read_gex_proxy_history(key).unwrap(),
+            CacheRecord::Invalid {
+                kind: CacheInvalidKind::Corrupt
+            }
+        ));
+
+        let now_ms = i64::try_from(UnixMs::now().as_u64()).unwrap();
+        cache
+            .store_gex_proxy_history(key, &[proxy_point(now_ms)], now_ms)
+            .unwrap();
+        let repaired = expect_found(cache.read_gex_proxy_history(key).unwrap());
+        assert_eq!(repaired.len(), 1);
+
+        let wrong_key = encode_checked(&StoredBucket {
+            schema: CACHE_SCHEMA,
+            dataset_key: "other".to_owned(),
+            bucket_start: 0,
+            records: vec![proxy_point(now_ms)],
+        })
+        .unwrap();
+        write_cache_blob(&cache, GEX_PROXY_HISTORY_TABLE, key, &wrong_key);
+        assert!(matches!(
+            cache.read_gex_proxy_history(key).unwrap(),
+            CacheRecord::Invalid {
+                kind: CacheInvalidKind::KeyMismatch
+            }
+        ));
+
+        let wrong_schema = encode_checked(&StoredBucket {
+            schema: CACHE_SCHEMA + 1,
+            dataset_key: key.to_owned(),
+            bucket_start: 0,
+            records: vec![proxy_point(now_ms)],
+        })
+        .unwrap();
+        write_cache_blob(&cache, GEX_PROXY_HISTORY_TABLE, key, &wrong_schema);
+        assert!(matches!(
+            cache.read_gex_proxy_history(key).unwrap(),
+            CacheRecord::Invalid {
+                kind: CacheInvalidKind::SchemaMismatch { found, expected }
+            } if found == CACHE_SCHEMA + 1 && expected == CACHE_SCHEMA
+        ));
+
+        let wrong_bucket = encode_checked(&StoredBucket {
+            schema: CACHE_SCHEMA,
+            dataset_key: key.to_owned(),
+            bucket_start: 5,
+            records: vec![proxy_point(now_ms)],
+        })
+        .unwrap();
+        write_cache_blob(&cache, GEX_PROXY_HISTORY_TABLE, key, &wrong_bucket);
+        assert!(matches!(
+            cache.read_gex_proxy_history(key).unwrap(),
+            CacheRecord::Invalid {
+                kind: CacheInvalidKind::BucketMismatch {
+                    found: 5,
+                    expected: 0
+                }
+            }
+        ));
+
+        let derive_key = "source=derive|underlying=BTC";
+        write_cache_blob(&cache, DERIVE_MAKER_TRADES_TABLE, derive_key, b"corrupt");
+        assert!(matches!(
+            cache.read_derive_maker_trades(derive_key).unwrap(),
+            CacheRecord::Invalid {
+                kind: CacheInvalidKind::Corrupt
+            }
+        ));
+        drop(cache);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn store_gex_snapshot_merge_propagates_read_errors_without_losing_bucket_records() {
+        let first = cached_gex_snapshot(1_800_000_000_000);
+        let bucket_start = first.observed_at.as_u64() / HOURLY_BUCKET_MS * HOURLY_BUCKET_MS;
+        let read_error = CacheStorageError::new("read_value/get", "simulated storage failure");
+        let error =
+            merge_gex_bucket_records("series", bucket_start, Err(read_error), &first).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "read_value/get: simulated storage failure"
+        );
+
+        let second = cached_gex_snapshot(first.observed_at.as_u64() + 5_000);
+        let existing = encode_checked(&StoredBucket {
+            schema: CACHE_SCHEMA,
+            dataset_key: "series".to_owned(),
+            bucket_start,
+            records: vec![first.clone()],
+        })
+        .unwrap();
+        let merged =
+            merge_gex_bucket_records("series", bucket_start, Ok(Some(existing)), &second).unwrap();
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].observed_at, first.observed_at);
+        assert_eq!(merged[1].observed_at, second.observed_at);
+
+        let rebuilt = merge_gex_bucket_records(
+            "series",
+            bucket_start,
+            Ok(Some(b"corrupt".to_vec())),
+            &second,
+        )
+        .unwrap();
+        assert_eq!(rebuilt.len(), 1);
+        assert_eq!(rebuilt[0].observed_at, second.observed_at);
     }
 
     #[test]

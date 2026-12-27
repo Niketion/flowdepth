@@ -31,9 +31,9 @@ use super::persistence::{
     normalize_proxy_points, proxy_cache_key, series_cache_key,
 };
 use crate::connector::persistent_cache::{
-    CacheReadError, GexHistoryCacheRead, current_cache_epoch, estimate_derive_trades_bytes,
-    estimate_gex_snapshot_bytes, estimate_proxy_points_bytes, run_market_cache_blocking_result,
-    try_enqueue_market_cache_write,
+    CacheReadError, CacheRecord, GexHistoryCacheRead, current_cache_epoch,
+    estimate_derive_trades_bytes, estimate_gex_snapshot_bytes, estimate_proxy_points_bytes,
+    run_market_cache_blocking_result, try_enqueue_market_cache_write,
 };
 
 const FAILURE_BACKOFF_BASE_MS: u64 = 5_000;
@@ -117,7 +117,7 @@ struct FailureState {
     last_error: Arc<str>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CacheLoadState {
     #[allow(dead_code)]
     NotRequested,
@@ -128,6 +128,7 @@ pub(crate) enum CacheLoadState {
     },
     Loaded,
     LoadedEmpty,
+    Invalid,
     TemporaryFailure {
         attempts: u32,
         retry_after: UnixMs,
@@ -216,13 +217,13 @@ pub(crate) enum GexCacheLoadResult {
         underlying: OptionsUnderlying,
         epoch: u64,
         cache_epoch: u64,
-        result: Result<Vec<GexProxyHistoryPoint>, CacheReadError>,
+        result: Result<CacheRecord<Vec<GexProxyHistoryPoint>>, CacheReadError>,
     },
     DeriveTrades {
         underlying: OptionsUnderlying,
         epoch: u64,
         cache_epoch: u64,
-        result: Result<Vec<DeriveMakerTrade>, CacheReadError>,
+        result: Result<CacheRecord<Vec<DeriveMakerTrade>>, CacheReadError>,
     },
     GexHistory {
         key: DerivedGexSeriesKey,
@@ -259,7 +260,8 @@ pub(crate) async fn execute_cache_load(request: GexCacheLoadRequest) -> GexCache
             let result = run_market_cache_blocking_result("read_gex_proxy_history", move |cache| {
                 cache.read_gex_proxy_history(&key)
             })
-            .await;
+            .await
+            .and_then(|result| result.map_err(CacheReadError::Storage));
             GexCacheLoadResult::ProxyHistory {
                 underlying,
                 epoch,
@@ -277,7 +279,8 @@ pub(crate) async fn execute_cache_load(request: GexCacheLoadRequest) -> GexCache
                 run_market_cache_blocking_result("read_derive_maker_trades", move |cache| {
                     cache.read_derive_maker_trades(&key)
                 })
-                .await;
+                .await
+                .and_then(|result| result.map_err(CacheReadError::Storage));
             GexCacheLoadResult::DeriveTrades {
                 underlying,
                 epoch,
@@ -296,12 +299,12 @@ pub(crate) async fn execute_cache_load(request: GexCacheLoadRequest) -> GexCache
             let legacy = legacy_series_cache_key(key);
             let result =
                 run_market_cache_blocking_result("read_gex_history_detailed", move |cache| {
-                    (
-                        cache.read_gex_history_detailed(&canonical, from, to),
-                        cache.read_gex_history_detailed(&legacy, from, to),
-                    )
+                    let report = cache.read_gex_history_detailed(&canonical, from, to)?;
+                    let legacy_report = cache.read_gex_history_detailed(&legacy, from, to)?;
+                    Ok((report, legacy_report))
                 })
-                .await;
+                .await
+                .and_then(|result| result.map_err(CacheReadError::Storage));
             GexCacheLoadResult::GexHistory {
                 key,
                 epoch,
@@ -930,7 +933,13 @@ impl GexDataCoordinator {
                         cache_epoch,
                         payload_bytes,
                         move |cache| {
-                            cache.store_gex_proxy_history(&key, &cached_points, now_ms);
+                            if let Err(error) =
+                                cache.store_gex_proxy_history(&key, &cached_points, now_ms)
+                            {
+                                log::error!(
+                                    "CACHE StoreFailed | operation=store_gex_proxy_history key={key} error={error}"
+                                );
+                            }
                         },
                     );
                 }
@@ -1250,7 +1259,13 @@ impl GexDataCoordinator {
                         cache_epoch,
                         payload_bytes,
                         move |cache| {
-                            cache.store_derive_maker_trades(&key, &cached_trades, now);
+                            if let Err(error) =
+                                cache.store_derive_maker_trades(&key, &cached_trades, now)
+                            {
+                                log::error!(
+                                    "CACHE StoreFailed | operation=store_derive_maker_trades key={key} error={error}"
+                                );
+                            }
                         },
                     );
                 }
@@ -1583,7 +1598,11 @@ impl GexDataCoordinator {
                 cache_epoch,
                 payload_bytes,
                 move |cache| {
-                    cache.store_gex_snapshot(&cache_key, persisted.as_ref());
+                    if let Err(error) = cache.store_gex_snapshot(&cache_key, persisted.as_ref()) {
+                        log::error!(
+                            "CACHE StoreFailed | operation=store_gex_snapshot key={cache_key} error={error}"
+                        );
+                    }
                 },
             );
         }
@@ -1749,12 +1768,26 @@ impl GexDataCoordinator {
                     return;
                 };
                 match result {
-                    Ok(points) => {
+                    Ok(CacheRecord::Missing) => {
+                        self.proxy_loads
+                            .insert(underlying, CacheLoadState::LoadedEmpty);
+                        log::debug!(
+                            "GEX ProxyCacheLoadedEmpty underlying={underlying} epoch={epoch} cache_epoch={cache_epoch} reason=missing"
+                        );
+                    }
+                    Ok(CacheRecord::Invalid { kind }) => {
+                        self.proxy_loads.insert(underlying, CacheLoadState::Invalid);
+                        log::warn!(
+                            "GEX ProxyCacheInvalid underlying={underlying} epoch={epoch} cache_epoch={cache_epoch} reason={}",
+                            kind.label()
+                        );
+                    }
+                    Ok(CacheRecord::Found(points)) => {
                         if points.is_empty() {
                             self.proxy_loads
                                 .insert(underlying, CacheLoadState::LoadedEmpty);
                             log::debug!(
-                                "GEX ProxyCacheLoadedEmpty underlying={underlying} epoch={epoch} cache_epoch={cache_epoch}"
+                                "GEX ProxyCacheLoadedEmpty underlying={underlying} epoch={epoch} cache_epoch={cache_epoch} reason=empty"
                             );
                             return;
                         }
@@ -1780,11 +1813,11 @@ impl GexDataCoordinator {
                         );
                     }
                     Err(error) => {
+                        let error_label = error.label();
                         let (state, next_attempts, delay) =
                             cache_load_failure_state(attempts, error, now);
                         log::warn!(
-                            "GEX CacheLoadFailed | kind=proxy underlying={underlying} epoch={epoch} cache_epoch={cache_epoch} attempt={next_attempts} retry_in_ms={delay} max_attempts={CACHE_LOAD_MAX_ATTEMPTS} error={}",
-                            error.label()
+                            "GEX CacheLoadFailed | kind=proxy underlying={underlying} epoch={epoch} cache_epoch={cache_epoch} attempt={next_attempts} retry_in_ms={delay} max_attempts={CACHE_LOAD_MAX_ATTEMPTS} error={error_label}"
                         );
                         self.proxy_loads.insert(underlying, state);
                     }
@@ -1807,12 +1840,27 @@ impl GexDataCoordinator {
                     return;
                 };
                 match result {
-                    Ok(trades) => {
+                    Ok(CacheRecord::Missing) => {
+                        self.derive_loads
+                            .insert(underlying, CacheLoadState::LoadedEmpty);
+                        log::debug!(
+                            "GEX DeriveCacheLoadedEmpty underlying={underlying} epoch={epoch} cache_epoch={cache_epoch} reason=missing"
+                        );
+                    }
+                    Ok(CacheRecord::Invalid { kind }) => {
+                        self.derive_loads
+                            .insert(underlying, CacheLoadState::Invalid);
+                        log::warn!(
+                            "GEX DeriveCacheInvalid underlying={underlying} epoch={epoch} cache_epoch={cache_epoch} reason={}",
+                            kind.label()
+                        );
+                    }
+                    Ok(CacheRecord::Found(trades)) => {
                         if trades.is_empty() {
                             self.derive_loads
                                 .insert(underlying, CacheLoadState::LoadedEmpty);
                             log::debug!(
-                                "GEX DeriveCacheLoadedEmpty underlying={underlying} epoch={epoch} cache_epoch={cache_epoch}"
+                                "GEX DeriveCacheLoadedEmpty underlying={underlying} epoch={epoch} cache_epoch={cache_epoch} reason=empty"
                             );
                             return;
                         }
@@ -1861,11 +1909,11 @@ impl GexDataCoordinator {
                         );
                     }
                     Err(error) => {
+                        let error_label = error.label();
                         let (state, next_attempts, delay) =
                             cache_load_failure_state(attempts, error, now);
                         log::warn!(
-                            "GEX CacheLoadFailed | kind=derive_trades underlying={underlying} epoch={epoch} cache_epoch={cache_epoch} attempt={next_attempts} retry_in_ms={delay} max_attempts={CACHE_LOAD_MAX_ATTEMPTS} error={}",
-                            error.label()
+                            "GEX CacheLoadFailed | kind=derive_trades underlying={underlying} epoch={epoch} cache_epoch={cache_epoch} attempt={next_attempts} retry_in_ms={delay} max_attempts={CACHE_LOAD_MAX_ATTEMPTS} error={error_label}"
                         );
                         self.derive_loads.insert(underlying, state);
                     }
@@ -1890,6 +1938,10 @@ impl GexDataCoordinator {
                     Ok((report, legacy_report)) => {
                         let canonical = series_cache_key(key);
                         let legacy = legacy_series_cache_key(key);
+                        let valid = report.valid.saturating_add(legacy_report.valid);
+                        let corrupt_buckets = report
+                            .corrupt_buckets
+                            .saturating_add(legacy_report.corrupt_buckets);
                         let mut combined = report.snapshots.clone();
                         if !legacy_report.snapshots.is_empty() {
                             log::debug!(
@@ -1927,36 +1979,53 @@ impl GexDataCoordinator {
                                 .unwrap_or(history.len());
                             history.insert(position, entry);
                         }
-                        self.history_loads.insert(
-                            key,
-                            if loaded == 0 {
-                                CacheLoadState::LoadedEmpty
-                            } else {
-                                CacheLoadState::Loaded
-                            },
-                        );
-                        log::debug!(
-                            "GEX HistoryLoaded | key={} requested_buckets={} found_buckets={} decoded={} valid={} discarded={} deduplicated={} corrupt_buckets={} loaded={} first={:?} last={:?}",
-                            canonical,
-                            report.buckets_requested,
-                            report.buckets_found,
-                            report.decoded,
-                            report.valid,
-                            report.discarded,
-                            report.deduplicated,
-                            report.corrupt_buckets,
-                            loaded,
-                            first,
-                            last,
-                        );
+                        let next_state = if loaded > 0 {
+                            CacheLoadState::Loaded
+                        } else if valid == 0 && corrupt_buckets > 0 {
+                            CacheLoadState::Invalid
+                        } else {
+                            CacheLoadState::LoadedEmpty
+                        };
+                        let invalid = matches!(next_state, CacheLoadState::Invalid);
+                        self.history_loads.insert(key, next_state);
+                        if invalid {
+                            log::warn!(
+                                "GEX HistoryCacheInvalid | key={} requested_buckets={} found_buckets={} decoded={} valid={} discarded={} deduplicated={} corrupt_buckets={} canonical_corrupt={} legacy_corrupt={}",
+                                canonical,
+                                report.buckets_requested,
+                                report.buckets_found,
+                                report.decoded,
+                                valid,
+                                report.discarded,
+                                report.deduplicated,
+                                corrupt_buckets,
+                                report.corrupt_buckets,
+                                legacy_report.corrupt_buckets,
+                            );
+                        } else {
+                            log::debug!(
+                                "GEX HistoryLoaded | key={} requested_buckets={} found_buckets={} decoded={} valid={} discarded={} deduplicated={} corrupt_buckets={} loaded={} first={:?} last={:?}",
+                                canonical,
+                                report.buckets_requested,
+                                report.buckets_found,
+                                report.decoded,
+                                report.valid,
+                                report.discarded,
+                                report.deduplicated,
+                                report.corrupt_buckets,
+                                loaded,
+                                first,
+                                last,
+                            );
+                        }
                     }
                     Err(error) => {
+                        let error_label = error.label();
                         let (state, next_attempts, delay) =
                             cache_load_failure_state(attempts, error, now);
                         log::warn!(
-                            "GEX CacheLoadFailed | kind=history key={} epoch={epoch} cache_epoch={cache_epoch} attempt={next_attempts} retry_in_ms={delay} max_attempts={CACHE_LOAD_MAX_ATTEMPTS} error={}",
+                            "GEX CacheLoadFailed | kind=history key={} epoch={epoch} cache_epoch={cache_epoch} attempt={next_attempts} retry_in_ms={delay} max_attempts={CACHE_LOAD_MAX_ATTEMPTS} error={error_label}",
                             series_cache_key(key),
-                            error.label()
                         );
                         self.history_loads.insert(key, state);
                     }
@@ -2156,7 +2225,7 @@ impl GexDataCoordinator {
     pub(super) fn proxy_load_state(&self, underlying: OptionsUnderlying) -> CacheLoadState {
         self.proxy_loads
             .get(&underlying)
-            .copied()
+            .cloned()
             .unwrap_or(CacheLoadState::NotRequested)
     }
 
@@ -2164,7 +2233,7 @@ impl GexDataCoordinator {
     pub(super) fn derive_load_state(&self, underlying: OptionsUnderlying) -> CacheLoadState {
         self.derive_loads
             .get(&underlying)
-            .copied()
+            .cloned()
             .unwrap_or(CacheLoadState::NotRequested)
     }
 
@@ -2172,7 +2241,7 @@ impl GexDataCoordinator {
     pub(super) fn history_load_state(&self, key: DerivedGexSeriesKey) -> CacheLoadState {
         self.history_loads
             .get(&key)
-            .copied()
+            .cloned()
             .unwrap_or(CacheLoadState::NotRequested)
     }
 
@@ -2260,7 +2329,7 @@ fn reset_exhausted_cache_loads<K>(map: &mut FxHashMap<K, CacheLoadState>) {
             *state = CacheLoadState::TemporaryFailure {
                 attempts: 0,
                 retry_after: UnixMs::ZERO,
-                last_error: *last_error,
+                last_error: last_error.clone(),
             };
         }
     }
