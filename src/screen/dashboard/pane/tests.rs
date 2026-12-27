@@ -1,0 +1,846 @@
+use super::view::should_show_popout_button;
+use super::*;
+use crate::{
+    chart::gex::GexChart,
+    screen::dashboard::tickers_table::TickersTable,
+    window::{self, Window},
+};
+use data::{
+    UserTimezone,
+    chart::{
+        Basis,
+        indicator::{HeatmapIndicator, KlineIndicator},
+    },
+};
+use exchange::{
+    StreamPairKind, Ticker, Timeframe, UnixMs,
+    adapter::{Exchange, StreamKind},
+};
+use iced::{Element, Theme};
+
+fn ticker() -> TickerInfo {
+    TickerInfo::new(
+        Ticker::new("BTCUSDT", Exchange::BinanceLinear),
+        0.01,
+        0.001,
+        None,
+    )
+}
+
+#[test]
+fn tape_picker_and_restore_keep_source_order_and_protect_the_primary() {
+    use crate::modal::pane::mini_tickers_list::{Message as PickerMessage, RowSelection};
+    let primary = ticker();
+    let other = TickerInfo::new(
+        Ticker::new("ETHUSDT", Exchange::BinanceSpot),
+        0.1,
+        0.01,
+        None,
+    );
+    let mut state = State::default();
+    state.set_content_and_streams(vec![primary], ContentKind::TimeAndSales);
+    state.modal = Some(Modal::MiniTickersList(Default::default()));
+    let select = |state: &mut State, selection| {
+        state.update(Event::MiniTickersListInteraction(
+            PickerMessage::RowSelected(selection),
+        ))
+    };
+    assert!(matches!(
+        select(&mut state, RowSelection::Add(other)),
+        Some(Effect::RefreshStreams)
+    ));
+    assert!(select(&mut state, RowSelection::Add(other)).is_none());
+    assert!(select(&mut state, RowSelection::Remove(primary)).is_none());
+    let restored = state.set_content_and_streams(vec![primary, other], ContentKind::TimeAndSales);
+    assert_eq!(
+        restored,
+        [
+            StreamKind::Trades {
+                ticker_info: primary
+            },
+            StreamKind::Trades { ticker_info: other }
+        ]
+    );
+    assert!(matches!(
+        select(&mut state, RowSelection::Remove(other)),
+        Some(Effect::RefreshStreams)
+    ));
+    assert!(
+        matches!(state.stream_pair_kind(), Some(StreamPairKind::SingleSource(t)) if t == primary)
+    );
+}
+
+#[test]
+fn restored_tape_keeps_its_primary_and_retries_unavailable_secondaries() {
+    let primary = ticker();
+    let secondary = TickerInfo::new(
+        exchange::Ticker::new("ETHUSDT", primary.exchange()),
+        0.1,
+        0.001,
+        None,
+    );
+    let configured = [primary, secondary]
+        .map(|info| PersistStreamKind::Trades {
+            ticker: info.ticker,
+        })
+        .to_vec();
+    let mut state = State::from_config(
+        Content::TimeAndSales(None),
+        configured.clone(),
+        Settings::default(),
+        None,
+    );
+
+    assert!(
+        state
+            .restore_tape_sources(configured.clone(), |ticker| (*ticker == secondary.ticker)
+                .then_some(secondary))
+            .is_err()
+    );
+    assert!(state.stream_pair().is_none());
+    assert_eq!(
+        state.restore_tape_sources(configured.clone(), |ticker| (*ticker == primary.ticker)
+            .then_some(primary)),
+        Ok(true)
+    );
+    assert!(matches!(state.content, Content::TimeAndSales(Some(_))));
+    assert_eq!(state.stream_pair(), Some(primary));
+    assert_eq!(state.streams.clone().into_waiting(), configured);
+    assert_eq!(
+        state.restore_tape_sources(configured.clone(), |ticker| (*ticker == secondary.ticker)
+            .then_some(secondary)),
+        Ok(true)
+    );
+    assert!(
+        matches!(state.stream_pair_kind(), Some(StreamPairKind::MultiSource(tickers)) if tickers == [primary, secondary])
+    );
+}
+
+#[test]
+fn removed_unavailable_ticker_is_not_readded_by_a_queued_retry() {
+    let primary = ticker();
+    let secondary = exchange::Ticker::new("ETHUSDT", primary.exchange());
+    let configured = vec![
+        PersistStreamKind::Trades {
+            ticker: primary.ticker,
+        },
+        PersistStreamKind::Trades { ticker: secondary },
+    ];
+    let mut state = State::from_config(
+        Content::TimeAndSales(None),
+        configured.clone(),
+        Settings::default(),
+        None,
+    );
+    assert_eq!(
+        state.restore_tape_sources(configured.clone(), |ticker| (*ticker == primary.ticker)
+            .then_some(primary)),
+        Ok(true)
+    );
+    assert!(matches!(
+        state.update(Event::RemoveUnavailableTapeTicker(secondary)),
+        Some(Effect::RefreshStreams)
+    ));
+    assert_eq!(
+        state.restore_tape_sources(configured, |_| unreachable!()),
+        Ok(false)
+    );
+    assert_eq!(
+        state.streams.clone().into_waiting(),
+        [PersistStreamKind::Trades {
+            ticker: primary.ticker
+        }]
+    );
+}
+
+fn gex_state(config: data::chart::gex::Config) -> State {
+    let reference = ticker();
+    State::from_config(
+        Content::Gex {
+            chart: Some(GexChart::new(
+                exchange::options::OptionsUnderlying::Btc,
+                Some(config),
+                Some(reference),
+            )),
+            underlying: exchange::options::OptionsUnderlying::Btc,
+            liquidity_reference: Some(reference),
+            liquidity_reference_source: Some(GexLiquidityReferenceSource::Persisted),
+            unsupported: false,
+        },
+        Vec::new(),
+        Settings::default(),
+        None,
+    )
+}
+
+#[test]
+fn indicator_browser_selection_is_separate_from_idempotent_activation() {
+    use crate::indicators::Action;
+    let mut state = State::default();
+    let streams = state.set_content_and_streams(vec![ticker()], ContentKind::CandlestickChart);
+    state.streams = ResolvedStream::Ready(streams);
+    let before = match &state.content {
+        Content::Kline { indicators, .. } => indicators.clone(),
+        _ => vec![],
+    };
+    state.update(Event::IndicatorMenu(Action::Select(
+        KlineIndicator::Rsi.into(),
+    )));
+    assert_eq!(
+        match &state.content {
+            Content::Kline { indicators, .. } => indicators.clone(),
+            _ => vec![],
+        },
+        before
+    );
+    for _ in 0..2 {
+        state.update(Event::IndicatorMenu(Action::Enable {
+            indicator: KlineIndicator::Rsi.into(),
+            enabled: true,
+        }));
+    }
+    assert!(state.content.indicator_enabled(KlineIndicator::Rsi.into()));
+    let Content::Kline {
+        chart: Some(chart),
+        indicators,
+        ..
+    } = &state.content
+    else {
+        panic!("chart missing")
+    };
+    assert!(chart.indicator_enabled(KlineIndicator::Rsi));
+    assert_eq!(
+        indicators
+            .iter()
+            .filter(|id| **id == KlineIndicator::Rsi)
+            .count(),
+        1
+    );
+    state.update(Event::IndicatorMenu(Action::Enable {
+        indicator: KlineIndicator::BarAnalysis.into(),
+        enabled: true,
+    }));
+    assert!(
+        !state
+            .content
+            .indicator_enabled(KlineIndicator::BarAnalysis.into())
+    );
+    state.update(Event::IndicatorMenu(Action::Enable {
+        indicator: UiIndicator::Heatmap(HeatmapIndicator::Volume),
+        enabled: true,
+    }));
+    for _ in 0..2 {
+        state.update(Event::IndicatorMenu(Action::Enable {
+            indicator: KlineIndicator::Rsi.into(),
+            enabled: false,
+        }));
+    }
+    assert!(!state.content.indicator_enabled(KlineIndicator::Rsi.into()));
+    assert!(matches!(
+        state.update(Event::ShowModal(Modal::Indicators)),
+        Some(Effect::FocusWidget(_))
+    ));
+    assert_eq!(state.modal, Some(Modal::Indicators));
+    state.update(Event::ShowModal(Modal::Indicators));
+    assert!(state.modal.is_none());
+}
+
+#[test]
+#[ignore = "requires GPU rendering"]
+fn render_gex_responsive_header() {
+    use iced::advanced::{
+        Layout, layout,
+        renderer::{Headless, Renderer as _},
+        widget::Tree,
+    };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let mut renderer = runtime
+        .block_on(<iced::Renderer as Headless>::new(
+            iced::advanced::renderer::Settings {
+                default_text_size: iced::Pixels(12.0),
+                ..Default::default()
+            },
+            Some("wgpu"),
+        ))
+        .expect("headless renderer");
+    iced_wgpu::graphics::text::font_system()
+        .write()
+        .unwrap()
+        .load_font(std::borrow::Cow::Borrowed(crate::style::AZERET_MONO_BYTES));
+    let mut state = gex_state(data::chart::gex::Config {
+        price_range_percent: 100.0,
+        ..Default::default()
+    });
+    use data::chart::gex::{GexFreshness, GexSignModel, GexSnapshot, GexStrike};
+    use exchange::options::{OptionsProvider, OptionsUnderlying};
+    use std::sync::Arc;
+    if let Content::Gex {
+        chart: Some(chart), ..
+    } = &mut state.content
+    {
+        let strikes = (50..=150)
+            .step_by(5)
+            .map(|strike| GexStrike {
+                strike: f64::from(strike),
+                call_gex_1pct: 1.0,
+                put_gex_1pct: -1.0,
+                net_gex_1pct: 0.0,
+                absolute_gamma_1pct: 2.0,
+                call_open_interest: 1.0,
+                put_open_interest: 1.0,
+                expiration_count: 1,
+                gamma_provenance: data::chart::gex::GexGammaProvenance::Derived,
+            })
+            .collect::<Vec<_>>();
+        chart.set_snapshot(
+            Some(Arc::new(GexSnapshot {
+                provider: OptionsProvider::Deribit,
+                underlying: OptionsUnderlying::Btc,
+                model: GexSignModel::CallPutOiProxy,
+                expiry_filter: data::chart::gex::GexExpiryFilter::SevenDays,
+                gamma_source: data::chart::gex::GexGammaSource::BlackScholesDerived,
+                gamma_provenance: data::chart::gex::GexGammaProvenance::Derived,
+                source_spot: 100.0,
+                observed_at: UnixMs::new(1),
+                calculated_at: UnixMs::new(1),
+                net_gex_1pct: Some(0.0),
+                absolute_gex_1pct: 1.0,
+                call_wall: Some(120.0),
+                put_wall: Some(80.0),
+                gamma_flip: Some(95.0),
+                intrinsic_stress: Default::default(),
+                gamma_vega: Default::default(),
+                strikes: strikes.into(),
+                expiry_strikes: Arc::default(),
+                scenario_curve: Arc::default(),
+                scale_p95: 2.0,
+                proxy: None,
+            })),
+            GexFreshness::Fresh,
+            None,
+        );
+    }
+    let (grid, id) = pane_grid::State::new(());
+    let main_window = Window::new(window::Id::unique());
+    let handles =
+        exchange::adapter::AdapterHandles::spawn_venues(&reqwest::Client::new(), [], None);
+    let (tickers, _) = TickersTable::new(handles, data::MarketMetadata::default());
+    let theme: Theme = data::Theme::default().into();
+    std::fs::create_dir_all("target/gex-layout").unwrap();
+    for width in [180, 220, 320, 480, 760, 960] {
+        let bounds = iced::Rectangle::with_size(iced::Size::new(width as f32, 32.0));
+        renderer.reset(bounds);
+        let mut element = state.view_gex_title(id, 2, false, false, true);
+        let mut tree = Tree::new(element.as_widget());
+        tree.diff(element.as_widget_mut());
+        let node = element.as_widget_mut().layout(
+            &mut tree,
+            &renderer,
+            &layout::Limits::new(iced::Size::ZERO, bounds.size()),
+        );
+        fn verify(layout: Layout<'_>, width: f32) {
+            let bounds = layout.bounds();
+            assert!(
+                bounds.x >= -0.5 && bounds.x + bounds.width <= width + 0.5,
+                "Header child outside {width}px pane: {bounds:?}"
+            );
+            for child in layout.children() {
+                verify(child, width);
+            }
+        }
+        verify(Layout::new(&node), width as f32);
+        let window = iced_core::window::Headless;
+        let mut bus = iced_core::shell::Bus::new();
+        let mut shell = iced_core::Shell::new(&window, iced_core::shell::Waker::noop(), &mut bus);
+        element.as_widget_mut().update(
+            &mut tree,
+            &iced::Event::Window(iced::window::Event::RedrawRequested(
+                std::time::Instant::now(),
+            )),
+            Layout::new(&node),
+            iced::mouse::Cursor::Unavailable,
+            &renderer,
+            &mut shell,
+            &bounds,
+        );
+        element.as_widget().draw(
+            &tree,
+            &mut renderer,
+            &theme,
+            &iced::advanced::renderer::Style {
+                text_color: theme.palette().background.base.text,
+            },
+            Layout::new(&node),
+            iced::mouse::Cursor::Unavailable,
+            &bounds,
+        );
+        let bytes = Headless::screenshot(
+            &mut renderer,
+            iced::Size::new(width, 32),
+            1.0,
+            theme.palette().background.base.color,
+        );
+        std::fs::write(format!("target/gex-layout/header-{width}x32.rgba"), bytes).unwrap();
+        for height in [420, 700] {
+            let bounds = iced::Rectangle::with_size(iced::Size::new(width as f32, height as f32));
+            renderer.reset(bounds);
+            let mut full: Element<'_, Message> = pane_grid::PaneGrid::new(&grid, |id, _, _| {
+                state.view(
+                    id,
+                    2,
+                    false,
+                    false,
+                    main_window.id,
+                    &main_window,
+                    UserTimezone::Local,
+                    &tickers,
+                    true,
+                )
+            })
+            .into();
+            let mut tree = Tree::new(full.as_widget());
+            tree.diff(full.as_widget_mut());
+            let node = full.as_widget_mut().layout(
+                &mut tree,
+                &renderer,
+                &layout::Limits::new(iced::Size::ZERO, bounds.size()),
+            );
+            let pane_node = &node.children()[0];
+            assert!(
+                pane_node.children()[0].size().height <= 32.0,
+                "GEX title consumed the chart height"
+            );
+            assert!(
+                pane_node.children()[1].size().height >= height as f32 - 40.0,
+                "GEX chart has no usable body height"
+            );
+            let mut bus = iced_core::shell::Bus::new();
+            let mut shell =
+                iced_core::Shell::new(&window, iced_core::shell::Waker::noop(), &mut bus);
+            full.as_widget_mut().update(
+                &mut tree,
+                &iced::Event::Window(iced::window::Event::RedrawRequested(
+                    std::time::Instant::now(),
+                )),
+                Layout::new(&node),
+                iced::mouse::Cursor::Unavailable,
+                &renderer,
+                &mut shell,
+                &bounds,
+            );
+            full.as_widget().draw(
+                &tree,
+                &mut renderer,
+                &theme,
+                &iced::advanced::renderer::Style {
+                    text_color: theme.palette().background.base.text,
+                },
+                Layout::new(&node),
+                iced::mouse::Cursor::Unavailable,
+                &bounds,
+            );
+            let bytes = Headless::screenshot(
+                &mut renderer,
+                iced::Size::new(width, height),
+                1.0,
+                theme.palette().background.base.color,
+            );
+            std::fs::write(
+                format!("target/gex-layout/full-pane-{width}x{height}.rgba"),
+                bytes,
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[test]
+fn popout_button_hidden_in_embedded_mode() {
+    // Explicit embedded mode: no popout button even with multiple panes
+    assert!(!should_show_popout_button(2, false, false));
+    assert!(!should_show_popout_button(3, false, false));
+}
+
+#[test]
+fn popout_button_shown_in_native_multi_window() {
+    // NativeMultiWindow: popout button shown with multiple panes on every desktop platform
+    assert!(should_show_popout_button(2, false, true));
+    assert!(should_show_popout_button(3, false, true));
+}
+
+#[test]
+fn popout_button_hidden_for_single_pane() {
+    // Single pane: no popout button regardless of mode
+    assert!(!should_show_popout_button(1, false, true));
+    assert!(!should_show_popout_button(1, false, false));
+}
+
+#[test]
+fn merge_button_only_for_native_popout() {
+    // Merge button shown only when is_popout AND native popout is allowed
+    assert!(should_show_popout_button(1, true, true));
+    // In embedded mode, no merge button (no native popout windows should exist)
+    assert!(!should_show_popout_button(1, true, false));
+}
+
+#[test]
+fn gex_liquidity_stream_toggles_without_duplicates_or_primary_pair() {
+    let mut state = gex_state(data::chart::gex::Config::default());
+    assert_eq!(
+        state
+            .streams
+            .ready_iter()
+            .expect("ready")
+            .filter(|stream| matches!(stream, StreamKind::Depth { .. }))
+            .count(),
+        1
+    );
+    assert_eq!(state.stream_pair(), None);
+    state.reconcile_gex_liquidity_stream();
+    assert_eq!(state.streams.ready_iter().expect("ready").count(), 1);
+
+    let disabled = data::chart::gex::Config {
+        show_gamma_liquidity_panel: false,
+        ..data::chart::gex::Config::default()
+    };
+    assert!(
+        state
+            .content
+            .change_visual_config(VisualConfig::Gex(disabled))
+    );
+    state.reconcile_gex_liquidity_stream();
+    assert_eq!(state.streams.ready_iter().expect("ready").count(), 0);
+
+    assert!(
+        state
+            .content
+            .change_visual_config(VisualConfig::Gex(data::chart::gex::Config::default()))
+    );
+    state.reconcile_gex_liquidity_stream();
+    assert_eq!(state.streams.ready_iter().expect("ready").count(), 1);
+    assert_eq!(state.stream_pair(), None);
+}
+
+#[test]
+fn changing_gex_reference_replaces_the_depth_stream() {
+    let mut state = gex_state(data::chart::gex::Config::default());
+    let old = ticker();
+    let next = TickerInfo::new(
+        Ticker::new("BTCUSDT", Exchange::BybitLinear),
+        0.01,
+        0.001,
+        None,
+    );
+    assert!(
+        state.set_gex_liquidity_reference(Some(next), Some(GexLiquidityReferenceSource::Manual))
+    );
+    let depth_streams = state
+        .streams
+        .ready_iter()
+        .expect("ready")
+        .filter_map(|stream| match stream {
+            StreamKind::Depth { ticker_info, .. } => Some(*ticker_info),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(depth_streams, vec![next]);
+    assert!(!depth_streams.contains(&old));
+    state.reconcile_gex_liquidity_stream();
+    assert_eq!(state.streams.ready_iter().expect("ready").count(), 1);
+}
+
+#[test]
+fn native_gex_asset_can_select_and_attach_a_liquidity_provider() {
+    let mut state = gex_state(data::chart::gex::Config::default());
+    state.set_gex_liquidity_reference(None, None);
+    assert!(
+        state
+            .update(Event::GexAssetSelected(GexChartAsset::Eth))
+            .is_some()
+    );
+    assert!(
+        state
+            .update(Event::GexChartInteraction(
+                crate::chart::gex::Message::SelectLiquidityReference,
+            ))
+            .is_some()
+    );
+    assert!(matches!(state.modal, Some(Modal::GexLiquidityReference(_))));
+
+    let reference = TickerInfo::new(
+        Ticker::new("ETHUSDT", Exchange::BybitLinear),
+        0.01,
+        0.001,
+        None,
+    );
+    assert!(matches!(
+        state.update(Event::MiniTickersListInteraction(
+            crate::modal::pane::mini_tickers_list::Message::RowSelected(
+                crate::modal::pane::mini_tickers_list::RowSelection::Switch(reference),
+            ),
+        )),
+        Some(Effect::RefreshStreams)
+    ));
+    let Content::Gex {
+        chart,
+        liquidity_reference,
+        liquidity_reference_source,
+        ..
+    } = &state.content
+    else {
+        panic!("GEX content");
+    };
+    assert_eq!(*liquidity_reference, Some(reference));
+    assert_eq!(
+        *liquidity_reference_source,
+        Some(GexLiquidityReferenceSource::Manual)
+    );
+    assert_eq!(
+        chart.as_ref().and_then(GexChart::liquidity_reference),
+        Some(reference)
+    );
+    assert!(state.streams.ready_iter().expect("ready").any(|stream| {
+        matches!(stream, StreamKind::Depth { ticker_info, .. } if *ticker_info == reference)
+    }));
+}
+
+#[test]
+fn xaut_proxy_keeps_target_spot_depth_stream_when_liquidity_panel_is_hidden() {
+    let reference = TickerInfo::new(
+        Ticker::new("XAUTUSDT", Exchange::BybitLinear),
+        0.01,
+        0.001,
+        None,
+    );
+    let config = data::chart::gex::Config {
+        show_gamma_liquidity_panel: false,
+        ..data::chart::gex::Config::default()
+    };
+    let mut state = State::from_config(
+        Content::Gex {
+            chart: Some(GexChart::new(
+                exchange::options::OptionsUnderlying::Gld,
+                Some(config),
+                Some(reference),
+            )),
+            underlying: exchange::options::OptionsUnderlying::Gld,
+            liquidity_reference: Some(reference),
+            liquidity_reference_source: Some(GexLiquidityReferenceSource::Persisted),
+            unsupported: false,
+        },
+        Vec::new(),
+        Settings::default(),
+        None,
+    );
+    state.reconcile_gex_liquidity_stream();
+    let depth_references = state
+        .streams
+        .ready_iter()
+        .expect("ready")
+        .filter_map(|stream| match stream {
+            StreamKind::Depth { ticker_info, .. } => Some(*ticker_info),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(depth_references, [reference]);
+}
+
+#[test]
+fn dedicated_gex_chart_can_switch_from_btc_to_xaut_proxy() {
+    let mut state = gex_state(data::chart::gex::Config::default());
+    let xaut = TickerInfo::new(
+        Ticker::new("XAUTUSDT", Exchange::BybitLinear),
+        0.01,
+        0.001,
+        None,
+    );
+    state.set_content_and_streams(vec![xaut], ContentKind::GexChart);
+    let Content::Gex {
+        chart,
+        underlying,
+        liquidity_reference,
+        unsupported,
+        ..
+    } = &state.content
+    else {
+        panic!("GEX content");
+    };
+    assert_eq!(*underlying, exchange::options::OptionsUnderlying::Gld);
+    assert_eq!(*liquidity_reference, Some(xaut));
+    assert_eq!(
+        chart.as_ref().and_then(GexChart::liquidity_reference),
+        Some(xaut)
+    );
+    assert!(!unsupported);
+}
+
+#[test]
+fn gex_asset_selector_contains_supported_native_and_proxy_assets() {
+    assert_eq!(
+        GexChartAsset::ALL.map(|asset| asset.to_string()),
+        ["BTC", "ETH", "SOL", "XAU", "NQ"]
+    );
+
+    let mut state = gex_state(data::chart::gex::Config::default());
+    assert!(matches!(
+        state.update(Event::GexAssetSelected(GexChartAsset::Xau)),
+        Some(Effect::RefreshStreams)
+    ));
+    let Content::Gex {
+        chart,
+        underlying,
+        liquidity_reference,
+        ..
+    } = &state.content
+    else {
+        panic!("GEX content");
+    };
+    assert_eq!(*underlying, exchange::options::OptionsUnderlying::Gld);
+    assert_eq!(*liquidity_reference, None);
+    assert_eq!(
+        chart.as_ref().map(GexChart::underlying),
+        Some(exchange::options::OptionsUnderlying::Gld)
+    );
+
+    assert!(matches!(
+        state.update(Event::GexAssetSelected(GexChartAsset::Sol)),
+        Some(Effect::RefreshStreams)
+    ));
+    let Content::Gex {
+        chart,
+        underlying,
+        unsupported,
+        ..
+    } = &state.content
+    else {
+        panic!("GEX content")
+    };
+    assert_eq!(*underlying, exchange::options::OptionsUnderlying::Sol);
+    assert_eq!(
+        chart.as_ref().map(GexChart::underlying),
+        Some(exchange::options::OptionsUnderlying::Sol)
+    );
+    assert!(!unsupported);
+}
+
+fn ticker_on(exchange: Exchange) -> TickerInfo {
+    TickerInfo::new(Ticker::new("BTCUSDT", exchange), 0.01, 0.001, None)
+}
+
+fn has_trade_stream(state: &State) -> bool {
+    state
+        .streams
+        .ready_iter()
+        .is_some_and(|mut streams| streams.any(|s| matches!(s, StreamKind::Trades { .. })))
+}
+
+fn has_kline_stream(state: &State, timeframe: Timeframe) -> bool {
+    state.streams.ready_iter().is_some_and(|mut streams| {
+        streams.any(|s| {
+            matches!(
+                s,
+                StreamKind::Kline {
+                    timeframe: tf,
+                    ..
+                } if *tf == timeframe
+            )
+        })
+    })
+}
+
+fn select_basis(state: &mut State, kind: crate::modal::pane::stream::ModifierKind, basis: Basis) {
+    use crate::modal::pane::stream::{Message as StreamMessage, Modifier};
+    state.modal = Some(Modal::StreamModifier(Modifier::new(kind)));
+    let _ = state.update(Event::StreamModifierChanged(StreamMessage::BasisSelected(
+        basis,
+    )));
+}
+
+#[test]
+fn candlestick_basis_change_keeps_trade_stream_for_trade_indicators() {
+    use crate::modal::pane::stream::ModifierKind;
+
+    for (exchange, indicators) in [
+        (
+            Exchange::BinanceLinear,
+            &[
+                KlineIndicator::VolumeBubbles,
+                KlineIndicator::SessionVolumeProfile,
+                KlineIndicator::Vwap,
+            ][..],
+        ),
+        (
+            Exchange::BybitLinear,
+            &[KlineIndicator::CumulativeDelta][..],
+        ),
+    ] {
+        for &indicator in indicators {
+            assert!(indicator.requires_trades(exchange));
+            let mut state = State::default();
+            state.set_content_and_streams(vec![ticker_on(exchange)], ContentKind::CandlestickChart);
+            assert!(
+                state
+                    .update(Event::ToggleIndicator(indicator.into()))
+                    .is_some()
+            );
+            assert!(has_trade_stream(&state));
+
+            select_basis(
+                &mut state,
+                ModifierKind::Candlestick(Basis::Time(Timeframe::M15)),
+                Basis::Time(Timeframe::M1),
+            );
+
+            assert!(has_kline_stream(&state, Timeframe::M1));
+            assert!(has_trade_stream(&state), "{indicator:?} on {exchange:?}");
+        }
+    }
+}
+
+#[test]
+fn candlestick_basis_change_drops_trade_stream_without_trade_indicators() {
+    use crate::modal::pane::stream::ModifierKind;
+
+    let mut state = State::default();
+    state.set_content_and_streams(vec![ticker()], ContentKind::CandlestickChart);
+    assert!(!has_trade_stream(&state));
+
+    select_basis(
+        &mut state,
+        ModifierKind::Candlestick(Basis::Time(Timeframe::M15)),
+        Basis::Time(Timeframe::M1),
+    );
+
+    assert!(has_kline_stream(&state, Timeframe::M1));
+    assert!(!has_trade_stream(&state));
+}
+
+#[test]
+fn toggling_trade_indicator_reconciles_trade_stream() {
+    let mut state = State::default();
+    state.set_content_and_streams(vec![ticker()], ContentKind::CandlestickChart);
+    let indicator: UiIndicator = KlineIndicator::SessionVolumeProfile.into();
+
+    assert!(state.update(Event::ToggleIndicator(indicator)).is_some());
+    assert!(has_trade_stream(&state));
+    assert!(state.update(Event::ToggleIndicator(indicator)).is_some());
+    assert!(!has_trade_stream(&state));
+}
+
+#[test]
+fn footprint_basis_change_keeps_trade_stream() {
+    use crate::modal::pane::stream::ModifierKind;
+
+    let mut state = State::default();
+    state.set_content_and_streams(vec![ticker()], ContentKind::FootprintChart);
+    assert!(has_trade_stream(&state));
+
+    select_basis(
+        &mut state,
+        ModifierKind::Footprint(Basis::Time(Timeframe::M5), exchange::TickMultiplier(1)),
+        Basis::Time(Timeframe::M1),
+    );
+
+    assert!(has_kline_stream(&state, Timeframe::M1));
+    assert!(has_trade_stream(&state));
+}
