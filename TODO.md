@@ -70,3 +70,17 @@ Pending:
 - [ ] Optional manual GUI smoke test using isolated `FLOWSURFACE_DATA_PATH` (not launched per `AGENTS.md`).
 - [ ] Decide whether to remove or archive this root `TODO.md` before the final PR.
 - [ ] Write final PR description using `.github/PULL_REQUEST_TEMPLATE.md` with explicit AI-assistance disclosure (AGY as architect/reviewer + Freebuff MCP as implementation agent).
+
+### M11.1 — Final Stabilization & Acceptance
+
+- **Reference audit commit:** `cabc099`
+- **Persistent Freebuff conversation ID:** `2026-12-26T23-08-44.378Z`
+
+- [ ] **Task 1 (P0): Fix cross-platform CI (Linux/macOS `Refactor CI`)** — in progress
+- [ ] **Task 2 (P1): Enforce genuinely bounded WebSocket queues (`exchange/src/adapter/ws.rs`)** — pending
+- [ ] **Task 3 (P1): Fix Binance multi-market raw trade handling (`exchange/src/adapter/hub/binance/stream.rs`, `exchange/src/adapter/ws.rs`)** — pending
+- [ ] **Task 4 (P1): Fix GEX asynchronous cache recovery (`src/connector/gex/coordinator.rs`)** — pending
+- [ ] **Task 5 (P2): Verify and harden persistent cache worker shutdown** — pending
+- [ ] **Task 6 (P2): Audit heatmap continuity and data-quality semantics across depth coalescing** — pending
+- [ ] **Task 7 (P2): Improve performance qualification (persistent-instance soak test + depth/clone A/B regression investigation against `origin/develop`)** — pending
+- [ ] **Task 8 (P0): Final qualification gate, cross-platform CI verification, and M11.1 qualification report** — pending
