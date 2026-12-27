@@ -1,11 +1,11 @@
 # FlowDepth Enterprise Re-engineering — Current Status & TODO
 
 - **Branch:** `refactor/enterprise-reengineering` (tracking `origin/refactor/enterprise-reengineering`)
-- **Latest verified code commit:** `49fd1e3` (M10 Done & Verified)
+- **Latest verified code commit:** `3d63d7c` (M11.1 Tasks 1–7 Done & Verified; Task 8 in progress)
 - **Aligned `origin/develop` base:** `af06eb9` (merged via `338343f`)
 - **Upstream reference:** `upstream/main` at `1db6b67` (tag `v0.9.1`)
-- **Phase II status:** M9A–M10 Done & Verified; M11 In progress — local Windows qualification complete; awaiting remote Linux/macOS CI + optional manual GUI check
-- **Active Freebuff persistent conversation ID:** `2026-12-26T23-08-44.378Z` (M11)
+- **Phase II status:** M9A–M10 Done & Verified; M11.1 Tasks 1–7 Done & Verified, Task 8 in progress — local Windows qualification complete; awaiting final post-M11.1 cross-platform CI + optional manual GUI check
+- **Active Freebuff persistent conversation IDs:** `2026-12-26T23-08-44.378Z` (M11.1 Tasks 1–6); `2026-12-27T13-38-19.237Z` (M11.1 Tasks 7–8)
 - **Detailed docs:** `docs/architecture/{ARCHITECTURE,ROADMAP,BENCHMARKS,ADR,UPSTREAM,RELEASE_CHECKLIST}.md`
 
 ---
@@ -74,13 +74,13 @@ Pending:
 ### M11.1 — Final Stabilization & Acceptance
 
 - **Reference audit commit:** `cabc099`
-- **Persistent Freebuff conversation ID:** `2026-12-26T23-08-44.378Z`
+- **Persistent Freebuff conversation IDs:** `2026-12-26T23-08-44.378Z` (Tasks 1–6); `2026-12-27T13-38-19.237Z` (Tasks 7–8)
 
-- [ ] **Task 1 (P0): Fix cross-platform CI (Linux/macOS `Refactor CI`)** — in progress
-- [ ] **Task 2 (P1): Enforce genuinely bounded WebSocket queues (`exchange/src/adapter/ws.rs`)** — pending
-- [ ] **Task 3 (P1): Fix Binance multi-market raw trade handling (`exchange/src/adapter/hub/binance/stream.rs`, `exchange/src/adapter/ws.rs`)** — pending
-- [ ] **Task 4 (P1): Fix GEX asynchronous cache recovery (`src/connector/gex/coordinator.rs`)** — pending
-- [ ] **Task 5 (P2): Verify and harden persistent cache worker shutdown** — pending
-- [ ] **Task 6 (P2): Audit heatmap continuity and data-quality semantics across depth coalescing** — pending
-- [ ] **Task 7 (P2): Improve performance qualification (persistent-instance soak test + depth/clone A/B regression investigation against `origin/develop`)** — pending
-- [ ] **Task 8 (P0): Final qualification gate, cross-platform CI verification, and M11.1 qualification report** — pending
+- [x] **Task 1 (P0): Fix cross-platform CI (Linux/macOS `Refactor CI`)** — `b75b742` (plus `ea8ae11` TODO tracking); verified green on Linux/macOS/Windows (`Refactor CI` run `52102695781`).
+- [x] **Task 2 (P1): Enforce genuinely bounded WebSocket queues (`exchange/src/adapter/ws.rs`)** — `c2d2a46`; bounded WS queues + compaction + async backpressure.
+- [x] **Task 3 (P1): Fix Binance multi-market raw trade handling (`exchange/src/adapter/hub/binance/stream.rs`, `exchange/src/adapter/ws.rs`)** — `fcf104f`; Binance multi-market raw trade isolation + WS mixed-batch partitioning.
+- [x] **Task 4 (P1): Fix GEX asynchronous cache recovery (`src/connector/gex/coordinator.rs`)** — `64ef482`; GEX async cache load state machine + typed `CacheReadError` + bounded retries.
+- [x] **Task 5 (P2): Verify and harden persistent cache worker shutdown** — `4078fa9`; bounded explicit cache worker shutdown & in-process restart flush.
+- [x] **Task 6 (P2): Audit heatmap continuity and data-quality semantics across depth coalescing** — `e13d330`; `Event::DepthDiscontinuous` (`Coalesced`/`Resynced`), `ShaderHeatmap`/`GridRing` gap clearing, and `TickerStore` propagation.
+- [x] **Task 7 (P2): Improve performance qualification (persistent-instance soak test + depth/clone A/B regression investigation against `origin/develop`)** — `3d63d7c`; persistent-instance soak benchmarks + 3-round interleaved A/B `market_data` investigation.
+- [ ] **Task 8 (P0): Final qualification gate, cross-platform CI verification, and M11.1 qualification report** — in progress — local 11-command quality gate passed: 688 default / 667 all-features / 6 doctests / 9+27 indicators; awaiting final post-M11.1 cross-platform Refactor CI run
