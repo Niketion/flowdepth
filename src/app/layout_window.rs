@@ -1,6 +1,8 @@
 //! Window lifecycle, layout persistence, dashboard message routing and templates.
 
-use std::{collections::HashMap, sync::Arc};
+use std::collections::HashMap;
+#[cfg(target_os = "windows")]
+use std::sync::Arc;
 
 use crate::{
     Flowsurface, LayoutId, Message, layout, modal, power_guard, screen::dashboard,
