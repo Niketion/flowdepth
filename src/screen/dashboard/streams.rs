@@ -1,8 +1,4 @@
-use std::collections::HashMap;
-
-use super::pane;
-use crate::{connector::gex::GexConsumer, window};
-use data::layout::WindowSpec;
+use crate::connector::gex::GexConsumer;
 use exchange::{
     PushFrequency, TickerInfo,
     adapter::{
@@ -10,7 +6,7 @@ use exchange::{
         StreamConfig, StreamKind, StreamTicksize, UniqueStreams,
     },
 };
-use iced::{Subscription, widget::pane_grid};
+use iced::Subscription;
 
 pub(super) fn all_unique_streams(
     streams: &UniqueStreams,
@@ -40,46 +36,6 @@ pub(super) fn all_unique_streams(
             }),
     );
     all
-}
-
-pub(super) fn collect_gex_consumers(
-    panes: &pane_grid::State<pane::State>,
-    popout: &HashMap<window::Id, (pane_grid::State<pane::State>, WindowSpec)>,
-) -> Vec<GexConsumer> {
-    panes
-        .iter()
-        .map(|(_, state)| state)
-        .chain(
-            popout
-                .values()
-                .flat_map(|(panes, _)| panes.iter().map(|(_, state)| state)),
-        )
-        .filter_map(|state| match &state.content {
-            pane::Content::Gex {
-                underlying,
-                chart: Some(chart),
-                unsupported: false,
-                ..
-            } => Some(GexConsumer {
-                source: exchange::options::GexSource::for_chart_underlying(*underlying),
-                expiry_filter: chart.config().expiry_filter,
-            }),
-            pane::Content::Kline {
-                chart: Some(chart),
-                indicators,
-                ..
-            } if indicators.contains(&data::chart::indicator::KlineIndicator::GexLevels) => {
-                let source = state
-                    .stream_pair()
-                    .and_then(|ticker| exchange::options::resolve_gex_source(ticker.ticker))?;
-                Some(GexConsumer {
-                    source,
-                    expiry_filter: chart.visual_config().gex_levels().expiry_filter,
-                })
-            }
-            _ => None,
-        })
-        .collect()
 }
 
 pub(super) fn market_subscriptions(
