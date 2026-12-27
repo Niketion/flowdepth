@@ -5,20 +5,20 @@ use exchange::UnixMs;
 use redb::TableDefinition;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) const META_TABLE: TableDefinition<&str, u64> = TableDefinition::new("cache_meta_v1");
-pub(crate) const COVERAGE_TABLE: TableDefinition<&str, &[u8]> =
+pub(super) const META_TABLE: TableDefinition<&str, u64> = TableDefinition::new("cache_meta_v1");
+pub(super) const COVERAGE_TABLE: TableDefinition<&str, &[u8]> =
     TableDefinition::new("cache_coverage_v1");
-pub(crate) const KLINE_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("klines_v1");
-pub(crate) const TRADE_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("trades_v1");
-pub(crate) const OI_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("open_interest_v1");
+pub(super) const KLINE_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("klines_v1");
+pub(super) const TRADE_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("trades_v1");
+pub(super) const OI_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("open_interest_v1");
 // V1 stored candle/price bins. V2 stores temporal/spatial smart clusters and must never decode V1.
-pub(crate) const BUBBLE_TABLE: TableDefinition<&str, &[u8]> =
+pub(super) const BUBBLE_TABLE: TableDefinition<&str, &[u8]> =
     TableDefinition::new("bubble_summaries_v2");
-pub(crate) const GEX_HISTORY_TABLE: TableDefinition<&str, &[u8]> =
+pub(super) const GEX_HISTORY_TABLE: TableDefinition<&str, &[u8]> =
     TableDefinition::new("gex_history_v1");
-pub(crate) const GEX_PROXY_HISTORY_TABLE: TableDefinition<&str, &[u8]> =
+pub(super) const GEX_PROXY_HISTORY_TABLE: TableDefinition<&str, &[u8]> =
     TableDefinition::new("gex_proxy_history_v1");
-pub(crate) const DERIVE_MAKER_TRADES_TABLE: TableDefinition<&str, &[u8]> =
+pub(super) const DERIVE_MAKER_TRADES_TABLE: TableDefinition<&str, &[u8]> =
     TableDefinition::new("derive_maker_trades_v1");
 
 /// Cached records plus the half-open intervals which still require the network.
@@ -29,7 +29,7 @@ pub struct CacheSlice<T> {
 }
 
 impl<T> CacheSlice<T> {
-    pub(crate) fn miss(from: UnixMs, to_exclusive: UnixMs) -> Self {
+    pub(super) fn miss(from: UnixMs, to_exclusive: UnixMs) -> Self {
         Self {
             records: Vec::new(),
             gaps: if from < to_exclusive {
@@ -46,7 +46,7 @@ impl<T> CacheSlice<T> {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum CacheKind {
+pub(super) enum CacheKind {
     Kline,
     Trade,
     OpenInterest,
@@ -54,7 +54,7 @@ pub(crate) enum CacheKind {
 }
 
 impl CacheKind {
-    pub(crate) fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::Kline => "kline",
             Self::Trade => "trade",
@@ -63,7 +63,7 @@ impl CacheKind {
         }
     }
 
-    pub(crate) fn table(self) -> TableDefinition<'static, &'static str, &'static [u8]> {
+    pub(super) fn table(self) -> TableDefinition<'static, &'static str, &'static [u8]> {
         match self {
             Self::Kline => KLINE_TABLE,
             Self::Trade => TRADE_TABLE,
@@ -72,7 +72,7 @@ impl CacheKind {
         }
     }
 
-    pub(crate) fn bucket_ms(self) -> u64 {
+    pub(super) fn bucket_ms(self) -> u64 {
         match self {
             // Raw trades are much denser than every other dataset. Minute
             // buckets avoid repeatedly rewriting a multi-million-record hour.
@@ -82,12 +82,12 @@ impl CacheKind {
     }
 }
 
-pub(crate) fn bucket_for(kind: CacheKind, timestamp: u64) -> u64 {
+pub(super) fn bucket_for(kind: CacheKind, timestamp: u64) -> u64 {
     let bucket_ms = kind.bucket_ms();
     (timestamp / bucket_ms) * bucket_ms
 }
 
-pub(crate) fn add_bucket_starts(
+pub(super) fn add_bucket_starts(
     kind: CacheKind,
     target: &mut BTreeSet<u64>,
     from: u64,
@@ -112,7 +112,7 @@ pub(crate) fn add_bucket_starts(
     }
 }
 
-pub(crate) fn add_empty_buckets<T>(
+pub(super) fn add_empty_buckets<T>(
     kind: CacheKind,
     target: &mut BTreeMap<u64, Vec<T>>,
     from: u64,
@@ -125,7 +125,7 @@ pub(crate) fn add_empty_buckets<T>(
     }
 }
 
-pub(crate) fn valid_intervals(intervals: &[(u64, u64)]) -> bool {
+pub(super) fn valid_intervals(intervals: &[(u64, u64)]) -> bool {
     intervals.iter().all(|(from, to)| from < to)
         && intervals.windows(2).all(|window| {
             let (_, previous_to) = window[0];
@@ -134,7 +134,7 @@ pub(crate) fn valid_intervals(intervals: &[(u64, u64)]) -> bool {
         })
 }
 
-pub(crate) fn merge_intervals(mut intervals: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+pub(super) fn merge_intervals(mut intervals: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
     intervals.retain(|(from, to)| from < to);
     intervals.sort_unstable_by_key(|interval| interval.0);
     let mut merged: Vec<(u64, u64)> = Vec::with_capacity(intervals.len());
@@ -150,7 +150,7 @@ pub(crate) fn merge_intervals(mut intervals: Vec<(u64, u64)>) -> Vec<(u64, u64)>
     merged
 }
 
-pub(crate) fn coverage_intersections(
+pub(super) fn coverage_intersections(
     intervals: &[(u64, u64)],
     from: u64,
     to_exclusive: u64,
@@ -165,7 +165,7 @@ pub(crate) fn coverage_intersections(
         .collect()
 }
 
-pub(crate) fn find_gaps(intervals: &[(u64, u64)], from: u64, to_exclusive: u64) -> Vec<(u64, u64)> {
+pub(super) fn find_gaps(intervals: &[(u64, u64)], from: u64, to_exclusive: u64) -> Vec<(u64, u64)> {
     if from >= to_exclusive {
         return Vec::new();
     }
@@ -183,7 +183,7 @@ pub(crate) fn find_gaps(intervals: &[(u64, u64)], from: u64, to_exclusive: u64) 
     gaps
 }
 
-pub(crate) fn coverage_gaps(
+pub(super) fn coverage_gaps(
     intervals: &[(u64, u64)],
     from: u64,
     to_exclusive: u64,
