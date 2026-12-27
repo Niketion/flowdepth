@@ -1,3 +1,4 @@
+use super::super::event_queue::EventReceiver;
 use super::super::*;
 use crate::Kline;
 use crate::adapter::{Exchange, PushFrequency, StreamTicksize};
@@ -8,7 +9,9 @@ use crate::orderflow::{
 };
 use crate::unit::{MinTicksize, Price, Qty};
 use crate::{Timeframe, Volume};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 pub(super) fn ticker_info(symbol: &str) -> TickerInfo {
     TickerInfo::new(

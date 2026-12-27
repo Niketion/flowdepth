@@ -1,7 +1,13 @@
 use super::super::event_queue::{
-    CriticalSendOutcome, EVENT_QUEUE_CAPACITY, EventQueueStats, MAX_DISCONNECT_REASON_CHARS,
-    MAX_QUEUED_BOOK_DELTA_LEVELS, MAX_QUEUED_ORDERFLOW_TRADES, MAX_QUEUED_TRADES,
+    CriticalSendOutcome, EVENT_QUEUE_CAPACITY, EVENT_QUEUE_OVERFLOW_REASON, EventQueueStats,
+    MAX_DISCONNECT_REASON_CHARS, MAX_QUEUED_BOOK_DELTA_LEVELS, MAX_QUEUED_ORDERFLOW_TRADES,
+    MAX_QUEUED_TRADES, SendOutcome, event_channel, event_channel_with_capacity,
 };
+use super::super::raw_queue::{
+    RAW_FRAME_BACKPRESSURE_ERROR, RAW_FRAME_QUEUE_BYTE_CAPACITY, RAW_FRAME_QUEUE_CAPACITY,
+    RawFrameSender, RawTrySend, raw_frame_channel,
+};
+use super::super::transport::WsConnection;
 use super::super::*;
 use super::test_support::*;
 use crate::adapter::DepthDiscontinuityReason;
@@ -10,7 +16,11 @@ use crate::orderflow::{
     BookLevelDelta, NormalizedTradeEvent, OrderFlowDataQuality, OrderFlowEvent,
 };
 use crate::unit::{Price, Qty};
+use fastwebsockets::{FragmentCollectorRead, Frame, OpCode, Payload, WebSocketWrite};
+use futures::StreamExt;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 use tokio::io::AsyncReadExt;
 
 fn depth_event(stream: StreamKind, time_ms: u64, depth: &Arc<Depth>) -> Event {
