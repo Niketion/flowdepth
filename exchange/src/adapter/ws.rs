@@ -183,6 +183,34 @@ fn book_delta_level_count(delta: &crate::orderflow::BookDeltaEvent) -> usize {
 }
 
 #[cfg(not(feature = "unbounded-channel"))]
+fn is_homogeneous_orderflow_batch(batch: &[NormalizedTradeEvent]) -> bool {
+    batch.first().is_none_or(|first| {
+        batch
+            .iter()
+            .all(|trade| trade.ticker_info == first.ticker_info)
+    })
+}
+
+#[cfg(not(feature = "unbounded-channel"))]
+fn orderflow_batch_ticker(batch: &[NormalizedTradeEvent]) -> Option<TickerInfo> {
+    debug_assert!(
+        is_homogeneous_orderflow_batch(batch),
+        "OrderFlowTrades batch must contain a single ticker"
+    );
+    batch.first().map(|trade| trade.ticker_info)
+}
+
+#[cfg(not(feature = "unbounded-channel"))]
+fn debug_assert_homogeneous_orderflow_batch(event: &Event) {
+    if let Event::OrderFlowTrades(batch) = event {
+        debug_assert!(
+            is_homogeneous_orderflow_batch(batch),
+            "OrderFlowTrades batch must contain a single ticker"
+        );
+    }
+}
+
+#[cfg(not(feature = "unbounded-channel"))]
 fn event_metric_counts(event: &Event) -> (usize, usize, usize) {
     match event {
         Event::TradesReceived(_, _, trades) => (trades.len(), 0, 0),
@@ -276,12 +304,14 @@ impl EventQueueState {
 
     fn push_back_counted(&mut self, event: Event) {
         debug_assert!(self.queue.len() < self.slot_capacity);
+        debug_assert_homogeneous_orderflow_batch(&event);
         self.add_event_metrics(&event);
         self.queue.push_back(event);
         self.update_high_water();
     }
 
     fn replace_at(&mut self, idx: usize, event: Event) {
+        debug_assert_homogeneous_orderflow_batch(&event);
         let old = std::mem::replace(&mut self.queue[idx], event);
         self.subtract_event_metrics(&old);
         let (trades, orderflow_trades, book_delta_levels) = event_metric_counts(&self.queue[idx]);
@@ -401,7 +431,7 @@ impl EventQueueState {
                     true
                 }
                 Event::OrderFlowTrades(batch)
-                    if batch.first().is_some_and(|t| t.ticker_info == ticker_info) =>
+                    if orderflow_batch_ticker(batch) == Some(ticker_info) =>
                 {
                     true
                 }
@@ -419,7 +449,7 @@ impl EventQueueState {
             idx -= 1;
             match &self.queue[idx] {
                 Event::OrderFlowTrades(batch)
-                    if batch.first().is_some_and(|t| t.ticker_info == ticker_info) =>
+                    if orderflow_batch_ticker(batch) == Some(ticker_info) =>
                 {
                     return Some(idx);
                 }
@@ -448,16 +478,53 @@ impl EventQueueState {
     }
 
     fn push_orderflow_trades(&mut self, batch: Box<[NormalizedTradeEvent]>) -> SendOutcome {
-        if batch.is_empty() {
+        let Some(first) = batch.first() else {
             if self.is_full() {
                 self.record_overflow();
                 return SendOutcome::Overflow;
             }
             self.push_back_counted(Event::OrderFlowTrades(batch));
             return SendOutcome::Delivered;
+        };
+        let ticker_info = first.ticker_info;
+        if batch.iter().all(|trade| trade.ticker_info == ticker_info) {
+            return self.push_orderflow_trade_input(ticker_info, OrderFlowTradeInput::Batch(batch));
         }
-        let ticker_info = batch[0].ticker_info;
-        self.push_orderflow_trade_input(ticker_info, OrderFlowTradeInput::Batch(batch))
+
+        // Mixed batches arrive from legacy producers. Partition them by ticker
+        // in first-seen order while preserving each market's FIFO order, then
+        // route every market independently so shedding, coalescing and Gap
+        // emission stay isolated per ticker.
+        let mut groups: Vec<(TickerInfo, Vec<NormalizedTradeEvent>)> = Vec::new();
+        for trade in batch.iter() {
+            if let Some((_, trades)) = groups
+                .iter_mut()
+                .find(|(group_ticker, _)| *group_ticker == trade.ticker_info)
+            {
+                trades.push(*trade);
+            } else {
+                groups.push((trade.ticker_info, vec![*trade]));
+            }
+        }
+        let mut any_overflow = false;
+        let mut any_coalesced = false;
+        for (group_ticker, trades) in groups {
+            match self.push_orderflow_trade_input(
+                group_ticker,
+                OrderFlowTradeInput::Batch(trades.into_boxed_slice()),
+            ) {
+                SendOutcome::Overflow => any_overflow = true,
+                SendOutcome::Coalesced => any_coalesced = true,
+                SendOutcome::Delivered | SendOutcome::Closed => {}
+            }
+        }
+        if any_overflow {
+            SendOutcome::Overflow
+        } else if any_coalesced {
+            SendOutcome::Coalesced
+        } else {
+            SendOutcome::Delivered
+        }
     }
 
     fn push_orderflow_single_trade(&mut self, trade: NormalizedTradeEvent) -> SendOutcome {
@@ -2981,6 +3048,10 @@ mod bounded_tests {
         Event::TradesReceived(stream, UnixMs::new(update_ms), trades.into_boxed_slice())
     }
 
+    fn orderflow_trade_ids(trades: &[NormalizedTradeEvent]) -> Vec<u64> {
+        trades.iter().map(|trade| trade.trade_id).collect()
+    }
+
     #[test]
     fn control_events_are_never_dropped_and_preserve_session_boundaries() {
         let capacity = 9;
@@ -3462,6 +3533,244 @@ mod bounded_tests {
     }
 
     #[test]
+    fn mixed_ticker_orderflow_trades_partition_and_isolate_per_market() {
+        let ti_a = ticker_info("AAAUSDT");
+        let ti_b = ticker_info("BBBUSDT");
+        let capacity = 4;
+        let (mut tx, mut rx) = event_channel_with_capacity(capacity);
+
+        // Mixed input is partitioned preserving first-seen ticker order and
+        // exact per-ticker FIFO order.
+        let mixed = vec![
+            normalized_trade(ti_b, 1, 10),
+            normalized_trade(ti_a, 10, 11),
+            normalized_trade(ti_b, 2, 12),
+            normalized_trade(ti_a, 20, 13),
+        ]
+        .into_boxed_slice();
+        assert_eq!(
+            tx.send(Event::OrderFlowTrades(mixed)),
+            SendOutcome::Delivered
+        );
+        assert_eq!(tx.stats().high_water_mark, 2);
+
+        // Further mixed input coalesces strictly per market without reordering.
+        let follow_up = vec![
+            normalized_trade(ti_a, 30, 14),
+            normalized_trade(ti_b, 3, 15),
+        ]
+        .into_boxed_slice();
+        assert_eq!(
+            tx.send(Event::OrderFlowTrades(follow_up)),
+            SendOutcome::Coalesced
+        );
+        assert_eq!(tx.stats().high_water_mark, 2);
+
+        let events = drain_events(&mut rx);
+        assert_eq!(events.len(), 2);
+        match &events[0] {
+            Event::OrderFlowTrades(trades) => {
+                assert!(trades.iter().all(|trade| trade.ticker_info == ti_b));
+                assert_eq!(orderflow_trade_ids(trades), vec![1, 2, 3]);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+        match &events[1] {
+            Event::OrderFlowTrades(trades) => {
+                assert!(trades.iter().all(|trade| trade.ticker_info == ti_a));
+                assert_eq!(orderflow_trade_ids(trades), vec![10, 20, 30]);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+
+        // Overflowing market A sheds only its own trades and emits its Gap;
+        // market B keeps its slot and coalesces without reordering.
+        let capacity = 3;
+        let (mut tx, mut rx) = event_channel_with_capacity(capacity);
+        let initial = vec![
+            normalized_trade(ti_a, 100, 100),
+            normalized_trade(ti_b, 200, 101),
+            normalized_trade(ti_a, 101, 102),
+        ]
+        .into_boxed_slice();
+        assert_eq!(
+            tx.send(Event::OrderFlowTrades(initial)),
+            SendOutcome::Delivered
+        );
+        assert_eq!(
+            tx.send(Event::OrderFlow(OrderFlowEvent::BookDelta(book_delta(
+                ti_a, 1, 103
+            )))),
+            SendOutcome::Delivered
+        );
+        let mixed_overflow = vec![
+            normalized_trade(ti_a, 102, 250),
+            normalized_trade(ti_b, 201, 251),
+        ]
+        .into_boxed_slice();
+        assert_eq!(
+            tx.send(Event::OrderFlowTrades(mixed_overflow)),
+            SendOutcome::Overflow
+        );
+        let stats = tx.stats();
+        assert_eq!(stats.overflow_resyncs, 1);
+        assert_eq!(stats.orderflow_gaps, 1);
+        assert!(stats.high_water_mark <= capacity);
+
+        let events = drain_events(&mut rx);
+        assert_eq!(events.len(), 3);
+        match &events[0] {
+            Event::OrderFlowTrades(trades) => {
+                assert!(trades.iter().all(|trade| trade.ticker_info == ti_b));
+                assert_eq!(orderflow_trade_ids(trades), vec![200, 201]);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+        match &events[1] {
+            Event::OrderFlow(OrderFlowEvent::BookDelta(delta)) => {
+                assert_eq!(delta.ticker_info, ti_a);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+        match &events[2] {
+            Event::OrderFlow(OrderFlowEvent::Quality {
+                ticker_info,
+                at,
+                quality,
+            }) => {
+                assert_eq!(*ticker_info, ti_a);
+                assert_eq!(*at, UnixMs::new(250));
+                assert_eq!(*quality, OrderFlowDataQuality::Gap);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn mixed_ticker_orderflow_overflow_emits_gap_for_each_affected_market() {
+        let ti_a = ticker_info("AAAUSDT");
+        let ti_b = ticker_info("BBBUSDT");
+        let ti_c = ticker_info("CCCUSDT");
+
+        // Slot cap: each overflowed market sheds its own buffered slot so its
+        // Gap can be recorded without crossing the capacity bound.
+        let capacity = 4;
+        let (mut tx, mut rx) = event_channel_with_capacity(capacity);
+        let initial = vec![
+            normalized_trade(ti_a, 1, 100),
+            normalized_trade(ti_b, 2, 101),
+        ]
+        .into_boxed_slice();
+        assert_eq!(
+            tx.send(Event::OrderFlowTrades(initial)),
+            SendOutcome::Delivered
+        );
+        for (ticker_info, update_id) in [(ti_a, 1), (ti_b, 2)] {
+            assert_eq!(
+                tx.send(Event::OrderFlow(OrderFlowEvent::BookDelta(book_delta(
+                    ticker_info,
+                    update_id,
+                    102
+                )))),
+                SendOutcome::Delivered
+            );
+        }
+        let overflow = vec![
+            normalized_trade(ti_a, 11, 250),
+            normalized_trade(ti_b, 12, 251),
+        ]
+        .into_boxed_slice();
+        assert_eq!(
+            tx.send(Event::OrderFlowTrades(overflow)),
+            SendOutcome::Overflow
+        );
+        let stats = tx.stats();
+        assert_eq!(stats.overflow_resyncs, 2);
+        assert_eq!(stats.orderflow_gaps, 2);
+        assert!(stats.high_water_mark <= capacity);
+
+        let events = drain_events(&mut rx);
+        assert_eq!(events.len(), 4);
+        assert!(
+            events
+                .iter()
+                .all(|event| !matches!(event, Event::OrderFlowTrades(_)))
+        );
+        assert!(matches!(
+            &events[0],
+            Event::OrderFlow(OrderFlowEvent::BookDelta(delta)) if delta.ticker_info == ti_a
+        ));
+        assert!(matches!(
+            &events[1],
+            Event::OrderFlow(OrderFlowEvent::BookDelta(delta)) if delta.ticker_info == ti_b
+        ));
+        assert!(matches!(
+            &events[2],
+            Event::OrderFlow(OrderFlowEvent::Quality {
+                ticker_info,
+                at,
+                quality: OrderFlowDataQuality::Gap,
+            }) if *ticker_info == ti_a && *at == UnixMs::new(250)
+        ));
+        assert!(matches!(
+            &events[3],
+            Event::OrderFlow(OrderFlowEvent::Quality {
+                ticker_info,
+                at,
+                quality: OrderFlowDataQuality::Gap,
+            }) if *ticker_info == ti_b && *at == UnixMs::new(251)
+        ));
+
+        // Global trade cap: every oversized market gets a Gap while an
+        // unaffected market is still delivered within the slot bound.
+        let max = MAX_QUEUED_ORDERFLOW_TRADES;
+        let capacity = 4;
+        let (mut tx, mut rx) = event_channel_with_capacity(capacity);
+        let mut mixed = Vec::with_capacity(max * 2 + 1);
+        for id in 0..=max as u64 {
+            mixed.push(normalized_trade(ti_a, id, 5_000));
+        }
+        for id in 0..=max as u64 {
+            mixed.push(normalized_trade(ti_b, id, 6_000));
+        }
+        mixed.push(normalized_trade(ti_c, 1, 7_000));
+        assert_eq!(
+            tx.send(Event::OrderFlowTrades(mixed.into_boxed_slice())),
+            SendOutcome::Overflow
+        );
+        let stats = tx.stats();
+        assert_eq!(stats.overflow_resyncs, 2);
+        assert_eq!(stats.orderflow_gaps, 2);
+        assert!(stats.high_water_mark <= capacity);
+
+        let events = drain_events(&mut rx);
+        assert_eq!(events.len(), 3);
+        assert!(matches!(
+            &events[0],
+            Event::OrderFlow(OrderFlowEvent::Quality {
+                ticker_info,
+                at,
+                quality: OrderFlowDataQuality::Gap,
+            }) if *ticker_info == ti_a && *at == UnixMs::new(5_000)
+        ));
+        assert!(matches!(
+            &events[1],
+            Event::OrderFlow(OrderFlowEvent::Quality {
+                ticker_info,
+                at,
+                quality: OrderFlowDataQuality::Gap,
+            }) if *ticker_info == ti_b && *at == UnixMs::new(6_000)
+        ));
+        match &events[2] {
+            Event::OrderFlowTrades(trades) => {
+                assert!(trades.iter().all(|trade| trade.ticker_info == ti_c));
+                assert_eq!(orderflow_trade_ids(trades), vec![1]);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+
+    #[test]
     fn orderflow_quality_and_reconnect_are_sticky_and_never_coalesced() {
         let capacity = 4;
         let (mut tx, mut rx) = event_channel_with_capacity(capacity);
@@ -3767,6 +4076,53 @@ mod bounded_tests {
 
         async fn on_disconnected(&mut self, _reason: &str) -> Vec<Event> {
             Vec::new()
+        }
+    }
+
+    struct OverflowDisconnectAdapter {
+        transport: Option<WsTransport>,
+        on_text_events: Option<Vec<Event>>,
+        reconnect_tickers: Vec<TickerInfo>,
+        _drop_signal: DropSignalGuard,
+    }
+
+    impl WsAdapter for OverflowDisconnectAdapter {
+        fn heartbeat_policy(&self) -> HeartbeatPolicy {
+            HeartbeatPolicy::server_driven(Duration::from_secs(30))
+        }
+
+        async fn connect(&mut self) -> Result<WsTransport, String> {
+            self.transport
+                .take()
+                .ok_or_else(|| "mock transport already used".to_string())
+        }
+
+        async fn on_connected(&mut self) -> Vec<Event> {
+            Vec::new()
+        }
+
+        async fn on_text(&mut self, _payload: &[u8]) -> Result<Vec<Event>, String> {
+            Ok(self.on_text_events.take().unwrap_or_default())
+        }
+
+        async fn on_disconnected(&mut self, _reason: &str) -> Vec<Event> {
+            let mut events = Vec::new();
+            for (index, ticker_info) in self.reconnect_tickers.iter().enumerate() {
+                events.push(Event::OrderFlowTrades(
+                    vec![normalized_trade(
+                        *ticker_info,
+                        1 + index as u64,
+                        100 + index as u64,
+                    )]
+                    .into_boxed_slice(),
+                ));
+            }
+            events.extend(
+                self.reconnect_tickers
+                    .iter()
+                    .map(|ticker_info| reconnect_event(*ticker_info, 9_999)),
+            );
+            events
         }
     }
 
@@ -4160,6 +4516,56 @@ mod bounded_tests {
             }
             other => panic!("expected overflow disconnect, got {other:?}"),
         }
+
+        drop(stream);
+        let wait_drop = async {
+            while !drop_signal.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(2), wait_drop)
+            .await
+            .expect("session task must exit after ChannelStream drop");
+    }
+
+    #[tokio::test]
+    async fn session_disconnect_after_overflow_delivers_reconnect_for_all_markets() {
+        let ti_a = ticker_info("AAAUSDT");
+        let ti_b = ticker_info("BBBUSDT");
+        let streams: Arc<[StreamKind]> = Arc::from(vec![trades_stream(ti_a), trades_stream(ti_b)]);
+        let (transport, mut peer) = session_duplex_transport();
+        let drop_signal = Arc::new(AtomicBool::new(false));
+        let adapter = OverflowDisconnectAdapter {
+            transport: Some(transport),
+            on_text_events: Some(vec![Event::OrderFlowTrades(
+                vec![normalized_trade(ti_a, 50, 300)].into_boxed_slice(),
+            )]),
+            reconnect_tickers: vec![ti_a, ti_b],
+            _drop_signal: DropSignalGuard(Arc::clone(&drop_signal)),
+        };
+        let mut stream =
+            WsSession::new(streams).run_with_test_limits(adapter, 1, Duration::from_secs(30));
+
+        // The queue holds the initial Connected event (capacity 1). The next
+        // outbound batch overflows it and forces a disconnect; on_disconnected
+        // flushes overflowing trade batches before the Reconnect markers.
+        peer.send_text(b"trigger").await;
+
+        let mut reconnects = Vec::new();
+        let collect = async {
+            while reconnects.len() < 2 {
+                let Some(event) = stream.next().await else {
+                    break;
+                };
+                if let Event::OrderFlow(OrderFlowEvent::Reconnect { ticker_info, .. }) = event {
+                    reconnects.push(ticker_info);
+                }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(2), collect)
+            .await
+            .expect("overflow must not suppress reconnect events");
+        assert_eq!(reconnects, vec![ti_a, ti_b]);
 
         drop(stream);
         let wait_drop = async {

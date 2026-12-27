@@ -3,7 +3,7 @@ use crate::orderflow::{
     OrderFlowDataQuality, OrderFlowEvent,
 };
 use crate::{
-    Event, Kline, Price, PushFrequency, Ticker, TickerInfo, Trade, Volume,
+    Event, Kline, Price, PushFrequency, Ticker, TickerInfo, Trade, UnixMs, Volume,
     adapter::{
         MarketKind, StreamKind, StreamTicksize,
         depth_sync::{DepthDiffOutcome, DepthSyncMachine, DepthSyncPolicy, SnapshotPoll},
@@ -17,6 +17,7 @@ use crate::{
 use super::{BinanceHandle, exchange_from_market_type, raw_qty_unit_from_market_type};
 use crate::adapter::hub::AdapterError;
 use futures::Stream;
+use rustc_hash::FxHashMap;
 use serde::Deserialize;
 use sonic_rs::{JsonValueTrait, to_object_iter_unchecked};
 use std::{collections::HashMap, sync::Arc, time::Duration};
@@ -458,7 +459,10 @@ fn feed_de(slice: &[u8], market: MarketKind) -> Result<StreamData, AdapterError>
 struct TradeAdapter {
     market: MarketKind,
     buffer: TradeBuffer,
-    orderflow_trades: Vec<NormalizedTradeEvent>,
+    orderflow_trades: FxHashMap<TickerInfo, Vec<NormalizedTradeEvent>>,
+    orderflow_gaps: FxHashMap<TickerInfo, UnixMs>,
+    orderflow_order: Vec<TickerInfo>,
+    pending_orderflow_trades: usize,
     logged_first_raw_batch: bool,
     stream: String,
     proxy_cfg: Option<crate::proxy::Proxy>,
@@ -467,22 +471,57 @@ struct TradeAdapter {
 const MAX_PENDING_ORDERFLOW_TRADES: usize = 16_384;
 
 impl TradeAdapter {
+    fn record_orderflow_ticker(&mut self, ticker_info: TickerInfo) {
+        if !self.orderflow_order.contains(&ticker_info) {
+            self.orderflow_order.push(ticker_info);
+        }
+    }
+
+    fn shed_orderflow_trades(&mut self, ticker_info: TickerInfo) {
+        if let Some(shed) = self.orderflow_trades.remove(&ticker_info) {
+            self.pending_orderflow_trades =
+                self.pending_orderflow_trades.saturating_sub(shed.len());
+        }
+    }
+
     fn flush_trade_events(&mut self) -> Vec<Event> {
         // Compatibility consumers (bubbles, footprint, CVD) deliberately go first. If the
         // bounded application channel is under pressure, their established batch must not be
         // displaced by detector-only traffic.
         let mut events = self.buffer.flush();
-        if self.market == MarketKind::LinearPerps && !self.orderflow_trades.is_empty() {
-            let trades = std::mem::take(&mut self.orderflow_trades).into_boxed_slice();
-            if !self.logged_first_raw_batch {
+        let legacy_batches = events.len();
+        if self.market == MarketKind::LinearPerps && !self.orderflow_order.is_empty() {
+            let order = std::mem::take(&mut self.orderflow_order);
+            for ticker_info in &order {
+                if let Some(at) = self.orderflow_gaps.remove(ticker_info) {
+                    events.push(Event::OrderFlow(OrderFlowEvent::Quality {
+                        ticker_info: *ticker_info,
+                        at,
+                        quality: OrderFlowDataQuality::Gap,
+                    }));
+                }
+            }
+            let mut flushed_trades = 0usize;
+            for ticker_info in &order {
+                if let Some(trades) = self.orderflow_trades.remove(ticker_info)
+                    && !trades.is_empty()
+                {
+                    flushed_trades += trades.len();
+                    events.push(Event::OrderFlowTrades(trades.into_boxed_slice()));
+                }
+            }
+            debug_assert!(self.orderflow_gaps.is_empty());
+            debug_assert!(self.orderflow_trades.is_empty());
+            self.pending_orderflow_trades = 0;
+            if flushed_trades > 0 && !self.logged_first_raw_batch {
                 log::info!(
-                    "BinanceRawTradeStreamActive | batch_len={} legacy_batches={}",
-                    trades.len(),
-                    events.len()
+                    "BinanceRawTradeStreamActive | batch_len={} legacy_batches={} orderflow_tickers={}",
+                    flushed_trades,
+                    legacy_batches,
+                    order.len()
                 );
                 self.logged_first_raw_batch = true;
             }
-            events.push(Event::OrderFlowTrades(trades));
         }
         events
     }
@@ -586,24 +625,38 @@ impl WsAdapter for TradeAdapter {
                     qty: quantity,
                 };
 
-                if stream_kind == TradeStreamKind::Raw
-                    && self.market == MarketKind::LinearPerps
-                    && self.orderflow_trades.len() < MAX_PENDING_ORDERFLOW_TRADES
-                {
-                    self.orderflow_trades.push(NormalizedTradeEvent {
-                        ticker_info,
-                        event_time: de_trade.event_time.into(),
-                        trade_time: de_trade.time.into(),
-                        receive_time,
-                        trade_id,
-                        price,
-                        quantity: trade.qty,
-                        aggressor: if de_trade.is_sell {
-                            AggressorSide::Sell
-                        } else {
-                            AggressorSide::Buy
-                        },
-                    });
+                if stream_kind == TradeStreamKind::Raw && self.market == MarketKind::LinearPerps {
+                    if let Some(gap_at) = self.orderflow_gaps.get_mut(&ticker_info) {
+                        // Post-gap trades update the gap marker instead of being
+                        // buffered ahead of it; they are flushed as a new batch.
+                        *gap_at = receive_time;
+                    } else if self.pending_orderflow_trades >= MAX_PENDING_ORDERFLOW_TRADES {
+                        // Never drop silently: shed only this market's pending
+                        // trades so other markets keep their buffers intact.
+                        self.shed_orderflow_trades(ticker_info);
+                        self.record_orderflow_ticker(ticker_info);
+                        self.orderflow_gaps.insert(ticker_info, receive_time);
+                    } else {
+                        self.record_orderflow_ticker(ticker_info);
+                        self.pending_orderflow_trades =
+                            self.pending_orderflow_trades.saturating_add(1);
+                        self.orderflow_trades.entry(ticker_info).or_default().push(
+                            NormalizedTradeEvent {
+                                ticker_info,
+                                event_time: de_trade.event_time.into(),
+                                trade_time: de_trade.time.into(),
+                                receive_time,
+                                trade_id,
+                                price,
+                                quantity: trade.qty,
+                                aggressor: if de_trade.is_sell {
+                                    AggressorSide::Sell
+                                } else {
+                                    AggressorSide::Buy
+                                },
+                            },
+                        );
+                    }
                 }
                 // A single raw stream feeds the established live consumers too. Historical
                 // aggTrades use a different ID namespace; chart ingestion reconciles overlap by
@@ -626,8 +679,10 @@ impl WsAdapter for TradeAdapter {
     async fn on_disconnected(&mut self, _reason: &str) -> Vec<Event> {
         let mut events = self.flush_trade_events();
         if self.market == MarketKind::LinearPerps {
-            let at = crate::UnixMs::now();
-            events.extend(self.buffer.ticker_infos().map(|ticker_info| {
+            let at = UnixMs::now();
+            let mut ticker_infos: Vec<_> = self.buffer.ticker_infos().collect();
+            ticker_infos.sort_unstable();
+            events.extend(ticker_infos.into_iter().map(|ticker_info| {
                 Event::OrderFlow(OrderFlowEvent::Reconnect { ticker_info, at })
             }));
         }
@@ -691,7 +746,10 @@ pub fn connect_trade_stream(
     let adapter = TradeAdapter {
         market,
         buffer: TradeBuffer::new(ticker_info_map),
-        orderflow_trades: Vec::new(),
+        orderflow_trades: FxHashMap::default(),
+        orderflow_gaps: FxHashMap::default(),
+        orderflow_order: Vec::new(),
+        pending_orderflow_trades: 0,
         logged_first_raw_batch: false,
         stream: stream.clone(),
         proxy_cfg: proxy_cfg.clone(),
@@ -1093,37 +1151,83 @@ pub fn connect_kline_stream(
 mod tests {
     use super::*;
 
-    fn ticker_info() -> TickerInfo {
+    fn ticker_info_for(symbol: &str) -> TickerInfo {
         TickerInfo::new(
-            Ticker::new("BTCUSDT", crate::adapter::Exchange::BinanceLinear),
+            Ticker::new(symbol, crate::adapter::Exchange::BinanceLinear),
             0.1,
             0.001,
             None,
         )
     }
 
-    fn trade_adapter(ticker_info: TickerInfo) -> TradeAdapter {
-        let ticker_info_map = [(
-            ticker_info.ticker,
-            (
-                ticker_info,
-                QtyNormalization::with_raw_qty_unit(
-                    false,
-                    ticker_info,
-                    raw_qty_unit_from_market_type(MarketKind::LinearPerps),
-                ),
-            ),
-        )]
-        .into_iter()
-        .collect();
+    fn ticker_info() -> TickerInfo {
+        ticker_info_for("BTCUSDT")
+    }
+
+    fn trade_adapter_for(ticker_infos: &[TickerInfo]) -> TradeAdapter {
+        let ticker_info_map = ticker_infos
+            .iter()
+            .map(|ticker_info| {
+                (
+                    ticker_info.ticker,
+                    (
+                        *ticker_info,
+                        QtyNormalization::with_raw_qty_unit(
+                            false,
+                            *ticker_info,
+                            raw_qty_unit_from_market_type(MarketKind::LinearPerps),
+                        ),
+                    ),
+                )
+            })
+            .collect();
         TradeAdapter {
             market: MarketKind::LinearPerps,
             buffer: TradeBuffer::new(ticker_info_map),
-            orderflow_trades: Vec::new(),
+            orderflow_trades: FxHashMap::default(),
+            orderflow_gaps: FxHashMap::default(),
+            orderflow_order: Vec::new(),
+            pending_orderflow_trades: 0,
             logged_first_raw_batch: false,
-            stream: "btcusdt@trade".to_string(),
+            stream: ticker_infos
+                .iter()
+                .map(|ticker_info| {
+                    format!(
+                        "{}@trade",
+                        ticker_info
+                            .ticker
+                            .to_full_symbol_and_type()
+                            .0
+                            .to_lowercase()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("/"),
             proxy_cfg: None,
         }
+    }
+
+    fn trade_adapter(ticker_info: TickerInfo) -> TradeAdapter {
+        trade_adapter_for(&[ticker_info])
+    }
+
+    fn raw_trade_payload(
+        symbol: &str,
+        trade_id: u64,
+        time_ms: u64,
+        price: &str,
+        qty: &str,
+    ) -> Vec<u8> {
+        format!(
+            r#"{{"stream":"{}@trade","data":{{"E":{},"t":{},"T":{},"p":"{}","q":"{}","m":false}}}}"#,
+            symbol.to_lowercase(),
+            time_ms,
+            trade_id,
+            time_ms,
+            price,
+            qty
+        )
+        .into_bytes()
     }
 
     #[test]
@@ -1163,7 +1267,14 @@ mod tests {
         assert_eq!(raw_ticker, ticker_info.ticker);
         assert_eq!(raw_kind, TradeStreamKind::Raw);
         assert!(adapter.on_text(raw).await.unwrap().is_empty());
-        assert_eq!(adapter.orderflow_trades.len(), 1);
+        assert_eq!(adapter.pending_orderflow_trades, 1);
+        assert_eq!(
+            adapter
+                .orderflow_trades
+                .get(&ticker_info)
+                .map(|trades| trades.len()),
+            Some(1)
+        );
         let batches = adapter.on_tick().await;
         let [
             Event::TradesReceived(_, _, trades),
@@ -1184,8 +1295,200 @@ mod tests {
         let marker = br#"{"stream":"btcusdt@trade","data":{"E":1720000000002,"t":987654322,"T":1720000000001,"p":"0","q":"0","X":"NA","m":false,"st":1}}"#;
 
         assert!(adapter.on_text(marker).await.unwrap().is_empty());
+        assert_eq!(adapter.pending_orderflow_trades, 0);
         assert!(adapter.orderflow_trades.is_empty());
+        assert!(adapter.orderflow_gaps.is_empty());
+        assert!(adapter.orderflow_order.is_empty());
         assert!(adapter.on_tick().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn multi_market_raw_trades_flush_homogeneous_per_ticker_batches_in_order() {
+        let btc = ticker_info_for("BTCUSDT");
+        let eth = ticker_info_for("ETHUSDT");
+        let mut adapter = trade_adapter_for(&[btc, eth]);
+
+        for payload in [
+            raw_trade_payload("BTCUSDT", 1, 1000, "65000.10", "0.100"),
+            raw_trade_payload("ETHUSDT", 10, 1001, "3200.50", "1.000"),
+            raw_trade_payload("BTCUSDT", 2, 1002, "65000.20", "0.200"),
+            raw_trade_payload("ETHUSDT", 11, 1003, "3200.60", "2.000"),
+        ] {
+            assert!(adapter.on_text(&payload).await.unwrap().is_empty());
+        }
+        assert_eq!(adapter.pending_orderflow_trades, 4);
+        assert_eq!(adapter.orderflow_trades.len(), 2);
+        assert_eq!(adapter.orderflow_order, vec![btc, eth]);
+
+        let events = adapter.on_tick().await;
+        assert_eq!(adapter.pending_orderflow_trades, 0);
+        assert!(adapter.orderflow_trades.is_empty());
+        assert!(adapter.orderflow_gaps.is_empty());
+        assert!(adapter.orderflow_order.is_empty());
+
+        let legacy_count = events
+            .iter()
+            .take_while(|event| matches!(event, Event::TradesReceived(..)))
+            .count();
+        assert_eq!(legacy_count, 2, "legacy batches must come first");
+        let orderflow: Vec<_> = events[legacy_count..]
+            .iter()
+            .map(|event| match event {
+                Event::OrderFlowTrades(trades) => trades,
+                other => panic!("expected homogeneous orderflow trades, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(orderflow.len(), 2);
+        let tickers: Vec<_> = orderflow
+            .iter()
+            .map(|trades| {
+                let ticker = trades[0].ticker_info;
+                assert!(
+                    trades.iter().all(|trade| trade.ticker_info == ticker),
+                    "OrderFlowTrades batch must be strictly homogeneous"
+                );
+                ticker
+            })
+            .collect();
+        assert_eq!(tickers, vec![btc, eth]);
+        let btc_ids: Vec<_> = orderflow[0].iter().map(|trade| trade.trade_id).collect();
+        assert_eq!(btc_ids, vec![1, 2]);
+        let eth_ids: Vec<_> = orderflow[1].iter().map(|trade| trade.trade_id).collect();
+        assert_eq!(eth_ids, vec![10, 11]);
+    }
+
+    #[tokio::test]
+    async fn multi_market_raw_trade_overflow_sheds_only_affected_market_and_emits_gap() {
+        let btc = ticker_info_for("BTCUSDT");
+        let eth = ticker_info_for("ETHUSDT");
+        let mut adapter = trade_adapter_for(&[btc, eth]);
+        let half = MAX_PENDING_ORDERFLOW_TRADES / 2;
+
+        for id in 0..half as u64 {
+            let payload = raw_trade_payload("BTCUSDT", id + 1, 1_000 + id, "65000.10", "0.100");
+            assert!(adapter.on_text(&payload).await.unwrap().is_empty());
+        }
+        for id in 0..half as u64 {
+            let payload = raw_trade_payload("ETHUSDT", id + 1, 2_000 + id, "3200.50", "1.000");
+            assert!(adapter.on_text(&payload).await.unwrap().is_empty());
+        }
+        assert_eq!(
+            adapter.pending_orderflow_trades,
+            MAX_PENDING_ORDERFLOW_TRADES
+        );
+        assert!(adapter.orderflow_gaps.is_empty());
+
+        let first_overflow = raw_trade_payload("ETHUSDT", 900_001, 3_000, "3200.60", "1.500");
+        assert!(adapter.on_text(&first_overflow).await.unwrap().is_empty());
+        assert_eq!(
+            adapter.pending_orderflow_trades, half,
+            "overflow must shed only the affected market's buffered trades"
+        );
+        assert!(adapter.orderflow_trades.contains_key(&btc));
+        assert!(!adapter.orderflow_trades.contains_key(&eth));
+        let first_gap_at = *adapter
+            .orderflow_gaps
+            .get(&eth)
+            .expect("ETH gap must be recorded");
+        assert!(!adapter.orderflow_gaps.contains_key(&btc));
+
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        let second_overflow = raw_trade_payload("ETHUSDT", 900_002, 3_010, "3200.70", "1.600");
+        assert!(adapter.on_text(&second_overflow).await.unwrap().is_empty());
+        assert_eq!(adapter.pending_orderflow_trades, half);
+        assert_eq!(
+            adapter
+                .orderflow_trades
+                .get(&eth)
+                .map(|trades| trades.len()),
+            None,
+            "post-gap trades must not be buffered before the gap flushes"
+        );
+        let second_gap_at = *adapter
+            .orderflow_gaps
+            .get(&eth)
+            .expect("ETH gap must stay recorded");
+        assert!(second_gap_at > first_gap_at);
+        assert!(adapter.pending_orderflow_trades <= MAX_PENDING_ORDERFLOW_TRADES);
+
+        let events = adapter.on_tick().await;
+        let mut gaps = Vec::new();
+        let mut batches = Vec::new();
+        for event in events {
+            match event {
+                Event::OrderFlow(OrderFlowEvent::Quality {
+                    ticker_info,
+                    at,
+                    quality: OrderFlowDataQuality::Gap,
+                }) => gaps.push((ticker_info, at)),
+                Event::OrderFlowTrades(trades) => batches.push(trades),
+                _ => {}
+            }
+        }
+        assert_eq!(gaps, vec![(eth, second_gap_at)]);
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].len(), half);
+        assert!(batches[0].iter().all(|trade| trade.ticker_info == btc));
+        let btc_ids: Vec<_> = batches[0].iter().map(|trade| trade.trade_id).collect();
+        assert_eq!(btc_ids.first().copied(), Some(1));
+        assert_eq!(btc_ids.last().copied(), Some(half as u64));
+        assert!(btc_ids.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(adapter.pending_orderflow_trades, 0);
+    }
+
+    #[tokio::test]
+    async fn multi_market_on_disconnected_flushes_and_reconnects_every_subscribed_ticker() {
+        let btc = ticker_info_for("BTCUSDT");
+        let eth = ticker_info_for("ETHUSDT");
+        let sol = ticker_info_for("SOLUSDT");
+        let mut adapter = trade_adapter_for(&[btc, eth, sol]);
+
+        for payload in [
+            raw_trade_payload("BTCUSDT", 7, 1000, "65000.10", "0.100"),
+            raw_trade_payload("ETHUSDT", 8, 1001, "3200.50", "1.000"),
+            raw_trade_payload("BTCUSDT", 9, 1002, "65000.20", "0.200"),
+        ] {
+            assert!(adapter.on_text(&payload).await.unwrap().is_empty());
+        }
+
+        let events = adapter.on_disconnected("test").await;
+        let reconnects: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::OrderFlow(OrderFlowEvent::Reconnect { ticker_info, at }) => {
+                    Some((*ticker_info, *at))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reconnects.len(), 3);
+        let reconnect_tickers: Vec<_> = reconnects.iter().map(|(ti, _)| *ti).collect();
+        assert_eq!(reconnect_tickers, vec![btc, eth, sol]);
+        assert!(reconnects.iter().all(|(_, at)| *at == reconnects[0].1));
+
+        let last_data_index = events
+            .iter()
+            .rposition(|event| !matches!(event, Event::OrderFlow(OrderFlowEvent::Reconnect { .. })))
+            .expect("flushed data events");
+        let first_reconnect_index = events
+            .iter()
+            .position(|event| matches!(event, Event::OrderFlow(OrderFlowEvent::Reconnect { .. })))
+            .expect("reconnect events");
+        assert!(last_data_index < first_reconnect_index);
+
+        let batches: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::OrderFlowTrades(trades) => Some(trades),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(batches.len(), 2);
+        assert_eq!(batches[0][0].ticker_info, btc);
+        assert_eq!(batches[0].len(), 2);
+        assert_eq!(batches[1][0].ticker_info, eth);
+        assert_eq!(batches[1].len(), 1);
+        assert_eq!(adapter.pending_orderflow_trades, 0);
     }
 
     #[test]
