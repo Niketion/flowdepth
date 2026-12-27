@@ -3861,13 +3861,22 @@ mod tests {
             .expect("queued write after panic");
         assert_eq!(write_rx.recv().expect("queued write drained"), 77);
         assert_eq!(
+            worker.flush_with_timeout(Duration::from_secs(2)),
+            CacheFlushOutcome::Flushed
+        );
+        assert_eq!(
             worker.shared.reserved_bytes_for_test(),
             0,
-            "panicking job must release its reservation"
+            "panicking and subsequent jobs must release their reservations"
         );
         assert_eq!(
             worker.shutdown_with_timeout(Duration::from_secs(2)),
             CacheShutdownOutcome::Drained
+        );
+        assert_eq!(
+            worker.shared.reserved_bytes_for_test(),
+            0,
+            "panicking and subsequent jobs must release their reservations"
         );
     }
 
