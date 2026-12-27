@@ -78,6 +78,12 @@ const MAX_QUEUED_TRADES: usize = 16_384;
 /// Maximum total number of normalized trades held in queued order-flow events.
 #[cfg(not(feature = "unbounded-channel"))]
 const MAX_QUEUED_ORDERFLOW_TRADES: usize = 16_384;
+/// Maximum total number of book delta levels held in queued `BookDelta` events.
+#[cfg(not(feature = "unbounded-channel"))]
+const MAX_QUEUED_BOOK_DELTA_LEVELS: usize = 65_536;
+/// Maximum number of characters retained in a queued `Disconnected` reason.
+#[cfg(not(feature = "unbounded-channel"))]
+const MAX_DISCONNECT_REASON_CHARS: usize = 512;
 /// Disconnect reason used when the bounded event queue cannot accept an event.
 const EVENT_QUEUE_OVERFLOW_REASON: &str = "WebSocket event queue overflow (backpressure)";
 
@@ -124,6 +130,22 @@ enum SendOutcome {
     Closed,
 }
 
+fn is_critical_event(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Connected(_)
+            | Event::Disconnected(_, _)
+            | Event::OrderFlow(crate::orderflow::OrderFlowEvent::Quality { .. })
+            | Event::OrderFlow(crate::orderflow::OrderFlowEvent::Reconnect { .. })
+    )
+}
+
+#[cfg(not(feature = "unbounded-channel"))]
+enum CriticalSendOutcome {
+    Done(SendOutcome),
+    Full(Event),
+}
+
 #[cfg(not(feature = "unbounded-channel"))]
 struct EventQueueState {
     queue: std::collections::VecDeque<Event>,
@@ -131,10 +153,70 @@ struct EventQueueState {
     segment_start: usize,
     queued_trades: usize,
     queued_orderflow_trades: usize,
+    queued_book_delta_levels: usize,
     slot_capacity: usize,
     closed: bool,
     waker: Option<std::task::Waker>,
+    capacity_waker: Option<std::task::Waker>,
     stats: EventQueueStats,
+}
+
+#[cfg(not(feature = "unbounded-channel"))]
+fn truncate_disconnect_reason(reason: String) -> String {
+    if let Some((byte_idx, _)) = reason.char_indices().nth(MAX_DISCONNECT_REASON_CHARS) {
+        let mut truncated = reason[..byte_idx].to_string();
+        truncated.push_str(" (truncated)");
+        truncated
+    } else {
+        reason
+    }
+}
+
+#[cfg(not(feature = "unbounded-channel"))]
+fn streams_equal(left: &Arc<[StreamKind]>, right: &Arc<[StreamKind]>) -> bool {
+    left.as_ref() == right.as_ref()
+}
+
+#[cfg(not(feature = "unbounded-channel"))]
+fn book_delta_level_count(delta: &crate::orderflow::BookDeltaEvent) -> usize {
+    delta.bids.len().saturating_add(delta.asks.len())
+}
+
+#[cfg(not(feature = "unbounded-channel"))]
+fn event_metric_counts(event: &Event) -> (usize, usize, usize) {
+    match event {
+        Event::TradesReceived(_, _, trades) => (trades.len(), 0, 0),
+        Event::OrderFlow(OrderFlowEvent::Trade(_)) => (0, 1, 0),
+        Event::OrderFlowTrades(batch) => (0, batch.len(), 0),
+        Event::OrderFlow(OrderFlowEvent::BookDelta(delta)) => (0, 0, book_delta_level_count(delta)),
+        _ => (0, 0, 0),
+    }
+}
+
+#[cfg(not(feature = "unbounded-channel"))]
+fn is_replaceable_data_event(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::DepthReceived(_, _, _)
+            | Event::KlineReceived(_, _)
+            | Event::TradesReceived(_, _, _)
+            | Event::OrderFlowTrades(_)
+            | Event::OrderFlow(OrderFlowEvent::BookDelta(_) | OrderFlowEvent::Trade(_))
+    )
+}
+
+#[cfg(not(feature = "unbounded-channel"))]
+fn event_affects_ticker(event: &Event, ticker_info: TickerInfo) -> bool {
+    match event {
+        Event::Connected(streams) | Event::Disconnected(streams, _) => streams
+            .iter()
+            .any(|stream| stream.ticker_info() == ticker_info),
+        Event::DepthReceived(stream, _, _)
+        | Event::KlineReceived(stream, _)
+        | Event::TradesReceived(stream, _, _) => stream.ticker_info() == ticker_info,
+        Event::OrderFlow(orderflow) => orderflow.ticker_info() == ticker_info,
+        Event::OrderFlowTrades(batch) => batch.iter().any(|trade| trade.ticker_info == ticker_info),
+    }
 }
 
 #[cfg(not(feature = "unbounded-channel"))]
@@ -145,9 +227,11 @@ impl EventQueueState {
             segment_start: 0,
             queued_trades: 0,
             queued_orderflow_trades: 0,
-            slot_capacity,
+            queued_book_delta_levels: 0,
+            slot_capacity: slot_capacity.max(1),
             closed: false,
             waker: None,
+            capacity_waker: None,
             stats: EventQueueStats::default(),
         }
     }
@@ -168,21 +252,127 @@ impl EventQueueState {
         (self.segment_start..self.queue.len()).find(|&idx| predicate(&self.queue[idx]))
     }
 
-    fn enqueue_critical(&mut self, event: Event) -> SendOutcome {
+    fn add_event_metrics(&mut self, event: &Event) {
+        let (trades, orderflow_trades, book_delta_levels) = event_metric_counts(event);
+        self.queued_trades = self.queued_trades.saturating_add(trades);
+        self.queued_orderflow_trades = self
+            .queued_orderflow_trades
+            .saturating_add(orderflow_trades);
+        self.queued_book_delta_levels = self
+            .queued_book_delta_levels
+            .saturating_add(book_delta_levels);
+    }
+
+    fn subtract_event_metrics(&mut self, event: &Event) {
+        let (trades, orderflow_trades, book_delta_levels) = event_metric_counts(event);
+        self.queued_trades = self.queued_trades.saturating_sub(trades);
+        self.queued_orderflow_trades = self
+            .queued_orderflow_trades
+            .saturating_sub(orderflow_trades);
+        self.queued_book_delta_levels = self
+            .queued_book_delta_levels
+            .saturating_sub(book_delta_levels);
+    }
+
+    fn push_back_counted(&mut self, event: Event) {
+        debug_assert!(self.queue.len() < self.slot_capacity);
+        self.add_event_metrics(&event);
         self.queue.push_back(event);
         self.update_high_water();
-        SendOutcome::Delivered
+    }
+
+    fn replace_at(&mut self, idx: usize, event: Event) {
+        let old = std::mem::replace(&mut self.queue[idx], event);
+        self.subtract_event_metrics(&old);
+        let (trades, orderflow_trades, book_delta_levels) = event_metric_counts(&self.queue[idx]);
+        self.queued_trades = self.queued_trades.saturating_add(trades);
+        self.queued_orderflow_trades = self
+            .queued_orderflow_trades
+            .saturating_add(orderflow_trades);
+        self.queued_book_delta_levels = self
+            .queued_book_delta_levels
+            .saturating_add(book_delta_levels);
+    }
+
+    fn remove_at(&mut self, idx: usize) -> Option<Event> {
+        if idx >= self.queue.len() {
+            return None;
+        }
+        let event = self.queue.remove(idx)?;
+        if idx < self.segment_start {
+            self.segment_start = self.segment_start.saturating_sub(1);
+        }
+        self.subtract_event_metrics(&event);
+        Some(event)
+    }
+
+    fn evict_closed_segment_data(&mut self) -> bool {
+        let Some(last_disconnected) = self
+            .queue
+            .iter()
+            .rposition(|event| matches!(event, Event::Disconnected(_, _)))
+        else {
+            return false;
+        };
+        let Some(idx) =
+            (0..last_disconnected).find(|&idx| is_replaceable_data_event(&self.queue[idx]))
+        else {
+            return false;
+        };
+        self.remove_at(idx).is_some()
+    }
+
+    fn evict_disconnecting_session_data(&mut self) -> bool {
+        let Some(idx) = (self.segment_start..self.queue.len())
+            .find(|&idx| is_replaceable_data_event(&self.queue[idx]))
+        else {
+            return false;
+        };
+        self.remove_at(idx).is_some()
     }
 
     fn enqueue_gap(&mut self, ticker_info: TickerInfo, at: UnixMs) {
+        let mut idx = self.queue.len();
+        while idx > 0 {
+            idx -= 1;
+            let existing = &self.queue[idx];
+            if !event_affects_ticker(existing, ticker_info) {
+                continue;
+            }
+            let trailing_gap = matches!(
+                existing,
+                Event::OrderFlow(OrderFlowEvent::Quality {
+                    ticker_info: existing_ticker,
+                    quality: OrderFlowDataQuality::Gap,
+                    ..
+                }) if *existing_ticker == ticker_info
+            );
+            if trailing_gap {
+                self.replace_at(
+                    idx,
+                    Event::OrderFlow(OrderFlowEvent::Quality {
+                        ticker_info,
+                        at,
+                        quality: OrderFlowDataQuality::Gap,
+                    }),
+                );
+                self.stats.orderflow_gaps = self.stats.orderflow_gaps.saturating_add(1);
+                return;
+            }
+            break;
+        }
+        if self.is_full() {
+            while self.is_full() && self.evict_closed_segment_data() {}
+        }
+        if self.is_full() {
+            return;
+        }
+        self.push_back_counted(Event::OrderFlow(OrderFlowEvent::Quality {
+            ticker_info,
+            at,
+            quality: OrderFlowDataQuality::Gap,
+        }));
         self.stats.orderflow_gaps = self.stats.orderflow_gaps.saturating_add(1);
-        self.queue
-            .push_back(Event::OrderFlow(OrderFlowEvent::Quality {
-                ticker_info,
-                at,
-                quality: OrderFlowDataQuality::Gap,
-            }));
-        self.update_high_water();
     }
 
     fn shed_book_deltas(&mut self, ticker_info: TickerInfo) {
@@ -195,36 +385,32 @@ impl EventQueueState {
                     if delta.ticker_info == ticker_info
             );
             if remove {
-                self.queue.remove(idx);
+                self.remove_at(idx);
             }
         }
     }
 
     fn shed_orderflow_trades(&mut self, ticker_info: TickerInfo) {
         let mut idx = self.queue.len();
-        let mut removed = 0usize;
         while idx > self.segment_start {
             idx -= 1;
             let remove = match &self.queue[idx] {
                 Event::OrderFlow(OrderFlowEvent::Trade(trade))
                     if trade.ticker_info == ticker_info =>
                 {
-                    removed += 1;
                     true
                 }
                 Event::OrderFlowTrades(batch)
                     if batch.first().is_some_and(|t| t.ticker_info == ticker_info) =>
                 {
-                    removed += batch.len();
                     true
                 }
                 _ => false,
             };
             if remove {
-                self.queue.remove(idx);
+                self.remove_at(idx);
             }
         }
-        self.queued_orderflow_trades = self.queued_orderflow_trades.saturating_sub(removed);
     }
 
     fn find_orderflow_trade_slot(&self, ticker_info: TickerInfo) -> Option<usize> {
@@ -267,8 +453,7 @@ impl EventQueueState {
                 self.record_overflow();
                 return SendOutcome::Overflow;
             }
-            self.queue.push_back(Event::OrderFlowTrades(batch));
-            self.update_high_water();
+            self.push_back_counted(Event::OrderFlowTrades(batch));
             return SendOutcome::Delivered;
         }
         let ticker_info = batch[0].ticker_info;
@@ -294,24 +479,22 @@ impl EventQueueState {
             return SendOutcome::Overflow;
         }
         if let Some(pos) = self.find_orderflow_trade_slot(ticker_info) {
-            if matches!(self.queue.get(pos), Some(Event::OrderFlowTrades(_))) {
-                if let Some(Event::OrderFlowTrades(existing)) = self.queue.get_mut(pos) {
+            let new_event = match &self.queue[pos] {
+                Event::OrderFlowTrades(existing) => {
                     let mut combined = Vec::with_capacity(existing.len() + new_count);
                     combined.extend_from_slice(existing);
                     input.append_into(&mut combined);
-                    *existing = combined.into_boxed_slice();
+                    Event::OrderFlowTrades(combined.into_boxed_slice())
                 }
-            } else {
-                let old = match &self.queue[pos] {
-                    Event::OrderFlow(OrderFlowEvent::Trade(trade)) => *trade,
-                    _ => unreachable!("trade merge slot must hold a trade event"),
-                };
-                let mut combined = Vec::with_capacity(1 + new_count);
-                combined.push(old);
-                input.append_into(&mut combined);
-                self.queue[pos] = Event::OrderFlowTrades(combined.into_boxed_slice());
-            }
-            self.queued_orderflow_trades = self.queued_orderflow_trades.saturating_add(new_count);
+                Event::OrderFlow(OrderFlowEvent::Trade(old)) => {
+                    let mut combined = Vec::with_capacity(1 + new_count);
+                    combined.push(*old);
+                    input.append_into(&mut combined);
+                    Event::OrderFlowTrades(combined.into_boxed_slice())
+                }
+                _ => unreachable!("trade merge slot must hold a trade event"),
+            };
+            self.replace_at(pos, new_event);
             return SendOutcome::Coalesced;
         }
         if self.is_full() {
@@ -320,39 +503,206 @@ impl EventQueueState {
             self.enqueue_gap(ticker_info, gap_at);
             return SendOutcome::Overflow;
         }
-        match input {
-            OrderFlowTradeInput::Single(trade) => {
-                self.queue
-                    .push_back(Event::OrderFlow(OrderFlowEvent::Trade(trade)));
-            }
-            OrderFlowTradeInput::Batch(batch) => {
-                self.queue.push_back(Event::OrderFlowTrades(batch));
+        let event = match input {
+            OrderFlowTradeInput::Single(trade) => Event::OrderFlow(OrderFlowEvent::Trade(trade)),
+            OrderFlowTradeInput::Batch(batch) => Event::OrderFlowTrades(batch),
+        };
+        self.push_back_counted(event);
+        SendOutcome::Delivered
+    }
+
+    fn compact_connected_flap(&mut self, streams: &Arc<[StreamKind]>) -> bool {
+        let len = self.queue.len();
+        if len < 2 {
+            return false;
+        }
+        let empty_flap = matches!(
+            (&self.queue[len - 2], &self.queue[len - 1]),
+            (Event::Connected(prev_connected), Event::Disconnected(prev_disconnected, _))
+                if streams_equal(prev_connected, streams)
+                    && streams_equal(prev_disconnected, streams)
+        );
+        if !empty_flap {
+            return false;
+        }
+        self.remove_at(len - 2);
+        self.push_back_counted(Event::Connected(Arc::clone(streams)));
+        self.segment_start = self.queue.len();
+        true
+    }
+
+    fn push_connected(&mut self, streams: Arc<[StreamKind]>) -> CriticalSendOutcome {
+        if self.compact_connected_flap(&streams) {
+            return CriticalSendOutcome::Done(SendOutcome::Delivered);
+        }
+        if self.is_full() {
+            while self.is_full() && self.evict_closed_segment_data() {}
+            if self.compact_connected_flap(&streams) {
+                return CriticalSendOutcome::Done(SendOutcome::Delivered);
             }
         }
-        self.queued_orderflow_trades = self.queued_orderflow_trades.saturating_add(new_count);
-        self.update_high_water();
-        SendOutcome::Delivered
+        let event = Event::Connected(streams);
+        if self.is_full() {
+            return CriticalSendOutcome::Full(event);
+        }
+        self.push_back_counted(event);
+        self.segment_start = self.queue.len();
+        CriticalSendOutcome::Done(SendOutcome::Delivered)
+    }
+
+    fn compact_disconnected_flap(
+        &mut self,
+        streams: &Arc<[StreamKind]>,
+        reason: &mut String,
+    ) -> bool {
+        let len = self.queue.len();
+        if len < 2 {
+            return false;
+        }
+        let empty_flap = matches!(
+            (&self.queue[len - 2], &self.queue[len - 1]),
+            (Event::Disconnected(prev_disconnected, _), Event::Connected(prev_connected))
+                if streams_equal(prev_disconnected, streams)
+                    && streams_equal(prev_connected, streams)
+        );
+        if !empty_flap {
+            return false;
+        }
+        self.remove_at(len - 1);
+        if let Some(Event::Disconnected(_, existing_reason)) = self.queue.back_mut() {
+            *existing_reason = std::mem::take(reason);
+        }
+        self.segment_start = self.queue.len();
+        true
+    }
+
+    fn push_disconnected(
+        &mut self,
+        streams: Arc<[StreamKind]>,
+        reason: String,
+    ) -> CriticalSendOutcome {
+        let mut reason = truncate_disconnect_reason(reason);
+        if let Some(Event::Disconnected(existing_streams, existing_reason)) = self.queue.back_mut()
+            && streams_equal(existing_streams, &streams)
+        {
+            *existing_reason = std::mem::take(&mut reason);
+            self.segment_start = self.queue.len();
+            return CriticalSendOutcome::Done(SendOutcome::Delivered);
+        }
+        if self.compact_disconnected_flap(&streams, &mut reason) {
+            return CriticalSendOutcome::Done(SendOutcome::Delivered);
+        }
+        if self.is_full() {
+            while self.is_full() && self.evict_closed_segment_data() {}
+            if self.compact_disconnected_flap(&streams, &mut reason) {
+                return CriticalSendOutcome::Done(SendOutcome::Delivered);
+            }
+            while self.is_full() && self.evict_disconnecting_session_data() {}
+        }
+        let event = Event::Disconnected(streams, reason);
+        if self.is_full() {
+            return CriticalSendOutcome::Full(event);
+        }
+        self.push_back_counted(event);
+        self.segment_start = self.queue.len();
+        CriticalSendOutcome::Done(SendOutcome::Delivered)
+    }
+
+    fn push_orderflow_critical(&mut self, orderflow: OrderFlowEvent) -> CriticalSendOutcome {
+        let ticker_info = orderflow.ticker_info();
+        let is_reconnect = matches!(&orderflow, OrderFlowEvent::Reconnect { .. });
+        let mut idx = self.queue.len();
+        while idx > 0 {
+            idx -= 1;
+            let existing = &self.queue[idx];
+            if !event_affects_ticker(existing, ticker_info) {
+                continue;
+            }
+            let replacement = match (existing, &orderflow) {
+                (
+                    Event::OrderFlow(OrderFlowEvent::Quality {
+                        quality: existing_quality,
+                        ..
+                    }),
+                    OrderFlowEvent::Quality {
+                        at,
+                        quality: new_quality,
+                        ..
+                    },
+                ) if existing_quality == new_quality => {
+                    Some(Event::OrderFlow(OrderFlowEvent::Quality {
+                        ticker_info,
+                        at: *at,
+                        quality: *new_quality,
+                    }))
+                }
+                (
+                    Event::OrderFlow(OrderFlowEvent::Reconnect { .. }),
+                    OrderFlowEvent::Reconnect { at, .. },
+                ) => Some(Event::OrderFlow(OrderFlowEvent::Reconnect {
+                    ticker_info,
+                    at: *at,
+                })),
+                _ => None,
+            };
+            if let Some(replacement) = replacement {
+                self.replace_at(idx, replacement);
+                return CriticalSendOutcome::Done(SendOutcome::Delivered);
+            }
+            break;
+        }
+        let event = Event::OrderFlow(orderflow);
+        if self.is_full() {
+            while self.is_full() && self.evict_closed_segment_data() {}
+            if self.is_full() && is_reconnect {
+                self.shed_book_deltas(ticker_info);
+                self.shed_orderflow_trades(ticker_info);
+            }
+        }
+        if self.is_full() {
+            return CriticalSendOutcome::Full(event);
+        }
+        self.push_back_counted(event);
+        CriticalSendOutcome::Done(SendOutcome::Delivered)
+    }
+
+    fn try_push_critical(&mut self, event: Event) -> CriticalSendOutcome {
+        match event {
+            Event::Connected(streams) => self.push_connected(streams),
+            Event::Disconnected(streams, reason) => self.push_disconnected(streams, reason),
+            Event::OrderFlow(
+                orderflow @ (OrderFlowEvent::Quality { .. } | OrderFlowEvent::Reconnect { .. }),
+            ) => self.push_orderflow_critical(orderflow),
+            other => CriticalSendOutcome::Done(self.push_data(other)),
+        }
     }
 
     fn push_orderflow(&mut self, event: OrderFlowEvent) -> SendOutcome {
         match event {
             OrderFlowEvent::Quality { .. } | OrderFlowEvent::Reconnect { .. } => {
-                // Critical quality/session transitions are never coalesced or
-                // dropped, so an undelivered Gap/Reconnect stays sticky.
-                self.enqueue_critical(Event::OrderFlow(event))
+                match self.push_orderflow_critical(event) {
+                    CriticalSendOutcome::Done(outcome) => outcome,
+                    CriticalSendOutcome::Full(_) => {
+                        self.record_overflow();
+                        SendOutcome::Overflow
+                    }
+                }
             }
             OrderFlowEvent::BookDelta(delta) => {
-                if self.is_full() {
-                    let ticker_info = delta.ticker_info;
-                    let at = delta.receive_time;
+                let ticker_info = delta.ticker_info;
+                let at = delta.receive_time;
+                let levels = book_delta_level_count(&delta);
+                let exceeds_level_cap = !self.queue.is_empty()
+                    && self.queued_book_delta_levels.saturating_add(levels)
+                        > MAX_QUEUED_BOOK_DELTA_LEVELS;
+                let event = Event::OrderFlow(OrderFlowEvent::BookDelta(delta));
+                if self.is_full() || exceeds_level_cap {
                     self.shed_book_deltas(ticker_info);
                     self.record_overflow();
                     self.enqueue_gap(ticker_info, at);
                     SendOutcome::Overflow
                 } else {
-                    self.queue
-                        .push_back(Event::OrderFlow(OrderFlowEvent::BookDelta(delta)));
-                    self.update_high_water();
+                    self.push_back_counted(event);
                     SendOutcome::Delivered
                 }
             }
@@ -360,67 +710,64 @@ impl EventQueueState {
         }
     }
 
-    fn push(&mut self, event: Event) -> SendOutcome {
+    fn push_data(&mut self, event: Event) -> SendOutcome {
         match event {
-            Event::Connected(_) | Event::Disconnected(_, _) => {
-                let outcome = self.enqueue_critical(event);
-                // Control events delimit sessions: later data must not coalesce
-                // with entries from the previous segment.
-                self.segment_start = self.queue.len();
-                outcome
-            }
             Event::DepthReceived(stream, update_t, depth) => {
-                if let Some(pos) = self.find_in_segment(|existing| {
-                    matches!(existing, Event::DepthReceived(s, _, _) if *s == stream)
-                }) {
-                    self.queue[pos] = Event::DepthReceived(stream, update_t, depth);
+                let event = Event::DepthReceived(stream, update_t, depth);
+                if let Some(pos) = self.find_in_segment(
+                    |existing| matches!(existing, Event::DepthReceived(s, _, _) if *s == stream),
+                ) {
+                    self.replace_at(pos, event);
                     self.stats.coalesced_depth = self.stats.coalesced_depth.saturating_add(1);
                     SendOutcome::Coalesced
                 } else if self.is_full() {
                     self.record_overflow();
                     SendOutcome::Overflow
                 } else {
-                    self.queue
-                        .push_back(Event::DepthReceived(stream, update_t, depth));
-                    self.update_high_water();
+                    self.push_back_counted(event);
                     SendOutcome::Delivered
                 }
             }
             Event::KlineReceived(stream, kline) => {
+                let kline_time = kline.time;
+                let event = Event::KlineReceived(stream, kline);
                 if let Some(pos) = self.find_in_segment(|existing| {
-                    matches!(existing, Event::KlineReceived(s, k) if *s == stream && k.time == kline.time)
+                    matches!(existing, Event::KlineReceived(s, k) if *s == stream && k.time == kline_time)
                 }) {
-                    self.queue[pos] = Event::KlineReceived(stream, kline);
+                    self.replace_at(pos, event);
                     self.stats.coalesced_kline = self.stats.coalesced_kline.saturating_add(1);
                     SendOutcome::Coalesced
                 } else if self.is_full() {
                     self.record_overflow();
                     SendOutcome::Overflow
                 } else {
-                    self.queue.push_back(Event::KlineReceived(stream, kline));
-                    self.update_high_water();
+                    self.push_back_counted(event);
                     SendOutcome::Delivered
                 }
             }
             Event::TradesReceived(stream, update_t, trades) => {
                 let new_len = trades.len();
-                let existing_pos = self.find_in_segment(|existing| {
-                    matches!(existing, Event::TradesReceived(s, _, _) if *s == stream)
-                });
+                let existing_pos = self.find_in_segment(
+                    |existing| matches!(existing, Event::TradesReceived(s, _, _) if *s == stream),
+                );
                 if self.queued_trades.saturating_add(new_len) > MAX_QUEUED_TRADES {
                     self.record_overflow();
                     SendOutcome::Overflow
                 } else if let Some(pos) = existing_pos {
-                    if let Some(Event::TradesReceived(_, existing_update_t, existing_trades)) =
-                        self.queue.get_mut(pos)
-                    {
+                    let combined = {
+                        let existing_trades = match &self.queue[pos] {
+                            Event::TradesReceived(_, _, existing_trades) => existing_trades,
+                            _ => unreachable!("trade merge slot must hold a trade event"),
+                        };
                         let mut combined = Vec::with_capacity(existing_trades.len() + new_len);
                         combined.extend_from_slice(existing_trades);
                         combined.extend_from_slice(&trades);
-                        *existing_trades = combined.into_boxed_slice();
-                        *existing_update_t = update_t;
-                    }
-                    self.queued_trades = self.queued_trades.saturating_add(new_len);
+                        combined
+                    };
+                    self.replace_at(
+                        pos,
+                        Event::TradesReceived(stream, update_t, combined.into_boxed_slice()),
+                    );
                     self.stats.coalesced_trade_batches =
                         self.stats.coalesced_trade_batches.saturating_add(1);
                     SendOutcome::Coalesced
@@ -428,35 +775,23 @@ impl EventQueueState {
                     self.record_overflow();
                     SendOutcome::Overflow
                 } else {
-                    self.queued_trades = self.queued_trades.saturating_add(new_len);
-                    self.queue
-                        .push_back(Event::TradesReceived(stream, update_t, trades));
-                    self.update_high_water();
+                    self.push_back_counted(Event::TradesReceived(stream, update_t, trades));
                     SendOutcome::Delivered
                 }
             }
             Event::OrderFlow(orderflow) => self.push_orderflow(orderflow),
             Event::OrderFlowTrades(batch) => self.push_orderflow_trades(batch),
+            _ => unreachable!("critical event must use try_push_critical"),
         }
     }
 
-    fn pop_front(&mut self) -> Option<Event> {
-        let event = self.queue.pop_front()?;
+    fn pop_front(&mut self) -> (Option<Event>, Option<std::task::Waker>) {
+        let Some(event) = self.queue.pop_front() else {
+            return (None, None);
+        };
         self.segment_start = self.segment_start.saturating_sub(1);
-        match &event {
-            Event::TradesReceived(_, _, trades) => {
-                self.queued_trades = self.queued_trades.saturating_sub(trades.len());
-            }
-            Event::OrderFlow(OrderFlowEvent::Trade(_)) => {
-                self.queued_orderflow_trades = self.queued_orderflow_trades.saturating_sub(1);
-            }
-            Event::OrderFlowTrades(batch) => {
-                self.queued_orderflow_trades =
-                    self.queued_orderflow_trades.saturating_sub(batch.len());
-            }
-            _ => {}
-        }
-        Some(event)
+        self.subtract_event_metrics(&event);
+        (Some(event), self.capacity_waker.take())
     }
 }
 
@@ -508,38 +843,123 @@ impl EventSender {
         }
     }
 
+    fn maybe_log_pressure(&mut self, outcome: SendOutcome, stats: EventQueueStats) {
+        if !matches!(outcome, SendOutcome::Coalesced | SendOutcome::Overflow) {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let should_log = self
+            .last_pressure_log
+            .is_none_or(|last| now.duration_since(last) >= DROP_LOG_INTERVAL);
+        if should_log {
+            log::warn!(
+                "WS EventQueuePressure | coalesced_depth={} coalesced_kline={} coalesced_trade_batches={} orderflow_gaps={} overflow_resyncs={} high_water_mark={} interval_secs={}",
+                stats.coalesced_depth,
+                stats.coalesced_kline,
+                stats.coalesced_trade_batches,
+                stats.orderflow_gaps,
+                stats.overflow_resyncs,
+                stats.high_water_mark,
+                DROP_LOG_INTERVAL.as_secs()
+            );
+            self.last_pressure_log = Some(now);
+        }
+    }
+
+    fn try_send_critical(&mut self, event: Event) -> CriticalSendOutcome {
+        let (result, receiver_waker) = {
+            let mut state = lock_unpoisoned(&self.shared);
+            if state.closed {
+                return CriticalSendOutcome::Done(SendOutcome::Closed);
+            }
+            match state.try_push_critical(event) {
+                outcome @ CriticalSendOutcome::Done(_) => (outcome, state.waker.take()),
+                outcome @ CriticalSendOutcome::Full(_) => (outcome, None),
+            }
+        };
+        if let Some(waker) = receiver_waker {
+            waker.wake();
+        }
+        result
+    }
+
     fn send(&mut self, event: Event) -> SendOutcome {
+        if is_critical_event(&event) {
+            return match self.try_send_critical(event) {
+                CriticalSendOutcome::Done(outcome) => outcome,
+                CriticalSendOutcome::Full(_) => {
+                    let stats = {
+                        let mut state = lock_unpoisoned(&self.shared);
+                        state.record_overflow();
+                        state.stats
+                    };
+                    self.maybe_log_pressure(SendOutcome::Overflow, stats);
+                    SendOutcome::Overflow
+                }
+            };
+        }
         let (outcome, waker, stats) = {
             let mut state = lock_unpoisoned(&self.shared);
             if state.closed {
                 return SendOutcome::Closed;
             }
-            let outcome = state.push(event);
+            let outcome = state.push_data(event);
             (outcome, state.waker.take(), state.stats)
         };
         if let Some(waker) = waker {
             waker.wake();
         }
-        if matches!(outcome, SendOutcome::Coalesced | SendOutcome::Overflow) {
-            let now = std::time::Instant::now();
-            let should_log = self
-                .last_pressure_log
-                .is_none_or(|last| now.duration_since(last) >= DROP_LOG_INTERVAL);
-            if should_log {
-                log::warn!(
-                    "WS EventQueuePressure | coalesced_depth={} coalesced_kline={} coalesced_trade_batches={} orderflow_gaps={} overflow_resyncs={} high_water_mark={} interval_secs={}",
-                    stats.coalesced_depth,
-                    stats.coalesced_kline,
-                    stats.coalesced_trade_batches,
-                    stats.orderflow_gaps,
-                    stats.overflow_resyncs,
-                    stats.high_water_mark,
-                    DROP_LOG_INTERVAL.as_secs()
-                );
-                self.last_pressure_log = Some(now);
-            }
-        }
+        self.maybe_log_pressure(outcome, stats);
         outcome
+    }
+
+    async fn send_critical_async(&mut self, event: Event) -> SendOutcome {
+        let shared = Arc::clone(&self.shared);
+        let mut pending = Some(event);
+        std::future::poll_fn(move |cx| {
+            let Some(event) = pending.take() else {
+                return std::task::Poll::Ready(SendOutcome::Closed);
+            };
+            let (ready, receiver_waker) = {
+                let mut state = lock_unpoisoned(&shared);
+                if state.closed {
+                    (Some(SendOutcome::Closed), None)
+                } else {
+                    match state.try_push_critical(event) {
+                        CriticalSendOutcome::Done(outcome) => (Some(outcome), state.waker.take()),
+                        CriticalSendOutcome::Full(event) => {
+                            pending = Some(event);
+                            state.capacity_waker = Some(cx.waker().clone());
+                            (None, None)
+                        }
+                    }
+                }
+            };
+            if let Some(waker) = receiver_waker {
+                waker.wake();
+            }
+            match ready {
+                Some(outcome) => std::task::Poll::Ready(outcome),
+                None => std::task::Poll::Pending,
+            }
+        })
+        .await
+    }
+
+    async fn wait_for_capacity(&mut self) -> bool {
+        let shared = Arc::clone(&self.shared);
+        std::future::poll_fn(move |cx| {
+            let mut state = lock_unpoisoned(&shared);
+            if state.closed {
+                return std::task::Poll::Ready(false);
+            }
+            if !state.is_full() {
+                return std::task::Poll::Ready(true);
+            }
+            state.capacity_waker = Some(cx.waker().clone());
+            std::task::Poll::Pending
+        })
+        .await
     }
 
     #[cfg(test)]
@@ -551,12 +971,15 @@ impl EventSender {
 #[cfg(not(feature = "unbounded-channel"))]
 impl Drop for EventSender {
     fn drop(&mut self) {
-        let waker = {
+        let (waker, capacity_waker) = {
             let mut state = lock_unpoisoned(&self.shared);
             state.closed = true;
-            state.waker.take()
+            (state.waker.take(), state.capacity_waker.take())
         };
         if let Some(waker) = waker {
+            waker.wake();
+        }
+        if let Some(waker) = capacity_waker {
             waker.wake();
         }
     }
@@ -575,7 +998,14 @@ impl EventReceiver {
 
     #[cfg(test)]
     fn try_recv(&mut self) -> Option<Event> {
-        lock_unpoisoned(&self.shared).pop_front()
+        let (event, capacity_waker) = {
+            let mut state = lock_unpoisoned(&self.shared);
+            state.pop_front()
+        };
+        if let Some(waker) = capacity_waker {
+            waker.wake();
+        }
+        event
     }
 }
 
@@ -588,7 +1018,12 @@ impl futures::Stream for EventReceiver {
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Option<Self::Item>> {
         let mut state = lock_unpoisoned(&self.shared);
-        if let Some(event) = state.pop_front() {
+        let (event, capacity_waker) = state.pop_front();
+        if let Some(event) = event {
+            drop(state);
+            if let Some(waker) = capacity_waker {
+                waker.wake();
+            }
             return std::task::Poll::Ready(Some(event));
         }
         if state.closed {
@@ -602,9 +1037,17 @@ impl futures::Stream for EventReceiver {
 #[cfg(not(feature = "unbounded-channel"))]
 impl Drop for EventReceiver {
     fn drop(&mut self) {
-        let mut state = lock_unpoisoned(&self.shared);
-        state.closed = true;
-        state.waker = None;
+        let (waker, capacity_waker) = {
+            let mut state = lock_unpoisoned(&self.shared);
+            state.closed = true;
+            (state.waker.take(), state.capacity_waker.take())
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+        if let Some(waker) = capacity_waker {
+            waker.wake();
+        }
     }
 }
 
@@ -626,6 +1069,14 @@ impl EventSender {
             Ok(()) => SendOutcome::Delivered,
             Err(_) => SendOutcome::Closed,
         }
+    }
+
+    async fn send_critical_async(&mut self, event: Event) -> SendOutcome {
+        self.send(event)
+    }
+
+    async fn wait_for_capacity(&mut self) -> bool {
+        true
     }
 
     #[cfg(test)]
@@ -1113,23 +1564,102 @@ pub(super) trait WsAdapter {
     ) -> impl std::future::Future<Output = Vec<Event>> + Send;
 }
 
+enum EventSendResult {
+    Sent,
+    Overflow,
+    Closed,
+}
+
+enum ConnectionExit {
+    Closed,
+    Disconnected(String),
+}
+
+async fn send_event_while_connected(
+    event_tx: &mut EventSender,
+    event: Event,
+    critical_send_timeout: Duration,
+) -> EventSendResult {
+    if is_critical_event(&event) {
+        match tokio::time::timeout(critical_send_timeout, event_tx.send_critical_async(event)).await
+        {
+            Ok(SendOutcome::Closed) => EventSendResult::Closed,
+            Ok(SendOutcome::Delivered | SendOutcome::Coalesced) => EventSendResult::Sent,
+            Ok(SendOutcome::Overflow) | Err(_) => EventSendResult::Overflow,
+        }
+    } else {
+        match event_tx.send(event) {
+            SendOutcome::Delivered | SendOutcome::Coalesced => EventSendResult::Sent,
+            SendOutcome::Overflow => EventSendResult::Overflow,
+            SendOutcome::Closed => EventSendResult::Closed,
+        }
+    }
+}
+
+async fn send_events_while_connected(
+    event_tx: &mut EventSender,
+    events: Vec<Event>,
+    critical_send_timeout: Duration,
+) -> EventSendResult {
+    for event in events {
+        match send_event_while_connected(event_tx, event, critical_send_timeout).await {
+            EventSendResult::Sent => {}
+            other => return other,
+        }
+    }
+    EventSendResult::Sent
+}
+
+async fn send_event_after_disconnect(event_tx: &mut EventSender, event: Event) -> SendOutcome {
+    if is_critical_event(&event) {
+        event_tx.send_critical_async(event).await
+    } else {
+        event_tx.send(event)
+    }
+}
+
 impl WsSession {
     pub(super) fn new(streams: Arc<[StreamKind]>) -> Self {
         Self { streams }
     }
 
-    pub(super) fn run<A: WsAdapter + Send + 'static>(self, mut adapter: A) -> ChannelStream {
-        let (event_tx, event_rx) = event_channel();
+    pub(super) fn run<A: WsAdapter + Send + 'static>(self, adapter: A) -> ChannelStream {
+        self.run_with_config(adapter, event_channel(), RAW_FRAME_BACKPRESSURE_TIMEOUT)
+    }
+
+    #[cfg(all(test, not(feature = "unbounded-channel")))]
+    pub(super) fn run_with_test_limits<A: WsAdapter + Send + 'static>(
+        self,
+        adapter: A,
+        event_capacity: usize,
+        critical_send_timeout: Duration,
+    ) -> ChannelStream {
+        self.run_with_config(
+            adapter,
+            event_channel_with_capacity(event_capacity),
+            critical_send_timeout,
+        )
+    }
+
+    fn run_with_config<A: WsAdapter + Send + 'static>(
+        self,
+        mut adapter: A,
+        event_queue: (EventSender, EventReceiver),
+        critical_send_timeout: Duration,
+    ) -> ChannelStream {
+        let (event_tx, event_rx) = event_queue;
         let mut event_tx = event_tx;
 
         let streams = Arc::clone(&self.streams);
 
         let task = tokio::spawn(async move {
             if streams.is_empty() {
-                event_tx.send(Event::Disconnected(
-                    streams,
-                    "Empty stream payload".to_string(),
-                ));
+                let _ = event_tx
+                    .send_critical_async(Event::Disconnected(
+                        streams,
+                        "Empty stream payload".to_string(),
+                    ))
+                    .await;
                 return;
             }
 
@@ -1139,6 +1669,10 @@ impl WsSession {
             let mut attempt: u32 = 0;
 
             loop {
+                if !event_tx.wait_for_capacity().await {
+                    return;
+                }
+
                 attempt += 1;
                 log::info!(
                     "WS ReconnectAttempt | attempt={attempt} backoff_next={:?}",
@@ -1153,7 +1687,17 @@ impl WsSession {
                             "WS ConnectFailed | reason={reason} count={disconnect_count} backoff_next={:?}",
                             backoff.peek_delay()
                         );
-                        event_tx.send(Event::Disconnected(Arc::clone(&streams), reason));
+                        if matches!(
+                            event_tx
+                                .send_critical_async(Event::Disconnected(
+                                    Arc::clone(&streams),
+                                    reason,
+                                ))
+                                .await,
+                            SendOutcome::Closed
+                        ) {
+                            return;
+                        }
                         let delay = backoff.delay();
                         backoff.record_failure();
                         log::info!("WS ReconnectScheduled | attempt={attempt} delay={delay:?}");
@@ -1170,14 +1714,43 @@ impl WsSession {
                     transport.read_frame(heartbeat_policy, frame_tx),
                 ));
 
-                let mut initial_overflow = false;
-                for event in adapter.on_connected().await {
-                    if matches!(event_tx.send(event), SendOutcome::Overflow) {
-                        initial_overflow = true;
-                        break;
+                let mut initial_failure: Option<ConnectionExit> = None;
+                match send_events_while_connected(
+                    &mut event_tx,
+                    adapter.on_connected().await,
+                    critical_send_timeout,
+                )
+                .await
+                {
+                    EventSendResult::Sent => {}
+                    EventSendResult::Overflow => {
+                        initial_failure = Some(ConnectionExit::Disconnected(
+                            EVENT_QUEUE_OVERFLOW_REASON.to_string(),
+                        ));
+                    }
+                    EventSendResult::Closed => {
+                        initial_failure = Some(ConnectionExit::Closed);
                     }
                 }
-                event_tx.send(Event::Connected(Arc::clone(&streams)));
+                if initial_failure.is_none() {
+                    match send_event_while_connected(
+                        &mut event_tx,
+                        Event::Connected(Arc::clone(&streams)),
+                        critical_send_timeout,
+                    )
+                    .await
+                    {
+                        EventSendResult::Sent => {}
+                        EventSendResult::Overflow => {
+                            initial_failure = Some(ConnectionExit::Disconnected(
+                                EVENT_QUEUE_OVERFLOW_REASON.to_string(),
+                            ));
+                        }
+                        EventSendResult::Closed => {
+                            initial_failure = Some(ConnectionExit::Closed);
+                        }
+                    }
+                }
 
                 let tick_interval = adapter.tick_interval();
                 let tick_sleep = tokio::time::sleep(tick_interval);
@@ -1190,32 +1763,37 @@ impl WsSession {
                 let mut is_stable = false;
                 let mut data_received = false;
 
-                let disconnect_reason = if initial_overflow {
-                    Some(EVENT_QUEUE_OVERFLOW_REASON.to_string())
-                } else {
-                    loop {
-                        tokio::select! {
+                let connection_exit = match initial_failure {
+                    Some(exit) => exit,
+                    None => loop {
+                        let exit = tokio::select! {
                             biased;
                             // Raw trade streams can remain continuously ready on active symbols.
                             // Service the batching timer first so detector traffic cannot starve
                             // legacy TradesReceived events used by bubbles, footprint and CVD.
                             _ = &mut tick_sleep => {
-                                let mut overflowed = false;
-                                for event in adapter.on_tick().await {
-                                    if matches!(event_tx.send(event), SendOutcome::Overflow) {
-                                        overflowed = true;
-                                        break;
+                                let events = adapter.on_tick().await;
+                                match send_events_while_connected(
+                                    &mut event_tx,
+                                    events,
+                                    critical_send_timeout,
+                                )
+                                .await
+                                {
+                                    EventSendResult::Sent => {
+                                        tick_sleep
+                                            .as_mut()
+                                            .reset(tokio::time::Instant::now() + tick_interval);
+                                        None
                                     }
+                                    EventSendResult::Overflow => Some(ConnectionExit::Disconnected(
+                                        EVENT_QUEUE_OVERFLOW_REASON.to_string(),
+                                    )),
+                                    EventSendResult::Closed => Some(ConnectionExit::Closed),
                                 }
-                                if overflowed {
-                                    break Some(EVENT_QUEUE_OVERFLOW_REASON.to_string());
-                                }
-                                tick_sleep
-                                    .as_mut()
-                                    .reset(tokio::time::Instant::now() + tick_interval);
                             }
                             frame = frame_rx.next() => {
-                                let mut disconnect_reason: Option<String> = None;
+                                let mut exit: Option<ConnectionExit> = None;
 
                                 match frame {
                                     Some(Ok(payload)) => {
@@ -1223,29 +1801,36 @@ impl WsSession {
                                             match adapter.on_text(&payload).await {
                                                 Ok(events) => {
                                                     let had_events = !events.is_empty();
-                                                    let mut overflowed = false;
-                                                    for event in events {
-                                                        if matches!(event_tx.send(event), SendOutcome::Overflow) {
-                                                            overflowed = true;
-                                                            break;
+                                                    match send_events_while_connected(
+                                                        &mut event_tx,
+                                                        events,
+                                                        critical_send_timeout,
+                                                    )
+                                                    .await
+                                                    {
+                                                        EventSendResult::Sent => {
+                                                            if had_events {
+                                                                data_received = true;
+                                                                backoff.record_success();
+                                                            }
                                                         }
-                                                    }
-                                                    if overflowed {
-                                                        disconnect_reason = Some(
-                                                            EVENT_QUEUE_OVERFLOW_REASON.to_string(),
-                                                        );
-                                                    } else if had_events {
-                                                        data_received = true;
-                                                        backoff.record_success();
+                                                        EventSendResult::Overflow => {
+                                                            exit = Some(ConnectionExit::Disconnected(
+                                                                EVENT_QUEUE_OVERFLOW_REASON.to_string(),
+                                                            ));
+                                                        }
+                                                        EventSendResult::Closed => {
+                                                            exit = Some(ConnectionExit::Closed);
+                                                        }
                                                     }
                                                 }
                                                 Err(reason) => {
-                                                    disconnect_reason = Some(reason);
+                                                    exit = Some(ConnectionExit::Disconnected(reason));
                                                 }
                                             }
                                         }
 
-                                        if disconnect_reason.is_none() {
+                                        if exit.is_none() {
                                             let mut drained = 0;
                                             while drained < MAX_DRAIN_PER_TICK {
                                                 let Some(drain) = frame_rx.try_recv() else { break };
@@ -1258,31 +1843,39 @@ impl WsSession {
                                                         match adapter.on_text(&payload).await {
                                                             Ok(events) => {
                                                                 let had_events = !events.is_empty();
-                                                                let mut overflowed = false;
-                                                                for event in events {
-                                                                    if matches!(event_tx.send(event), SendOutcome::Overflow) {
-                                                                        overflowed = true;
+                                                                match send_events_while_connected(
+                                                                    &mut event_tx,
+                                                                    events,
+                                                                    critical_send_timeout,
+                                                                )
+                                                                .await
+                                                                {
+                                                                    EventSendResult::Sent => {
+                                                                        if had_events {
+                                                                            data_received = true;
+                                                                            backoff.record_success();
+                                                                        }
+                                                                    }
+                                                                    EventSendResult::Overflow => {
+                                                                        exit = Some(ConnectionExit::Disconnected(
+                                                                            EVENT_QUEUE_OVERFLOW_REASON.to_string(),
+                                                                        ));
+                                                                        break;
+                                                                    }
+                                                                    EventSendResult::Closed => {
+                                                                        exit = Some(ConnectionExit::Closed);
                                                                         break;
                                                                     }
                                                                 }
-                                                                if overflowed {
-                                                                    disconnect_reason = Some(
-                                                                        EVENT_QUEUE_OVERFLOW_REASON.to_string(),
-                                                                    );
-                                                                    break;
-                                                                } else if had_events {
-                                                                    data_received = true;
-                                                                    backoff.record_success();
-                                                                }
                                                             }
                                                             Err(reason) => {
-                                                                disconnect_reason = Some(reason);
+                                                                exit = Some(ConnectionExit::Disconnected(reason));
                                                                 break;
                                                             }
                                                         }
                                                     }
                                                     Err(reason) => {
-                                                        disconnect_reason = Some(reason);
+                                                        exit = Some(ConnectionExit::Disconnected(reason));
                                                         break;
                                                     }
                                                 }
@@ -1290,18 +1883,15 @@ impl WsSession {
                                         }
                                     }
                                     Some(Err(reason)) => {
-                                        disconnect_reason = Some(reason);
+                                        exit = Some(ConnectionExit::Disconnected(reason));
                                     }
                                     None => {
-                                        disconnect_reason = Some(
+                                        exit = Some(ConnectionExit::Disconnected(
                                             "I/O task exited".to_string(),
-                                        );
+                                        ));
                                     }
                                 }
-
-                                if let Some(reason) = disconnect_reason {
-                                    break Some(reason);
-                                }
+                                exit
                             }
                             _ = &mut stability_timer, if !is_stable => {
                                 is_stable = true;
@@ -1315,9 +1905,13 @@ impl WsSession {
                                     );
                                     backoff.record_success();
                                 }
+                                None
                             }
+                        };
+                        if let Some(exit) = exit {
+                            break exit;
                         }
-                    }
+                    },
                 };
 
                 if io_handle.is_finished() {
@@ -1329,33 +1923,46 @@ impl WsSession {
                     let _ = io_handle.join().await;
                 }
 
-                if let Some(reason) = disconnect_reason {
-                    disconnect_count += 1;
+                let reason = match connection_exit {
+                    ConnectionExit::Closed => return,
+                    ConnectionExit::Disconnected(reason) => reason,
+                };
 
-                    // Only inflate backoff for genuine failures (no data received).
-                    // Stable connections that received data before dropping should
-                    // not increase the reconnection delay.
-                    if !data_received {
-                        backoff.record_failure();
+                disconnect_count += 1;
+
+                // Only inflate backoff for genuine failures (no data received).
+                // Stable connections that received data before dropping should
+                // not increase the reconnection delay.
+                if !data_received {
+                    backoff.record_failure();
+                }
+
+                let since_last_str = match last_disconnect_instant {
+                    Some(t) => format!("{:?}", t.elapsed()),
+                    None => "none".to_string(),
+                };
+                last_disconnect_instant = Some(std::time::Instant::now());
+
+                log::warn!(
+                    "WS ReconnectDiag | reason={reason} count={disconnect_count} since_last={since_last_str} backoff_next={:?}",
+                    backoff.peek_delay()
+                );
+
+                for event in adapter.on_disconnected(&reason).await {
+                    if matches!(
+                        send_event_after_disconnect(&mut event_tx, event).await,
+                        SendOutcome::Closed
+                    ) {
+                        return;
                     }
-
-                    let since_last_str = match last_disconnect_instant {
-                        Some(t) => format!("{:?}", t.elapsed()),
-                        None => "none".to_string(),
-                    };
-                    last_disconnect_instant = Some(std::time::Instant::now());
-
-                    log::warn!(
-                        "WS ReconnectDiag | reason={reason} count={disconnect_count} since_last={since_last_str} backoff_next={:?}",
-                        backoff.peek_delay()
-                    );
-
-                    for event in adapter.on_disconnected(&reason).await {
-                        if matches!(event_tx.send(event), SendOutcome::Overflow) {
-                            break;
-                        }
-                    }
-                    event_tx.send(Event::Disconnected(Arc::clone(&streams), reason));
+                }
+                if matches!(
+                    event_tx
+                        .send_critical_async(Event::Disconnected(Arc::clone(&streams), reason))
+                        .await,
+                    SendOutcome::Closed
+                ) {
+                    return;
                 }
 
                 let delay = backoff.delay();
@@ -2359,7 +2966,10 @@ mod bounded_tests {
     use super::test_support::*;
     use super::*;
     use crate::depth::Depth;
-    use crate::orderflow::{NormalizedTradeEvent, OrderFlowDataQuality, OrderFlowEvent};
+    use crate::orderflow::{
+        BookLevelDelta, NormalizedTradeEvent, OrderFlowDataQuality, OrderFlowEvent,
+    };
+    use crate::unit::{Price, Qty};
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::io::AsyncReadExt;
 
@@ -2373,7 +2983,8 @@ mod bounded_tests {
 
     #[test]
     fn control_events_are_never_dropped_and_preserve_session_boundaries() {
-        let (mut tx, mut rx) = event_channel_with_capacity(8);
+        let capacity = 9;
+        let (mut tx, mut rx) = event_channel_with_capacity(capacity);
         let ti_a = ticker_info("AAAUSDT");
         let ti_b = ticker_info("BBBUSDT");
         let stream_a = depth_stream(ti_a);
@@ -2392,7 +3003,7 @@ mod bounded_tests {
             tx.send(depth_event(stream_a, 2, &post)),
             SendOutcome::Delivered
         );
-        for i in 0..5 {
+        for i in 0..3 {
             let ti = ticker_info(&format!("FILL{i}USDT"));
             let stream = depth_stream(ti);
             let fill = depth_with_bid(50.0);
@@ -2401,53 +3012,68 @@ mod bounded_tests {
                 SendOutcome::Delivered
             );
         }
-        assert_eq!(tx.stats().high_water_mark, 8);
+        assert_eq!(
+            tx.send(Event::Disconnected(
+                Arc::from(vec![stream_a]),
+                "boundary".to_string(),
+            )),
+            SendOutcome::Delivered
+        );
+        assert!(tx.stats().high_water_mark <= capacity);
 
-        // The queue is full; 20 control events must still enqueue in FIFO order.
+        // The queue fills while alternating control events compact repeated
+        // empty flaps instead of growing past the slot capacity.
+        let stream_b_scope: Arc<[StreamKind]> = Arc::from(vec![stream_b]);
         for i in 0..20 {
             let outcome = if i % 2 == 0 {
-                tx.send(Event::Connected(Arc::from(vec![stream_b])))
+                tx.send(Event::Connected(Arc::clone(&stream_b_scope)))
             } else {
                 tx.send(Event::Disconnected(
-                    Arc::from(vec![stream_b]),
+                    Arc::clone(&stream_b_scope),
                     format!("burst-{i}"),
                 ))
             };
             assert_eq!(outcome, SendOutcome::Delivered);
+            assert!(tx.stats().high_water_mark <= capacity);
         }
-        assert_eq!(tx.stats().high_water_mark, 28);
+        assert_eq!(tx.stats().high_water_mark, capacity);
 
         let events = drain_events(&mut rx);
-        assert_eq!(events.len(), 28, "no control or data event may be dropped");
-        match &events[0] {
-            Event::DepthReceived(stream, time, depth) => {
-                assert_eq!(*stream, stream_a);
-                assert_eq!(*time, UnixMs::new(1));
-                assert_eq!(depth_price(depth), 100.0);
-            }
-            other => panic!("unexpected first event: {other:?}"),
+        assert_eq!(events.len(), capacity - 1);
+        assert!(matches!(
+            &events[0],
+            Event::DepthReceived(stream, time, depth)
+                if *stream == stream_a
+                    && *time == UnixMs::new(1)
+                    && depth_price(depth) == 100.0
+        ));
+        assert!(matches!(
+            &events[1],
+            Event::Connected(streams) if streams.len() == 1 && streams[0] == stream_a
+        ));
+        assert!(matches!(
+            &events[2],
+            Event::DepthReceived(stream, time, depth)
+                if *stream == stream_a
+                    && *time == UnixMs::new(2)
+                    && depth_price(depth) == 101.0
+        ));
+        for event in &events[3..6] {
+            assert!(matches!(
+                event,
+                Event::DepthReceived(_, time, _) if *time == UnixMs::new(3)
+            ));
         }
-        assert!(matches!(&events[1], Event::Connected(_)));
-        match &events[2] {
-            Event::DepthReceived(stream, time, depth) => {
-                assert_eq!(*stream, stream_a);
-                assert_eq!(*time, UnixMs::new(2));
-                assert_eq!(depth_price(depth), 101.0);
-            }
-            other => panic!("unexpected third event: {other:?}"),
-        }
-        for i in 0..20 {
-            let event = &events[8 + i];
-            if i % 2 == 0 {
-                assert!(
-                    matches!(event, Event::Connected(streams) if streams.len() == 1 && streams[0] == stream_b)
-                );
-            } else {
-                assert!(
-                    matches!(event, Event::Disconnected(_, reason) if reason == &format!("burst-{i}"))
-                );
-            }
-        }
+        assert!(matches!(
+            &events[6],
+            Event::Disconnected(streams, reason)
+                if streams.len() == 1 && streams[0] == stream_a && reason == "boundary"
+        ));
+        assert!(matches!(
+            &events[7],
+            Event::Disconnected(streams, reason)
+                if streams.len() == 1 && streams[0] == stream_b && reason == "burst-19"
+        ));
     }
 
     #[test]
@@ -2837,15 +3463,14 @@ mod bounded_tests {
 
     #[test]
     fn orderflow_quality_and_reconnect_are_sticky_and_never_coalesced() {
-        let (mut tx, mut rx) = event_channel_with_capacity(2);
+        let capacity = 4;
+        let (mut tx, mut rx) = event_channel_with_capacity(capacity);
         let ti = ticker_info("AAAUSDT");
         assert_eq!(
             tx.send(quality_event(ti, 10, OrderFlowDataQuality::Gap)),
             SendOutcome::Delivered
         );
         assert_eq!(tx.send(reconnect_event(ti, 20)), SendOutcome::Delivered);
-        // Queue is full, but critical quality transitions still enqueue and never
-        // erase the undelivered Gap/Reconnect.
         assert_eq!(
             tx.send(quality_event(ti, 30, OrderFlowDataQuality::Healthy)),
             SendOutcome::Delivered
@@ -2854,17 +3479,21 @@ mod bounded_tests {
             tx.send(quality_event(ti, 31, OrderFlowDataQuality::Synchronizing)),
             SendOutcome::Delivered
         );
-        // Trade overflow on the same ticker sheds only trades and adds a Gap.
+        assert_eq!(tx.stats().high_water_mark, capacity);
+
+        // The queue is full of critical transitions; trade overflow must not
+        // exceed the capacity or erase the undelivered Gap/Reconnect.
         assert_eq!(
             tx.send(Event::OrderFlowTrades(
                 vec![normalized_trade(ti, 1, 40)].into_boxed_slice()
             )),
             SendOutcome::Overflow
         );
-        assert_eq!(tx.stats().orderflow_gaps, 1);
+        assert_eq!(tx.stats().orderflow_gaps, 0);
+        assert!(tx.stats().high_water_mark <= capacity);
 
         let events = drain_events(&mut rx);
-        assert_eq!(events.len(), 5);
+        assert_eq!(events.len(), capacity);
         assert!(matches!(
             &events[0],
             Event::OrderFlow(OrderFlowEvent::Quality { quality: OrderFlowDataQuality::Gap, at, .. })
@@ -2884,11 +3513,6 @@ mod bounded_tests {
             &events[3],
             Event::OrderFlow(OrderFlowEvent::Quality { quality: OrderFlowDataQuality::Synchronizing, at, .. })
                 if *at == UnixMs::new(31)
-        ));
-        assert!(matches!(
-            &events[4],
-            Event::OrderFlow(OrderFlowEvent::Quality { quality: OrderFlowDataQuality::Gap, at, .. })
-                if *at == UnixMs::new(40)
         ));
     }
 
@@ -3105,6 +3729,447 @@ mod bounded_tests {
         .await
         .expect("io task must close the transport");
         assert!(closed);
+    }
+
+    struct DropSignalGuard(Arc<AtomicBool>);
+
+    impl Drop for DropSignalGuard {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    struct SessionTestAdapter {
+        transport: Option<WsTransport>,
+        events: Vec<Event>,
+        heartbeat_policy: HeartbeatPolicy,
+        _drop_signal: DropSignalGuard,
+    }
+
+    impl WsAdapter for SessionTestAdapter {
+        fn heartbeat_policy(&self) -> HeartbeatPolicy {
+            self.heartbeat_policy
+        }
+
+        async fn connect(&mut self) -> Result<WsTransport, String> {
+            self.transport
+                .take()
+                .ok_or_else(|| "mock transport already used".to_string())
+        }
+
+        async fn on_connected(&mut self) -> Vec<Event> {
+            std::mem::take(&mut self.events)
+        }
+
+        async fn on_text(&mut self, _payload: &[u8]) -> Result<Vec<Event>, String> {
+            Ok(Vec::new())
+        }
+
+        async fn on_disconnected(&mut self, _reason: &str) -> Vec<Event> {
+            Vec::new()
+        }
+    }
+
+    fn saturated_critical_events(ticker_info: TickerInfo, count: usize) -> Vec<Event> {
+        (0..count)
+            .map(|idx| {
+                let at = (idx as u64) * 2;
+                if idx % 2 == 0 {
+                    quality_event(ticker_info, at, OrderFlowDataQuality::Gap)
+                } else {
+                    reconnect_event(ticker_info, at + 1)
+                }
+            })
+            .collect()
+    }
+
+    fn session_duplex_transport() -> (WsTransport, DuplexPeer) {
+        let (client_stream, server_stream) = tokio::io::duplex(256 * 1024);
+        let transport = WsTransport::from_duplex(client_stream);
+        let (server_read, server_write) = tokio::io::split(server_stream);
+        let (mut server_ws_read, server_ws_write) = fastwebsockets::after_handshake_split(
+            server_read,
+            server_write,
+            fastwebsockets::Role::Server,
+        );
+        server_ws_read.set_auto_pong(false);
+        server_ws_read.set_auto_close(false);
+        let peer = DuplexPeer {
+            reader: FragmentCollectorRead::new(server_ws_read),
+            writer: server_ws_write,
+        };
+        (transport, peer)
+    }
+
+    fn book_delta_with_levels(
+        ticker_info: TickerInfo,
+        update_id: u64,
+        receive_ms: u64,
+        levels: usize,
+    ) -> Event {
+        let mut delta = book_delta(ticker_info, update_id, receive_ms);
+        delta.bids = (0..levels)
+            .map(|idx| BookLevelDelta {
+                price: Price::from_f64(100.0 + idx as f64),
+                previous_qty: Qty::from_f64(0.0),
+                current_qty: Qty::from_f64(1.0),
+            })
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        Event::OrderFlow(OrderFlowEvent::BookDelta(delta))
+    }
+
+    #[test]
+    fn stalled_consumer_repeated_reconnects_stay_bounded_and_preserve_boundaries() {
+        let capacity = 6;
+        let (mut tx, mut rx) = event_channel_with_capacity(capacity);
+        let ti = ticker_info("AAAUSDT");
+        let stream = depth_stream(ti);
+        let streams: Arc<[StreamKind]> = Arc::from(vec![stream]);
+        let depth = depth_with_bid(100.0);
+
+        for cycle in 0..64u64 {
+            assert_eq!(
+                tx.send(Event::Connected(Arc::clone(&streams))),
+                SendOutcome::Delivered
+            );
+            let _ = tx.send(depth_event(stream, cycle + 1, &depth));
+            assert_eq!(
+                tx.send(Event::Disconnected(
+                    Arc::clone(&streams),
+                    format!("cycle-{cycle}"),
+                )),
+                SendOutcome::Delivered
+            );
+            assert!(tx.stats().high_water_mark <= capacity);
+        }
+        assert_eq!(tx.stats().high_water_mark, capacity);
+
+        let events = drain_events(&mut rx);
+        assert_eq!(events.len(), 5);
+        assert!(matches!(
+            &events[0],
+            Event::Connected(streams) if streams.len() == 1 && streams[0] == stream
+        ));
+        assert!(matches!(
+            &events[1],
+            Event::Disconnected(streams, reason)
+                if streams.len() == 1 && streams[0] == stream && reason == "cycle-0"
+        ));
+        assert!(matches!(
+            &events[2],
+            Event::Connected(streams) if streams.len() == 1 && streams[0] == stream
+        ));
+        assert!(matches!(
+            &events[3],
+            Event::DepthReceived(event_stream, time, _)
+                if *event_stream == stream && *time == UnixMs::new(2)
+        ));
+        assert!(matches!(
+            &events[4],
+            Event::Disconnected(streams, reason)
+                if streams.len() == 1 && streams[0] == stream && reason == "cycle-63"
+        ));
+    }
+
+    #[tokio::test]
+    async fn critical_queue_saturation_waits_and_recovers_without_dropping() {
+        let capacity = 3;
+        let (mut tx, mut rx) = event_channel_with_capacity(capacity);
+        let ti = ticker_info("AAAUSDT");
+        assert_eq!(
+            tx.send(quality_event(ti, 1, OrderFlowDataQuality::Gap)),
+            SendOutcome::Delivered
+        );
+        assert_eq!(tx.send(reconnect_event(ti, 2)), SendOutcome::Delivered);
+        assert_eq!(
+            tx.send(quality_event(ti, 3, OrderFlowDataQuality::Healthy)),
+            SendOutcome::Delivered
+        );
+        assert_eq!(tx.stats().high_water_mark, capacity);
+
+        match tx.try_send_critical(reconnect_event(ti, 4)) {
+            CriticalSendOutcome::Full(Event::OrderFlow(OrderFlowEvent::Reconnect {
+                ticker_info,
+                at,
+            })) => {
+                assert_eq!(ticker_info, ti);
+                assert_eq!(at, UnixMs::new(4));
+            }
+            CriticalSendOutcome::Full(_) => panic!("returned a different critical event"),
+            CriticalSendOutcome::Done(_) => panic!("saturated critical queue must return Full"),
+        }
+
+        let mut pending = Box::pin(async {
+            let mut outcomes = Vec::new();
+            for event in [
+                reconnect_event(ti, 4),
+                quality_event(ti, 5, OrderFlowDataQuality::Synchronizing),
+                reconnect_event(ti, 6),
+            ] {
+                outcomes.push(tx.send_critical_async(event).await);
+            }
+            outcomes
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(25), &mut pending)
+                .await
+                .is_err(),
+            "critical send must wait while the queue is saturated"
+        );
+
+        let initial = drain_events(&mut rx);
+        assert_eq!(initial.len(), capacity);
+        let outcomes = tokio::time::timeout(Duration::from_secs(1), &mut pending)
+            .await
+            .expect("blocked critical sends must resume after drain");
+        assert!(
+            outcomes
+                .iter()
+                .all(|outcome| *outcome == SendOutcome::Delivered)
+        );
+        drop(pending);
+        assert!(tx.stats().high_water_mark <= capacity);
+
+        let mut events = initial;
+        events.extend(drain_events(&mut rx));
+        assert_eq!(events.len(), 6);
+        assert!(matches!(
+            &events[0],
+            Event::OrderFlow(OrderFlowEvent::Quality {
+                ticker_info,
+                at,
+                quality: OrderFlowDataQuality::Gap,
+            }) if *ticker_info == ti && *at == UnixMs::new(1)
+        ));
+        assert!(matches!(
+            &events[1],
+            Event::OrderFlow(OrderFlowEvent::Reconnect { ticker_info, at })
+                if *ticker_info == ti && *at == UnixMs::new(2)
+        ));
+        assert!(matches!(
+            &events[2],
+            Event::OrderFlow(OrderFlowEvent::Quality {
+                ticker_info,
+                at,
+                quality: OrderFlowDataQuality::Healthy,
+            }) if *ticker_info == ti && *at == UnixMs::new(3)
+        ));
+        assert!(matches!(
+            &events[3],
+            Event::OrderFlow(OrderFlowEvent::Reconnect { ticker_info, at })
+                if *ticker_info == ti && *at == UnixMs::new(4)
+        ));
+        assert!(matches!(
+            &events[4],
+            Event::OrderFlow(OrderFlowEvent::Quality {
+                ticker_info,
+                at,
+                quality: OrderFlowDataQuality::Synchronizing,
+            }) if *ticker_info == ti && *at == UnixMs::new(5)
+        ));
+        assert!(matches!(
+            &events[5],
+            Event::OrderFlow(OrderFlowEvent::Reconnect { ticker_info, at })
+                if *ticker_info == ti && *at == UnixMs::new(6)
+        ));
+    }
+
+    #[tokio::test]
+    async fn cancellation_while_blocked_on_critical_backpressure_exits_cleanly() {
+        let ti = ticker_info("AAAUSDT");
+        let (mut tx, rx) = event_channel_with_capacity(1);
+        assert_eq!(
+            tx.send(quality_event(ti, 1, OrderFlowDataQuality::Gap)),
+            SendOutcome::Delivered
+        );
+        let mut send_fut = Box::pin(tx.send_critical_async(reconnect_event(ti, 2)));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut send_fut)
+                .await
+                .is_err()
+        );
+        drop(rx);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), &mut send_fut)
+                .await
+                .expect("blocked critical send must be cancelled"),
+            SendOutcome::Closed
+        );
+        drop(send_fut);
+
+        let (mut tx, rx) = event_channel_with_capacity(1);
+        assert_eq!(
+            tx.send(quality_event(ti, 3, OrderFlowDataQuality::Gap)),
+            SendOutcome::Delivered
+        );
+        let mut wait_fut = Box::pin(tx.wait_for_capacity());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut wait_fut)
+                .await
+                .is_err()
+        );
+        drop(rx);
+        assert!(
+            !tokio::time::timeout(Duration::from_secs(1), &mut wait_fut)
+                .await
+                .expect("blocked capacity wait must be cancelled")
+        );
+        drop(wait_fut);
+
+        let (client, mut server) = tokio::io::duplex(64 * 1024);
+        let drop_signal = Arc::new(AtomicBool::new(false));
+        let streams: Arc<[StreamKind]> = Arc::from(vec![depth_stream(ti)]);
+        let adapter = SessionTestAdapter {
+            transport: Some(WsTransport::from_duplex(client)),
+            events: saturated_critical_events(ti, EVENT_QUEUE_CAPACITY),
+            heartbeat_policy: HeartbeatPolicy::server_driven(Duration::from_secs(30)),
+            _drop_signal: DropSignalGuard(Arc::clone(&drop_signal)),
+        };
+        let stream = WsSession::new(streams).run(adapter);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!drop_signal.load(Ordering::SeqCst));
+
+        drop(stream);
+        let wait_drop = async {
+            while !drop_signal.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(2), wait_drop)
+            .await
+            .expect("session task must exit when ChannelStream is dropped");
+
+        let mut buf = [0u8; 16];
+        let closed = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                match server.read(&mut buf).await {
+                    Ok(0) | Err(_) => break true,
+                    Ok(_) => continue,
+                }
+            }
+        })
+        .await
+        .expect("io task must close the transport");
+        assert!(closed);
+    }
+
+    #[test]
+    fn payload_memory_bounds_enforce_book_delta_levels_and_truncate_disconnect_reasons() {
+        let capacity = 4;
+        let (mut tx, mut rx) = event_channel_with_capacity(capacity);
+        let ti = ticker_info("AAAUSDT");
+        let oversized =
+            book_delta_with_levels(ti, 1, 100, MAX_QUEUED_BOOK_DELTA_LEVELS.saturating_add(1));
+        assert_eq!(tx.send(oversized), SendOutcome::Delivered);
+        assert_eq!(tx.stats().high_water_mark, 1);
+
+        assert_eq!(
+            tx.send(book_delta_with_levels(ti, 2, 250, 1)),
+            SendOutcome::Overflow
+        );
+        let stats = tx.stats();
+        assert_eq!(stats.overflow_resyncs, 1);
+        assert_eq!(stats.orderflow_gaps, 1);
+        assert!(stats.high_water_mark <= capacity);
+
+        let events = drain_events(&mut rx);
+        assert_eq!(events.len(), 1);
+        assert!(matches!(
+            &events[0],
+            Event::OrderFlow(OrderFlowEvent::Quality {
+                ticker_info,
+                at,
+                quality: OrderFlowDataQuality::Gap,
+            }) if *ticker_info == ti && *at == UnixMs::new(250)
+        ));
+
+        let (mut tx, mut rx) = event_channel_with_capacity(2);
+        let streams: Arc<[StreamKind]> = Arc::from(vec![depth_stream(ti)]);
+        let long_reason = "é".repeat(MAX_DISCONNECT_REASON_CHARS + 50);
+        assert_eq!(
+            tx.send(Event::Disconnected(Arc::clone(&streams), long_reason)),
+            SendOutcome::Delivered
+        );
+        let events = drain_events(&mut rx);
+        assert_eq!(events.len(), 1);
+        let expected_reason = format!("{} (truncated)", "é".repeat(MAX_DISCONNECT_REASON_CHARS));
+        match &events[0] {
+            Event::Disconnected(actual_streams, reason) => {
+                assert_eq!(actual_streams.as_ref(), streams.as_ref());
+                assert_eq!(reason, &expected_reason);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn stalled_event_consumer_does_not_block_heartbeats_indefinitely() {
+        let ti = ticker_info("AAAUSDT");
+        let (transport, mut peer) = session_duplex_transport();
+        let drop_signal = Arc::new(AtomicBool::new(false));
+        let capacity = 4;
+        let critical_send_timeout = Duration::from_millis(150);
+        let adapter = SessionTestAdapter {
+            transport: Some(transport),
+            events: saturated_critical_events(ti, capacity),
+            heartbeat_policy: HeartbeatPolicy::periodic_text(
+                b"PING",
+                Duration::from_millis(20),
+                Duration::from_secs(5),
+            ),
+            _drop_signal: DropSignalGuard(Arc::clone(&drop_signal)),
+        };
+        let streams: Arc<[StreamKind]> = Arc::from(vec![depth_stream(ti)]);
+        let mut stream =
+            WsSession::new(streams).run_with_test_limits(adapter, capacity, critical_send_timeout);
+
+        tokio::time::timeout(Duration::from_millis(500), peer.next_ping())
+            .await
+            .expect("heartbeat must be sent while the consumer is stalled");
+
+        let closed = tokio::time::timeout(Duration::from_secs(2), async {
+            let mut noop = |_frame: Frame<'_>| std::future::ready(Ok::<(), std::io::Error>(()));
+            loop {
+                if peer.reader.read_frame(&mut noop).await.is_err() {
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(
+            closed.is_ok(),
+            "connection must disconnect after the bounded critical send timeout"
+        );
+
+        let mut drained = Vec::with_capacity(capacity);
+        for _ in 0..capacity {
+            let event = tokio::time::timeout(Duration::from_secs(1), stream.next())
+                .await
+                .expect("queued critical event timeout")
+                .expect("session stream closed before queued events drained");
+            drained.push(event);
+        }
+        assert_eq!(drained.len(), capacity);
+        let trailing = tokio::time::timeout(Duration::from_secs(1), stream.next())
+            .await
+            .expect("trailing disconnect event timeout");
+        match trailing {
+            Some(Event::Disconnected(_, reason)) => {
+                assert_eq!(reason, EVENT_QUEUE_OVERFLOW_REASON);
+            }
+            other => panic!("expected overflow disconnect, got {other:?}"),
+        }
+
+        drop(stream);
+        let wait_drop = async {
+            while !drop_signal.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(2), wait_drop)
+            .await
+            .expect("session task must exit after ChannelStream drop");
     }
 
     const WS_BENCH_MARKETS: [&str; 8] = [
