@@ -66,11 +66,20 @@ jobs:
       - name: Cargo clippy
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
+      - name: Cargo clippy (default features)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
       - name: Run all tests
         run: cargo test --workspace --all-targets --all-features --locked
 
+      - name: Run all tests (default features)
+        run: cargo test --workspace --all-targets --locked
+
       - name: Run doctests
         run: cargo test --workspace --doc --all-features --locked
+
+      - name: Run doctests (default features)
+        run: cargo test --workspace --doc --locked
 
       - name: Validate bundled indicator sources
         run: cargo run --locked -p flowsurface-indicator-engine --bin flowsurface-indicator -- test data/indicators/sources --namespace core
