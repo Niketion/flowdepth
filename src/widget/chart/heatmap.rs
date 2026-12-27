@@ -488,6 +488,16 @@ impl HeatmapShader {
         }
     }
 
+    pub fn mark_depth_discontinuity(&mut self) {
+        self.depth_history.mark_discontinuity();
+        self.depth_grid.mark_discontinuity();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn depth_discontinuities(&self) -> &[(UnixMs, UnixMs)] {
+        self.depth_history.discontinuities()
+    }
+
     pub fn sync_live_trades(
         &mut self,
         store: &data::TickerStore,

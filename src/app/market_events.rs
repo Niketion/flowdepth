@@ -114,6 +114,24 @@ pub(crate) fn handle_ws_event(app: &mut Flowsurface, event: exchange::Event) -> 
                     event: msg,
                 })
         }
+        exchange::Event::DepthDiscontinuous {
+            stream,
+            time,
+            depth,
+            reason,
+        } => {
+            log::trace!(
+                "WS DepthDiscontinuous | stream={} update_t={} reason={reason:?} routed=true",
+                crate::connector::fetcher::format_stream(&stream),
+                crate::connector::fetcher::format_time_short(time)
+            );
+            app.active_dashboard_mut()
+                .ingest_depth_discontinuous(&stream, time, &depth, reason, main_window_id)
+                .map(move |msg| Message::Dashboard {
+                    layout_id: None,
+                    event: msg,
+                })
+        }
         exchange::Event::TradesReceived(stream, update_t, buffer) => {
             let now = exchange::UnixMs::now();
             let first_trade_t = buffer.first().map(|trade| trade.time);

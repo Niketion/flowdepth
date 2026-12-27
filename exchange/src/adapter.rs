@@ -661,11 +661,23 @@ impl Exchange {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DepthDiscontinuityReason {
+    Coalesced,
+    Resynced,
+}
+
 #[derive(Debug, Clone)]
 pub enum Event {
     Connected(Arc<[StreamKind]>),
     Disconnected(Arc<[StreamKind]>, String),
     DepthReceived(StreamKind, UnixMs, Arc<Depth>),
+    DepthDiscontinuous {
+        stream: StreamKind,
+        time: UnixMs,
+        depth: Arc<Depth>,
+        reason: DepthDiscontinuityReason,
+    },
     TradesReceived(StreamKind, UnixMs, Box<[Trade]>),
     KlineReceived(StreamKind, Kline),
     /// Normalized non-trade events used by order-flow consumers. These do not replace the

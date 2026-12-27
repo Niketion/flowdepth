@@ -38,6 +38,7 @@ pub struct GridRing {
     dirty_cols: BTreeSet<u32>,
     block_max_bid: Vec<u32>,
     block_max_ask: Vec<u32>,
+    pending_discontinuity: bool,
 }
 
 impl Default for GridRing {
@@ -64,7 +65,13 @@ impl GridRing {
             dirty_cols: BTreeSet::new(),
             block_max_bid: Vec::new(),
             block_max_ask: Vec::new(),
+            pending_discontinuity: false,
         }
+    }
+
+    /// Marks the next accepted snapshot as discontinuous from earlier history.
+    pub fn mark_discontinuity(&mut self) {
+        self.pending_discontinuity = true;
     }
 
     pub fn bids_len(&self) -> usize {
@@ -358,7 +365,20 @@ impl GridRing {
             return;
         }
 
-        self.advance_and_fill_columns(bucket);
+        let mut cleared_gap_columns = false;
+        if self.pending_discontinuity {
+            self.pending_discontinuity = false;
+            if let Some(prev_bucket) = prev_bucket_opt
+                && bucket > prev_bucket
+            {
+                self.clear_gap_columns(prev_bucket, bucket);
+                self.last_bucket = Some(bucket);
+                cleared_gap_columns = true;
+            }
+        }
+        if !cleared_gap_columns {
+            self.advance_and_fill_columns(bucket);
+        }
 
         self.clear_column(x);
         self.scatter_side(
@@ -386,7 +406,7 @@ impl GridRing {
             order_size_filter,
         );
 
-        if let Some(prev_bucket) = prev_bucket_opt {
+        if !cleared_gap_columns && let Some(prev_bucket) = prev_bucket_opt {
             let jump = bucket - prev_bucket;
             if jump > 1 && jump <= self.tex_w as i64 {
                 self.retain_current_presence_in_carried_gap(prev_bucket, bucket, x);
@@ -799,6 +819,21 @@ impl GridRing {
         }
     }
 
+    fn clear_gap_columns(&mut self, prev_bucket: i64, new_bucket: i64) {
+        let w = self.tex_w as i64;
+        if w == 0 {
+            return;
+        }
+        if new_bucket - prev_bucket > w {
+            self.clear_all();
+            return;
+        }
+        for bucket in (prev_bucket + 1)..new_bucket {
+            let x = (bucket.rem_euclid(w)) as u32;
+            self.clear_column(x);
+        }
+    }
+
     fn clear_column(&mut self, x: u32) {
         let w = self.tex_w as usize;
         let x_usize = x as usize;
@@ -1043,6 +1078,106 @@ mod upload_tests {
             panic!("expected recovery snapshot");
         };
         assert_eq!((bid[1], ask[2]), (700, 900));
+    }
+
+    fn depth_with_bid(qty: f64) -> Depth {
+        let mut bids = std::collections::BTreeMap::new();
+        bids.insert(Price::from_f64(100.0), Qty::from_f64(qty));
+        Depth {
+            bids,
+            asks: std::collections::BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn discontinuity_clears_gap_columns_instead_of_carrying_liquidity() {
+        let mut grid = GridRing {
+            horizon_buckets: 16,
+            tex_h: 2,
+            ..GridRing::new()
+        };
+        grid.ensure_layout(500);
+        let step = PriceStep {
+            units: Price::from_f64(0.01).units,
+        };
+        let anchor = Price::from_f64(100.0);
+        let row = 16usize;
+
+        grid.ingest_snapshot(
+            &depth_with_bid(5.0),
+            10 * 500,
+            step,
+            1.0,
+            anchor,
+            1,
+            &MarketKind::Spot,
+            false,
+            0.0,
+        );
+        assert_eq!(grid.get_bid(row + 10), Some(5));
+
+        // A normal continuous jump carries the previous column forward.
+        grid.ingest_snapshot(
+            &depth_with_bid(7.0),
+            12 * 500,
+            step,
+            1.0,
+            anchor,
+            1,
+            &MarketKind::Spot,
+            false,
+            0.0,
+        );
+        assert_eq!(grid.get_bid(row + 11), Some(5));
+        assert_eq!(grid.get_bid(row + 12), Some(7));
+
+        grid.mark_discontinuity();
+        // Late out-of-order snapshots are ignored without consuming the mark.
+        grid.ingest_snapshot(
+            &depth_with_bid(99.0),
+            11 * 500,
+            step,
+            1.0,
+            anchor,
+            1,
+            &MarketKind::Spot,
+            false,
+            0.0,
+        );
+        assert_eq!(grid.get_bid(row + 11), Some(5));
+        assert!(grid.pending_discontinuity);
+
+        grid.ingest_snapshot(
+            &depth_with_bid(9.0),
+            15 * 500,
+            step,
+            1.0,
+            anchor,
+            1,
+            &MarketKind::Spot,
+            false,
+            0.0,
+        );
+        assert!(!grid.pending_discontinuity);
+        assert_eq!(grid.get_bid(row + 13), Some(0));
+        assert_eq!(grid.get_bid(row + 14), Some(0));
+        assert_eq!(grid.get_bid(row + 15), Some(9));
+        assert_eq!(grid.last_bucket, Some(15));
+
+        grid.mark_discontinuity();
+        grid.ingest_snapshot(
+            &depth_with_bid(11.0),
+            15 * 500,
+            step,
+            1.0,
+            anchor,
+            1,
+            &MarketKind::Spot,
+            false,
+            0.0,
+        );
+        assert!(!grid.pending_discontinuity);
+        assert_eq!(grid.get_bid(row + 15), Some(11));
     }
 
     #[test]

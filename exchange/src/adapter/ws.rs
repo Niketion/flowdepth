@@ -13,7 +13,11 @@
 //! channels: every event is delivered in FIFO order with no coalescing, drops,
 //! or overflow.
 
+#[cfg(not(feature = "unbounded-channel"))]
+use crate::adapter::DepthDiscontinuityReason;
 use crate::adapter::{AdapterError, Event, StreamKind};
+#[cfg(not(feature = "unbounded-channel"))]
+use crate::depth::Depth;
 use crate::proxy::{Proxy, ProxyStream};
 use crate::unit::qty::QtyNormalization;
 use crate::{Ticker, TickerInfo, Trade, UnixMs};
@@ -226,6 +230,7 @@ fn is_replaceable_data_event(event: &Event) -> bool {
     matches!(
         event,
         Event::DepthReceived(_, _, _)
+            | Event::DepthDiscontinuous { .. }
             | Event::KlineReceived(_, _)
             | Event::TradesReceived(_, _, _)
             | Event::OrderFlowTrades(_)
@@ -240,6 +245,7 @@ fn event_affects_ticker(event: &Event, ticker_info: TickerInfo) -> bool {
             .iter()
             .any(|stream| stream.ticker_info() == ticker_info),
         Event::DepthReceived(stream, _, _)
+        | Event::DepthDiscontinuous { stream, .. }
         | Event::KlineReceived(stream, _)
         | Event::TradesReceived(stream, _, _) => stream.ticker_info() == ticker_info,
         Event::OrderFlow(orderflow) => orderflow.ticker_info() == ticker_info,
@@ -780,21 +786,14 @@ impl EventQueueState {
     fn push_data(&mut self, event: Event) -> SendOutcome {
         match event {
             Event::DepthReceived(stream, update_t, depth) => {
-                let event = Event::DepthReceived(stream, update_t, depth);
-                if let Some(pos) = self.find_in_segment(
-                    |existing| matches!(existing, Event::DepthReceived(s, _, _) if *s == stream),
-                ) {
-                    self.replace_at(pos, event);
-                    self.stats.coalesced_depth = self.stats.coalesced_depth.saturating_add(1);
-                    SendOutcome::Coalesced
-                } else if self.is_full() {
-                    self.record_overflow();
-                    SendOutcome::Overflow
-                } else {
-                    self.push_back_counted(event);
-                    SendOutcome::Delivered
-                }
+                self.push_depth_event(stream, update_t, depth, None)
             }
+            Event::DepthDiscontinuous {
+                stream,
+                time,
+                depth,
+                reason,
+            } => self.push_depth_event(stream, time, depth, Some(reason)),
             Event::KlineReceived(stream, kline) => {
                 let kline_time = kline.time;
                 let event = Event::KlineReceived(stream, kline);
@@ -849,6 +848,62 @@ impl EventQueueState {
             Event::OrderFlow(orderflow) => self.push_orderflow(orderflow),
             Event::OrderFlowTrades(batch) => self.push_orderflow_trades(batch),
             _ => unreachable!("critical event must use try_push_critical"),
+        }
+    }
+
+    fn push_depth_event(
+        &mut self,
+        stream: StreamKind,
+        time: UnixMs,
+        depth: Arc<Depth>,
+        incoming_reason: Option<DepthDiscontinuityReason>,
+    ) -> SendOutcome {
+        if let Some(pos) = self.find_in_segment(|existing| match existing {
+            Event::DepthReceived(s, _, _) | Event::DepthDiscontinuous { stream: s, .. } => {
+                *s == stream
+            }
+            _ => false,
+        }) {
+            let existing_resynced = matches!(
+                &self.queue[pos],
+                Event::DepthDiscontinuous {
+                    reason: DepthDiscontinuityReason::Resynced,
+                    ..
+                }
+            );
+            let incoming_resynced =
+                matches!(incoming_reason, Some(DepthDiscontinuityReason::Resynced));
+            let reason = if existing_resynced || incoming_resynced {
+                DepthDiscontinuityReason::Resynced
+            } else {
+                DepthDiscontinuityReason::Coalesced
+            };
+            self.replace_at(
+                pos,
+                Event::DepthDiscontinuous {
+                    stream,
+                    time,
+                    depth,
+                    reason,
+                },
+            );
+            self.stats.coalesced_depth = self.stats.coalesced_depth.saturating_add(1);
+            SendOutcome::Coalesced
+        } else if self.is_full() {
+            self.record_overflow();
+            SendOutcome::Overflow
+        } else {
+            let event = match incoming_reason {
+                Some(reason) => Event::DepthDiscontinuous {
+                    stream,
+                    time,
+                    depth,
+                    reason,
+                },
+                None => Event::DepthReceived(stream, time, depth),
+            };
+            self.push_back_counted(event);
+            SendOutcome::Delivered
         }
     }
 
@@ -3189,10 +3244,16 @@ mod bounded_tests {
         let events = drain_events(&mut rx);
         assert_eq!(events.len(), 4);
         match &events[0] {
-            Event::DepthReceived(stream, time, depth) => {
+            Event::DepthDiscontinuous {
+                stream,
+                time,
+                depth,
+                reason,
+            } => {
                 assert_eq!(*stream, stream_a);
                 assert_eq!(*time, UnixMs::new(2));
                 assert!(Arc::ptr_eq(depth, &a2));
+                assert_eq!(*reason, DepthDiscontinuityReason::Coalesced);
             }
             other => panic!("unexpected event: {other:?}"),
         }
@@ -3206,10 +3267,97 @@ mod bounded_tests {
         }
         assert!(matches!(&events[2], Event::Connected(_)));
         match &events[3] {
-            Event::DepthReceived(stream, time, depth) => {
+            Event::DepthDiscontinuous {
+                stream,
+                time,
+                depth,
+                reason,
+            } => {
                 assert_eq!(*stream, stream_a);
                 assert_eq!(*time, UnixMs::new(4));
                 assert!(Arc::ptr_eq(depth, &a4));
+                assert_eq!(*reason, DepthDiscontinuityReason::Coalesced);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn depth_discontinuity_coalescing_preserves_resynced_and_bounds_slots() {
+        let capacity = 2;
+        let (mut tx, mut rx) = event_channel_with_capacity(capacity);
+        let stream_a = depth_stream(ticker_info("AAAUSDT"));
+        let stream_b = depth_stream(ticker_info("BBBUSDT"));
+        let a1 = depth_with_bid(100.0);
+        let a2 = depth_with_bid(101.0);
+        let a3 = depth_with_bid(102.0);
+        let b1 = depth_with_bid(200.0);
+        let b2 = depth_with_bid(201.0);
+
+        assert_eq!(
+            tx.send(depth_event(stream_a, 1, &a1)),
+            SendOutcome::Delivered
+        );
+        // A resynced discontinuity coalesced onto a plain depth event keeps Resynced.
+        assert_eq!(
+            tx.send(Event::DepthDiscontinuous {
+                stream: stream_a,
+                time: UnixMs::new(2),
+                depth: Arc::clone(&a2),
+                reason: DepthDiscontinuityReason::Resynced,
+            }),
+            SendOutcome::Coalesced
+        );
+        // A non-coalesced discontinuity is delivered verbatim with its reason.
+        assert_eq!(
+            tx.send(Event::DepthDiscontinuous {
+                stream: stream_b,
+                time: UnixMs::new(1),
+                depth: Arc::clone(&b1),
+                reason: DepthDiscontinuityReason::Resynced,
+            }),
+            SendOutcome::Delivered
+        );
+        // A plain depth event coalesced onto a resynced discontinuity keeps Resynced.
+        assert_eq!(
+            tx.send(depth_event(stream_b, 2, &b2)),
+            SendOutcome::Coalesced
+        );
+        // Further coalescing keeps Resynced and uses no extra slots.
+        assert_eq!(
+            tx.send(depth_event(stream_a, 3, &a3)),
+            SendOutcome::Coalesced
+        );
+        assert!(tx.stats().high_water_mark <= capacity);
+        assert_eq!(tx.stats().coalesced_depth, 3);
+
+        let events = drain_events(&mut rx);
+        assert_eq!(events.len(), 2);
+        match &events[0] {
+            Event::DepthDiscontinuous {
+                stream,
+                time,
+                depth,
+                reason,
+            } => {
+                assert_eq!(*stream, stream_a);
+                assert_eq!(*time, UnixMs::new(3));
+                assert!(Arc::ptr_eq(depth, &a3));
+                assert_eq!(*reason, DepthDiscontinuityReason::Resynced);
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+        match &events[1] {
+            Event::DepthDiscontinuous {
+                stream,
+                time,
+                depth,
+                reason,
+            } => {
+                assert_eq!(*stream, stream_b);
+                assert_eq!(*time, UnixMs::new(2));
+                assert!(Arc::ptr_eq(depth, &b2));
+                assert_eq!(*reason, DepthDiscontinuityReason::Resynced);
             }
             other => panic!("unexpected event: {other:?}"),
         }
@@ -4958,6 +5106,14 @@ mod unbounded_tests {
         let reconnect = reconnect_event(ti, 52);
         assert_eq!(tx.send(reconnect.clone()), SendOutcome::Delivered);
         expected.push(reconnect);
+        let discontinuous = Event::DepthDiscontinuous {
+            stream: stream_d,
+            time: UnixMs::new(101),
+            depth: depth_with_bid(99.0),
+            reason: crate::adapter::DepthDiscontinuityReason::Resynced,
+        };
+        assert_eq!(tx.send(discontinuous.clone()), SendOutcome::Delivered);
+        expected.push(discontinuous);
         let connected = Event::Connected(Arc::from(vec![stream_d]));
         assert_eq!(tx.send(connected.clone()), SendOutcome::Delivered);
         expected.push(connected);

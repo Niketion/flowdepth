@@ -83,6 +83,12 @@ impl MarketData {
         self.store.stream_disconnected(stream);
     }
 
+    pub fn mark_depth_discontinuity(&mut self, stream: &StreamKind) {
+        if let Some(subscription) = DepthSubscription::from_stream(stream) {
+            self.store.mark_depth_discontinuity(subscription);
+        }
+    }
+
     pub fn insert_depth(&mut self, stream: &StreamKind, update_t: UnixMs, depth: Arc<Depth>) {
         if let Some(subscription) = DepthSubscription::from_stream(stream) {
             self.store.insert_depth(subscription, depth, update_t);

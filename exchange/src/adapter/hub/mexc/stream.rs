@@ -1,7 +1,7 @@
 use crate::{
     Event, Kline, Price, PushFrequency, Ticker, TickerInfo, Timeframe, Trade, Volume,
     adapter::{
-        MarketKind, StreamKind, StreamTicksize,
+        DepthDiscontinuityReason, MarketKind, StreamKind, StreamTicksize,
         depth_sync::{DepthDiffOutcome, DepthSyncMachine, DepthSyncPolicy, SnapshotPoll},
         hub::{HeartbeatPolicy, TradeBuffer, WsAdapter, WsSession, WsTransport},
         timeframe_parse::mexc_interval,
@@ -350,6 +350,22 @@ struct DepthAdapter {
     sync_machine: DepthSyncMachine<MexcDepthPolicy>,
 }
 
+impl DepthAdapter {
+    fn depth_event(&mut self, time: crate::UnixMs) -> Event {
+        let depth = self.sync_machine.current.depth.clone();
+        if self.sync_machine.take_resynced() {
+            Event::DepthDiscontinuous {
+                stream: self.stream,
+                time,
+                depth,
+                reason: DepthDiscontinuityReason::Resynced,
+            }
+        } else {
+            Event::DepthReceived(self.stream, time, depth)
+        }
+    }
+}
+
 impl WsAdapter for DepthAdapter {
     fn heartbeat_policy(&self) -> HeartbeatPolicy {
         MEXC_HEARTBEAT
@@ -402,11 +418,7 @@ impl WsAdapter for DepthAdapter {
                 last_applied,
             } => {
                 let snapshot_time = last_applied.unwrap_or_else(|| snapshot_time.as_u64());
-                events.push(Event::DepthReceived(
-                    self.stream,
-                    snapshot_time.into(),
-                    self.sync_machine.current.depth.clone(),
-                ));
+                events.push(self.depth_event(snapshot_time.into()));
             }
             SnapshotPoll::Pending | SnapshotPoll::Resync => {}
         }
@@ -443,11 +455,7 @@ impl WsAdapter for DepthAdapter {
                 self.qty_norm,
                 crate::UnixMs::now(),
             )? {
-                events.push(Event::DepthReceived(
-                    self.stream,
-                    update_time.into(),
-                    self.sync_machine.current.depth.clone(),
-                ));
+                events.push(self.depth_event(update_time.into()));
             }
         }
 
@@ -469,11 +477,7 @@ impl WsAdapter for DepthAdapter {
                 last_applied,
             }) => {
                 let snapshot_time = last_applied.unwrap_or_else(|| snapshot_time.as_u64());
-                vec![Event::DepthReceived(
-                    self.stream,
-                    snapshot_time.into(),
-                    self.sync_machine.current.depth.clone(),
-                )]
+                vec![self.depth_event(snapshot_time.into())]
             }
             Ok(SnapshotPoll::Pending | SnapshotPoll::Resync) => Vec::new(),
             Err(error) => {

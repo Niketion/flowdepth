@@ -745,6 +745,10 @@ impl TickerStore {
         Some((stored.latest.clone(), stored.last().seq, stored.last().time))
     }
 
+    pub fn mark_depth_discontinuity(&mut self, subscription: DepthSubscription) {
+        self.break_depth_coverage(subscription);
+    }
+
     pub(super) fn break_depth_coverage(&mut self, subscription: DepthSubscription) {
         if let Some(stored) = self
             .entries

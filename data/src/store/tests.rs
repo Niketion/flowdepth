@@ -333,7 +333,7 @@ fn depth_snapshot_preserves_following_discontinuity() {
         .bids
         .insert(Price::from_f64(100.0), Qty::from_f64(1.0));
     store.insert_depth(subscription, Arc::new(depth.clone()), UnixMs::new(1_000));
-    store.break_depth_coverage(subscription);
+    store.mark_depth_discontinuity(subscription);
     depth
         .bids
         .insert(Price::from_f64(100.0), Qty::from_f64(2.0));

@@ -5,7 +5,7 @@ use crate::orderflow::{
 use crate::{
     Event, Kline, Price, PushFrequency, Ticker, TickerInfo, Trade, UnixMs, Volume,
     adapter::{
-        MarketKind, StreamKind, StreamTicksize,
+        DepthDiscontinuityReason, MarketKind, StreamKind, StreamTicksize,
         depth_sync::{DepthDiffOutcome, DepthSyncMachine, DepthSyncPolicy, SnapshotPoll},
         hub::{HeartbeatPolicy, TradeBuffer, WsAdapter, WsSession, WsTransport},
     },
@@ -875,11 +875,18 @@ impl WsAdapter for DepthAdapter {
                 if self.market == MarketKind::LinearPerps {
                     events.push(Event::OrderFlow(OrderFlowEvent::BookDelta(delta)));
                 }
-                events.push(Event::DepthReceived(
-                    self.stream,
-                    time.into(),
-                    self.sync_machine.current.depth.clone(),
-                ));
+                let depth = self.sync_machine.current.depth.clone();
+                let time: UnixMs = time.into();
+                if self.sync_machine.take_resynced() {
+                    events.push(Event::DepthDiscontinuous {
+                        stream: self.stream,
+                        time,
+                        depth,
+                        reason: DepthDiscontinuityReason::Resynced,
+                    });
+                } else {
+                    events.push(Event::DepthReceived(self.stream, time, depth));
+                }
             }
             if self.market == MarketKind::LinearPerps && self.sync_machine.take_gap() {
                 events.push(Event::OrderFlow(OrderFlowEvent::Quality {
@@ -915,6 +922,8 @@ struct BinanceDepthPolicy {
     handle: BinanceHandle,
     ticker: Ticker,
     prev_id: u64,
+    #[cfg(test)]
+    next_snapshot: Option<oneshot::Receiver<Result<DepthPayload, AdapterError>>>,
 }
 
 impl BinanceDepthPolicy {
@@ -923,6 +932,8 @@ impl BinanceDepthPolicy {
             handle,
             ticker,
             prev_id: 0,
+            #[cfg(test)]
+            next_snapshot: None,
         }
     }
 }
@@ -932,6 +943,10 @@ impl DepthSyncPolicy for BinanceDepthPolicy {
     type Applied = (u64, BookDeltaEvent);
 
     fn fetch_snapshot(&mut self) -> oneshot::Receiver<Result<DepthPayload, AdapterError>> {
+        #[cfg(test)]
+        if let Some(receiver) = self.next_snapshot.take() {
+            return receiver;
+        }
         let handle = self.handle.clone();
         let ticker = self.ticker;
         let (tx, rx) = oneshot::channel();
@@ -1568,5 +1583,129 @@ mod tests {
             ),
             ApplyDepthResult::NeedsResync(_)
         ));
+    }
+
+    fn ready_snapshot(
+        last_update_id: u64,
+        time_ms: u64,
+    ) -> oneshot::Receiver<Result<DepthPayload, AdapterError>> {
+        let (tx, rx) = oneshot::channel();
+        let _ = tx.send(Ok(DepthPayload {
+            last_update_id,
+            time: time_ms.into(),
+            bids: vec![DeOrder {
+                price: 65_000.0,
+                qty: 1.0,
+            }],
+            asks: vec![DeOrder {
+                price: 65_000.1,
+                qty: 1.0,
+            }],
+        }));
+        rx
+    }
+
+    #[tokio::test]
+    async fn mid_session_gap_resync_emits_depth_discontinuous_reason_resynced() {
+        let ticker_info = ticker_info();
+        let qty_norm = QtyNormalization::with_raw_qty_unit(
+            false,
+            ticker_info,
+            raw_qty_unit_from_market_type(MarketKind::LinearPerps),
+        );
+        let stream = StreamKind::Depth {
+            ticker_info,
+            depth_aggr: StreamTicksize::Client,
+            push_freq: PushFrequency::ServerDefault,
+        };
+        let handle = BinanceHandle::new(reqwest::Client::new(), None).expect("binance handle");
+        let mut adapter = DepthAdapter {
+            handle: handle.clone(),
+            market: MarketKind::LinearPerps,
+            ticker_info,
+            qty_norm,
+            stream,
+            ws_stream: "btcusdt@depth@100ms".to_string(),
+            proxy_cfg: None,
+            sync_machine: DepthSyncMachine::new(BinanceDepthPolicy::new(
+                handle,
+                ticker_info.ticker,
+            )),
+        };
+
+        adapter.sync_machine.policy_mut().next_snapshot =
+            Some(ready_snapshot(101, 1_720_000_000_000));
+        let _ = adapter.on_connected().await;
+        adapter
+            .poll_snapshot_events(UnixMs::new(1_720_000_000_050))
+            .expect("initial snapshot installed");
+
+        let continuous = include_bytes!("../../../../tests/fixtures/binance_diff_depth.json");
+        let events = adapter.on_text(continuous).await.expect("continuous diff");
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::DepthReceived(event_stream, time, _)
+                if *event_stream == stream && *time == UnixMs::new(1_720_000_000_098)
+        )));
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::DepthDiscontinuous { .. }))
+        );
+
+        adapter.sync_machine.policy_mut().next_snapshot =
+            Some(ready_snapshot(200, 1_720_000_000_300));
+        let gap_payload = include_bytes!("../../../../tests/fixtures/binance_depth_gap.json");
+        let gap_events = adapter.on_text(gap_payload).await.expect("gap diff");
+        assert!(!gap_events.iter().any(|event| matches!(
+            event,
+            Event::DepthReceived(..) | Event::DepthDiscontinuous { .. }
+        )));
+        assert!(gap_events.iter().any(|event| matches!(
+            event,
+            Event::OrderFlow(OrderFlowEvent::Quality {
+                quality: OrderFlowDataQuality::Gap,
+                ..
+            })
+        )));
+
+        let resync_payload = br#"{"stream":"btcusdt@depth@100ms","data":{"e":"depthUpdate","E":1720000000500,"T":1720000000498,"s":"BTCUSDT","U":201,"u":201,"pu":200,"b":[["65000.0","1.500"]],"a":[]}}"#;
+        let events = adapter
+            .on_text(resync_payload)
+            .await
+            .expect("post-resync diff");
+        let discontinuous = events
+            .iter()
+            .find_map(|event| match event {
+                Event::DepthDiscontinuous {
+                    stream: event_stream,
+                    time,
+                    reason,
+                    ..
+                } => Some((*event_stream, *time, *reason)),
+                _ => None,
+            })
+            .expect("first post-resync depth snapshot must be discontinuous");
+        assert_eq!(discontinuous.0, stream);
+        assert_eq!(discontinuous.1, UnixMs::new(1_720_000_000_498));
+        assert_eq!(discontinuous.2, DepthDiscontinuityReason::Resynced);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::DepthReceived(..)))
+        );
+
+        let next_payload = br#"{"stream":"btcusdt@depth@100ms","data":{"e":"depthUpdate","E":1720000000600,"T":1720000000598,"s":"BTCUSDT","U":202,"u":202,"pu":201,"b":[["65000.0","1.600"]],"a":[]}}"#;
+        let events = adapter.on_text(next_payload).await.expect("next diff");
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::DepthReceived(event_stream, time, _)
+                if *event_stream == stream && *time == UnixMs::new(1_720_000_000_598)
+        )));
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::DepthDiscontinuous { .. }))
+        );
     }
 }

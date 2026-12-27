@@ -86,6 +86,7 @@ pub(crate) struct DepthSyncMachine<P: DepthSyncPolicy> {
     pending: VecDeque<P::Diff>,
     pub(crate) current: LocalDepthCache,
     gap_detected: bool,
+    resynced: bool,
 }
 
 impl<P: DepthSyncPolicy> DepthSyncMachine<P> {
@@ -96,6 +97,7 @@ impl<P: DepthSyncPolicy> DepthSyncMachine<P> {
             pending: VecDeque::new(),
             current: LocalDepthCache::default(),
             gap_detected: false,
+            resynced: false,
         }
     }
 
@@ -109,6 +111,17 @@ impl<P: DepthSyncPolicy> DepthSyncMachine<P> {
     /// Returns and clears the gap flag set since the last call.
     pub(crate) fn take_gap(&mut self) -> bool {
         std::mem::take(&mut self.gap_detected)
+    }
+
+    /// Returns and clears whether a mid-session sequence gap triggered a resync
+    /// that has not yet been reported to downstream depth consumers.
+    pub(crate) fn take_resynced(&mut self) -> bool {
+        std::mem::take(&mut self.resynced)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn policy_mut(&mut self) -> &mut P {
+        &mut self.policy
     }
 
     /// Applies a live diff, or buffers it while a snapshot is pending.
@@ -133,6 +146,7 @@ impl<P: DepthSyncPolicy> DepthSyncMachine<P> {
             DepthDiffOutcome::NeedsResync { reason, diff } => {
                 log::warn!("{reason}");
                 self.gap_detected = true;
+                self.resynced = true;
                 self.pending.clear();
                 self.pending.push_back(diff);
                 self.begin_resync();
@@ -198,6 +212,7 @@ impl<P: DepthSyncPolicy> DepthSyncMachine<P> {
                 DepthDiffOutcome::NeedsResync { reason, .. } => {
                     log::warn!("{reason}");
                     self.gap_detected = true;
+                    self.resynced = true;
                     self.pending = pending_iter.collect();
                     self.begin_resync();
                     return Ok(SnapshotPoll::Resync);
