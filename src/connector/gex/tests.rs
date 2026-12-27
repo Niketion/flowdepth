@@ -1,6 +1,9 @@
+use super::coordinator::{
+    CACHE_LOAD_MAX_ATTEMPTS, CACHE_LOAD_RETRY_BASE_MS, CACHE_LOAD_RETRY_MAX_MS, CacheLoadState,
+};
 use super::persistence::load_persistent_snapshots;
 use super::*;
-use crate::connector::persistent_cache::GexHistoryCacheRead;
+use crate::connector::persistent_cache::{CacheReadError, GexHistoryCacheRead};
 use data::chart::gex::{
     Config, GexExpiryFilter, GexFreshness, GexGammaSource, GexScenarioResolution, GexSignModel,
     GexSnapshot, calculate_gex_at,
@@ -1280,7 +1283,7 @@ fn async_cache_loads_are_epoch_gated_across_persistent_invalidation() {
 
     let _ = value.history(OptionsUnderlying::Btc, &config, 60, now);
     let _ = value.proxy_history(OptionsUnderlying::Btc, now);
-    let requests = value.take_cache_load_requests();
+    let requests = value.take_cache_load_requests(now);
     let (old_history_epoch, old_history_cache_epoch) = requests
         .iter()
         .find_map(|request| match request {
@@ -1311,22 +1314,24 @@ fn async_cache_loads_are_epoch_gated_across_persistent_invalidation() {
         key,
         epoch: old_history_epoch,
         cache_epoch: old_history_cache_epoch,
-        report: GexHistoryCacheRead {
-            snapshots: vec![pre_invalidation_snapshot.clone()],
-            ..GexHistoryCacheRead::default()
-        },
-        legacy_report: GexHistoryCacheRead::default(),
+        result: Ok((
+            GexHistoryCacheRead {
+                snapshots: vec![pre_invalidation_snapshot.clone()],
+                ..GexHistoryCacheRead::default()
+            },
+            GexHistoryCacheRead::default(),
+        )),
     };
     let stale_proxy_result = GexCacheLoadResult::ProxyHistory {
         underlying: OptionsUnderlying::Btc,
         epoch: old_proxy_epoch,
         cache_epoch: old_proxy_cache_epoch,
-        points: vec![proxy_point(now.as_u64() as i64, 10.0)],
+        result: Ok(vec![proxy_point(now.as_u64() as i64, 10.0)]),
     };
 
     value.invalidate_persistent().unwrap();
     assert!(
-        value.take_cache_load_requests().is_empty(),
+        value.take_cache_load_requests(now).is_empty(),
         "invalidation must drop pending pre-invalidation cache loads"
     );
     value.complete_cache_load(stale_history_result, now);
@@ -1341,7 +1346,7 @@ fn async_cache_loads_are_epoch_gated_across_persistent_invalidation() {
     );
 
     let _ = value.history(OptionsUnderlying::Btc, &config, 60, now);
-    let fresh_requests = value.take_cache_load_requests();
+    let fresh_requests = value.take_cache_load_requests(now);
     let (fresh_history_epoch, fresh_history_cache_epoch) = fresh_requests
         .iter()
         .find_map(|request| match request {
@@ -1373,11 +1378,13 @@ fn async_cache_loads_are_epoch_gated_across_persistent_invalidation() {
             key,
             epoch: fresh_history_epoch,
             cache_epoch: fresh_history_cache_epoch,
-            report: GexHistoryCacheRead {
-                snapshots: vec![pre_invalidation_snapshot],
-                ..GexHistoryCacheRead::default()
-            },
-            legacy_report: GexHistoryCacheRead::default(),
+            result: Ok((
+                GexHistoryCacheRead {
+                    snapshots: vec![pre_invalidation_snapshot],
+                    ..GexHistoryCacheRead::default()
+                },
+                GexHistoryCacheRead::default(),
+            )),
         },
         now,
     );
@@ -1386,7 +1393,7 @@ fn async_cache_loads_are_epoch_gated_across_persistent_invalidation() {
             underlying: OptionsUnderlying::Btc,
             epoch: fresh_proxy_epoch,
             cache_epoch: fresh_proxy_cache_epoch,
-            points: vec![proxy_point(now.as_u64() as i64, 20.0)],
+            result: Ok(vec![proxy_point(now.as_u64() as i64, 20.0)]),
         },
         now,
     );
@@ -1394,6 +1401,715 @@ fn async_cache_loads_are_epoch_gated_across_persistent_invalidation() {
     let proxy = value.proxy_history(OptionsUnderlying::Btc, now);
     assert_eq!(proxy.len(), 1);
     assert_eq!(proxy[0].total_gex, 20.0);
+}
+
+fn cache_history_key(underlying: OptionsUnderlying) -> (DerivedGexSeriesKey, Config) {
+    let config = Config::default();
+    let key = DerivedGexSeriesKey {
+        chain: OptionsChainKey::deribit(underlying),
+        model: config.sign_model,
+        expiry: config.expiry_filter,
+        min_oi_bits: config.min_open_interest.to_bits(),
+        min_gex_bits: config.min_absolute_gex.to_bits(),
+        gamma_source: config.gamma_source,
+        scenario_resolution: config.scenario_resolution,
+    };
+    (key, config)
+}
+
+fn request_epochs(request: &GexCacheLoadRequest) -> (u64, u64) {
+    match request {
+        GexCacheLoadRequest::ProxyHistory {
+            epoch, cache_epoch, ..
+        }
+        | GexCacheLoadRequest::DeriveTrades {
+            epoch, cache_epoch, ..
+        }
+        | GexCacheLoadRequest::GexHistory {
+            epoch, cache_epoch, ..
+        } => (*epoch, *cache_epoch),
+    }
+}
+
+#[test]
+fn cache_load_states_distinguish_not_requested_loading_loaded_empty_and_failure() {
+    let now = UnixMs::new(1_800_400_000_000);
+
+    // Proxy load states.
+    let mut value = coordinator();
+    value.enable_persistent_cache_for_test();
+    assert_eq!(
+        value.proxy_load_state(OptionsUnderlying::Btc),
+        CacheLoadState::NotRequested
+    );
+    let _ = value.proxy_history(OptionsUnderlying::Btc, now);
+    let epoch = value.persistence_epoch();
+    let cache_epoch = crate::connector::persistent_cache::current_cache_epoch();
+    assert_eq!(
+        value.proxy_load_state(OptionsUnderlying::Btc),
+        CacheLoadState::Loading {
+            epoch,
+            cache_epoch,
+            attempts: 0
+        }
+    );
+    let requests = value.take_cache_load_requests(now);
+    assert_eq!(requests.len(), 1);
+    assert_eq!(request_epochs(&requests[0]), (epoch, cache_epoch));
+    assert!(matches!(
+        &requests[0],
+        GexCacheLoadRequest::ProxyHistory {
+            underlying: OptionsUnderlying::Btc,
+            ..
+        }
+    ));
+    let _ = value.proxy_history(OptionsUnderlying::Btc, now);
+    assert!(value.take_cache_load_requests(now).is_empty());
+    value.complete_cache_load(
+        GexCacheLoadResult::ProxyHistory {
+            underlying: OptionsUnderlying::Btc,
+            epoch,
+            cache_epoch,
+            result: Ok(Vec::new()),
+        },
+        now,
+    );
+    assert_eq!(
+        value.proxy_load_state(OptionsUnderlying::Btc),
+        CacheLoadState::LoadedEmpty
+    );
+    let _ = value.proxy_history(OptionsUnderlying::Btc, now);
+    assert!(value.take_cache_load_requests(now).is_empty());
+
+    let _ = value.proxy_history(OptionsUnderlying::Eth, now);
+    let requests = value.take_cache_load_requests(now);
+    let (eth_epoch, eth_cache_epoch) = request_epochs(&requests[0]);
+    assert_eq!(
+        value.proxy_load_state(OptionsUnderlying::Eth),
+        CacheLoadState::Loading {
+            epoch: eth_epoch,
+            cache_epoch: eth_cache_epoch,
+            attempts: 0
+        }
+    );
+    value.complete_cache_load(
+        GexCacheLoadResult::ProxyHistory {
+            underlying: OptionsUnderlying::Eth,
+            epoch: eth_epoch,
+            cache_epoch: eth_cache_epoch,
+            result: Ok(vec![proxy_point(now.as_u64() as i64, 12.0)]),
+        },
+        now,
+    );
+    assert_eq!(
+        value.proxy_load_state(OptionsUnderlying::Eth),
+        CacheLoadState::Loaded
+    );
+    assert_eq!(value.proxy_history(OptionsUnderlying::Eth, now).len(), 1);
+    assert!(value.take_cache_load_requests(now).is_empty());
+
+    let _ = value.proxy_history(OptionsUnderlying::Sol, now);
+    let requests = value.take_cache_load_requests(now);
+    let (sol_epoch, sol_cache_epoch) = request_epochs(&requests[0]);
+    value.complete_cache_load(
+        GexCacheLoadResult::ProxyHistory {
+            underlying: OptionsUnderlying::Sol,
+            epoch: sol_epoch,
+            cache_epoch: sol_cache_epoch,
+            result: Err(CacheReadError::QueueSaturated),
+        },
+        now,
+    );
+    assert_eq!(
+        value.proxy_load_state(OptionsUnderlying::Sol),
+        CacheLoadState::TemporaryFailure {
+            attempts: 1,
+            retry_after: now.saturating_add(CACHE_LOAD_RETRY_BASE_MS),
+            last_error: CacheReadError::QueueSaturated,
+        }
+    );
+
+    // Derive load states.
+    let mut value = coordinator();
+    value.enable_persistent_cache_for_test();
+    assert_eq!(
+        value.derive_load_state(OptionsUnderlying::Btc),
+        CacheLoadState::NotRequested
+    );
+    value.set_consumers([OptionsUnderlying::Btc]);
+    assert!(matches!(
+        value.derive_load_state(OptionsUnderlying::Btc),
+        CacheLoadState::Loading { attempts: 0, .. }
+    ));
+    let requests = value.take_cache_load_requests(now);
+    assert_eq!(requests.len(), 1);
+    assert!(matches!(
+        &requests[0],
+        GexCacheLoadRequest::DeriveTrades {
+            underlying: OptionsUnderlying::Btc,
+            ..
+        }
+    ));
+    let (epoch, cache_epoch) = request_epochs(&requests[0]);
+    value.complete_cache_load(
+        GexCacheLoadResult::DeriveTrades {
+            underlying: OptionsUnderlying::Btc,
+            epoch,
+            cache_epoch,
+            result: Ok(Vec::new()),
+        },
+        now,
+    );
+    assert_eq!(
+        value.derive_load_state(OptionsUnderlying::Btc),
+        CacheLoadState::LoadedEmpty
+    );
+    let _ = value.due_derive_instrument_fetches(now, true);
+    assert!(value.take_cache_load_requests(now).is_empty());
+
+    value.set_consumers([OptionsUnderlying::Btc, OptionsUnderlying::Eth]);
+    let requests = value.take_cache_load_requests(now);
+    let eth_request = requests
+        .iter()
+        .find(|request| {
+            matches!(
+                request,
+                GexCacheLoadRequest::DeriveTrades {
+                    underlying: OptionsUnderlying::Eth,
+                    ..
+                }
+            )
+        })
+        .expect("ETH derive request");
+    let (eth_epoch, eth_cache_epoch) = request_epochs(eth_request);
+    value.complete_cache_load(
+        GexCacheLoadResult::DeriveTrades {
+            underlying: OptionsUnderlying::Eth,
+            epoch: eth_epoch,
+            cache_epoch: eth_cache_epoch,
+            result: Ok(vec![stale_derive_trade(now)]),
+        },
+        now,
+    );
+    assert_eq!(
+        value.derive_load_state(OptionsUnderlying::Eth),
+        CacheLoadState::Loaded
+    );
+    assert_eq!(
+        value.derive_freshness(OptionsUnderlying::Eth, now),
+        GexFreshness::Stale
+    );
+    assert!(value.take_cache_load_requests(now).is_empty());
+
+    value.set_consumers([
+        OptionsUnderlying::Btc,
+        OptionsUnderlying::Eth,
+        OptionsUnderlying::Sol,
+    ]);
+    let requests = value.take_cache_load_requests(now);
+    let sol_request = requests
+        .iter()
+        .find(|request| {
+            matches!(
+                request,
+                GexCacheLoadRequest::DeriveTrades {
+                    underlying: OptionsUnderlying::Sol,
+                    ..
+                }
+            )
+        })
+        .expect("SOL derive request");
+    let (sol_epoch, sol_cache_epoch) = request_epochs(sol_request);
+    value.complete_cache_load(
+        GexCacheLoadResult::DeriveTrades {
+            underlying: OptionsUnderlying::Sol,
+            epoch: sol_epoch,
+            cache_epoch: sol_cache_epoch,
+            result: Err(CacheReadError::WorkerUnavailable),
+        },
+        now,
+    );
+    assert_eq!(
+        value.derive_load_state(OptionsUnderlying::Sol),
+        CacheLoadState::TemporaryFailure {
+            attempts: 1,
+            retry_after: now.saturating_add(CACHE_LOAD_RETRY_BASE_MS),
+            last_error: CacheReadError::WorkerUnavailable,
+        }
+    );
+
+    // History load states.
+    let mut value = coordinator();
+    value.enable_persistent_cache_for_test();
+    let (key_btc, config) = cache_history_key(OptionsUnderlying::Btc);
+    assert_eq!(
+        value.history_load_state(key_btc),
+        CacheLoadState::NotRequested
+    );
+    let _ = value.history(OptionsUnderlying::Btc, &config, 60, now);
+    let epoch = value.persistence_epoch();
+    let cache_epoch = crate::connector::persistent_cache::current_cache_epoch();
+    assert_eq!(
+        value.history_load_state(key_btc),
+        CacheLoadState::Loading {
+            epoch,
+            cache_epoch,
+            attempts: 0
+        }
+    );
+    let requests = value.take_cache_load_requests(now);
+    assert_eq!(requests.len(), 1);
+    match &requests[0] {
+        GexCacheLoadRequest::GexHistory {
+            key,
+            from,
+            to,
+            epoch: request_epoch,
+            cache_epoch: request_cache_epoch,
+        } => {
+            assert_eq!(*key, key_btc);
+            assert_eq!(*from, now.saturating_sub(24 * 60 * 60 * 1_000));
+            assert_eq!(*to, now);
+            assert_eq!((*request_epoch, *request_cache_epoch), (epoch, cache_epoch));
+        }
+        other => panic!("unexpected request: {other:?}"),
+    }
+    let _ = value.history(OptionsUnderlying::Btc, &config, 60, now);
+    assert!(value.take_cache_load_requests(now).is_empty());
+    value.complete_cache_load(
+        GexCacheLoadResult::GexHistory {
+            key: key_btc,
+            epoch,
+            cache_epoch,
+            result: Ok((
+                GexHistoryCacheRead::default(),
+                GexHistoryCacheRead::default(),
+            )),
+        },
+        now,
+    );
+    assert_eq!(
+        value.history_load_state(key_btc),
+        CacheLoadState::LoadedEmpty
+    );
+    let _ = value.history(OptionsUnderlying::Btc, &config, 60, now);
+    assert!(value.take_cache_load_requests(now).is_empty());
+
+    let (key_eth, _) = cache_history_key(OptionsUnderlying::Eth);
+    let _ = value.history(OptionsUnderlying::Eth, &config, 60, now);
+    let requests = value.take_cache_load_requests(now);
+    let (eth_epoch, eth_cache_epoch) = request_epochs(&requests[0]);
+    value.complete_cache_load(
+        GexCacheLoadResult::GexHistory {
+            key: key_eth,
+            epoch: eth_epoch,
+            cache_epoch: eth_cache_epoch,
+            result: Ok((
+                GexHistoryCacheRead {
+                    snapshots: vec![
+                        (*heatmap_snapshot(now.saturating_sub(1_000), key_eth.model)).clone(),
+                    ],
+                    ..GexHistoryCacheRead::default()
+                },
+                GexHistoryCacheRead::default(),
+            )),
+        },
+        now,
+    );
+    assert_eq!(value.history_load_state(key_eth), CacheLoadState::Loaded);
+    assert_eq!(
+        value.derived_history.get(&key_eth).map(VecDeque::len),
+        Some(1)
+    );
+    assert!(value.take_cache_load_requests(now).is_empty());
+
+    let (key_sol, _) = cache_history_key(OptionsUnderlying::Sol);
+    let _ = value.history(OptionsUnderlying::Sol, &config, 60, now);
+    let requests = value.take_cache_load_requests(now);
+    let (sol_epoch, sol_cache_epoch) = request_epochs(&requests[0]);
+    value.complete_cache_load(
+        GexCacheLoadResult::GexHistory {
+            key: key_sol,
+            epoch: sol_epoch,
+            cache_epoch: sol_cache_epoch,
+            result: Err(CacheReadError::QueueSaturated),
+        },
+        now,
+    );
+    assert_eq!(
+        value.history_load_state(key_sol),
+        CacheLoadState::TemporaryFailure {
+            attempts: 1,
+            retry_after: now.saturating_add(CACHE_LOAD_RETRY_BASE_MS),
+            last_error: CacheReadError::QueueSaturated,
+        }
+    );
+}
+
+#[test]
+fn failed_cache_loads_back_off_retry_and_stop_at_max_attempts() {
+    let now = UnixMs::new(1_800_500_000_000);
+    let mut value = coordinator();
+    value.enable_persistent_cache_for_test();
+    let (key, config) = cache_history_key(OptionsUnderlying::Btc);
+    let _ = value.history(OptionsUnderlying::Btc, &config, 60, now);
+    let requests = value.take_cache_load_requests(now);
+    assert_eq!(requests.len(), 1);
+    let (epoch, cache_epoch) = request_epochs(&requests[0]);
+
+    let mut current_now = now;
+    for attempt in 1..=CACHE_LOAD_MAX_ATTEMPTS {
+        assert!(matches!(
+            value.history_load_state(key),
+            CacheLoadState::Loading { attempts, .. } if attempts == attempt - 1
+        ));
+        let error = if attempt % 2 == 0 {
+            CacheReadError::WorkerUnavailable
+        } else {
+            CacheReadError::QueueSaturated
+        };
+        value.complete_cache_load(
+            GexCacheLoadResult::GexHistory {
+                key,
+                epoch,
+                cache_epoch,
+                result: Err(error),
+            },
+            current_now,
+        );
+        let delay = CACHE_LOAD_RETRY_BASE_MS
+            .saturating_mul(1u64 << (attempt - 1))
+            .min(CACHE_LOAD_RETRY_MAX_MS);
+        let retry_after = current_now.saturating_add(delay);
+        assert_eq!(
+            value.history_load_state(key),
+            CacheLoadState::TemporaryFailure {
+                attempts: attempt,
+                retry_after,
+                last_error: error,
+            }
+        );
+        assert!(
+            value
+                .derived_history
+                .get(&key)
+                .is_none_or(VecDeque::is_empty),
+            "failed cache read must not load history"
+        );
+        let _ = value.history(OptionsUnderlying::Btc, &config, 60, current_now);
+        assert!(
+            value
+                .take_cache_load_requests(current_now.saturating_add(delay.saturating_sub(1)))
+                .is_empty(),
+            "backoff must block early retries"
+        );
+        if attempt < CACHE_LOAD_MAX_ATTEMPTS {
+            let requests = value.take_cache_load_requests(retry_after);
+            assert_eq!(requests.len(), 1);
+            assert!(matches!(
+                &requests[0],
+                GexCacheLoadRequest::GexHistory { key: request_key, .. } if *request_key == key
+            ));
+            assert!(matches!(
+                value.history_load_state(key),
+                CacheLoadState::Loading { attempts, .. } if attempts == attempt
+            ));
+            current_now = retry_after;
+        } else {
+            let later = retry_after.saturating_add(CACHE_LOAD_RETRY_MAX_MS.saturating_mul(10));
+            let _ = value.history(OptionsUnderlying::Btc, &config, 60, later);
+            assert!(
+                value.take_cache_load_requests(later).is_empty(),
+                "exhausted load must stop retrying"
+            );
+            assert_eq!(
+                value.history_load_state(key),
+                CacheLoadState::TemporaryFailure {
+                    attempts: CACHE_LOAD_MAX_ATTEMPTS,
+                    retry_after,
+                    last_error: error,
+                }
+            );
+
+            // Reconnect resets exhausted failures and allows a fresh retry.
+            value.reconnect();
+            assert_eq!(
+                value.history_load_state(key),
+                CacheLoadState::TemporaryFailure {
+                    attempts: 0,
+                    retry_after: UnixMs::ZERO,
+                    last_error: error,
+                }
+            );
+            let requests = value.take_cache_load_requests(later);
+            assert_eq!(requests.len(), 1);
+            let (retry_epoch, retry_cache_epoch) = request_epochs(&requests[0]);
+            assert!(matches!(
+                value.history_load_state(key),
+                CacheLoadState::Loading { attempts: 0, .. }
+            ));
+            let persisted = (*heatmap_snapshot(later.saturating_sub(1_000), key.model)).clone();
+            value.complete_cache_load(
+                GexCacheLoadResult::GexHistory {
+                    key,
+                    epoch: retry_epoch,
+                    cache_epoch: retry_cache_epoch,
+                    result: Ok((
+                        GexHistoryCacheRead {
+                            snapshots: vec![persisted],
+                            ..GexHistoryCacheRead::default()
+                        },
+                        GexHistoryCacheRead::default(),
+                    )),
+                },
+                later,
+            );
+            assert_eq!(value.history_load_state(key), CacheLoadState::Loaded);
+            assert_eq!(
+                value
+                    .history(OptionsUnderlying::Btc, &config, 60, later)
+                    .len(),
+                1
+            );
+            assert!(
+                value.take_cache_load_requests(later).is_empty(),
+                "Loaded must not enqueue another cache read"
+            );
+            value.reconnect();
+            assert_eq!(value.history_load_state(key), CacheLoadState::Loaded);
+            assert!(value.take_cache_load_requests(later).is_empty());
+        }
+    }
+}
+
+#[test]
+fn proxy_and_derive_cache_failures_do_not_mark_loaded_and_retry() {
+    let now = UnixMs::new(1_800_600_000_000);
+    let mut value = coordinator();
+    value.enable_persistent_cache_for_test();
+
+    let _ = value.proxy_history(OptionsUnderlying::Btc, now);
+    let requests = value.take_cache_load_requests(now);
+    let (epoch, cache_epoch) = request_epochs(&requests[0]);
+    value.complete_cache_load(
+        GexCacheLoadResult::ProxyHistory {
+            underlying: OptionsUnderlying::Btc,
+            epoch,
+            cache_epoch,
+            result: Err(CacheReadError::QueueSaturated),
+        },
+        now,
+    );
+    assert_eq!(
+        value.proxy_load_state(OptionsUnderlying::Btc),
+        CacheLoadState::TemporaryFailure {
+            attempts: 1,
+            retry_after: now.saturating_add(CACHE_LOAD_RETRY_BASE_MS),
+            last_error: CacheReadError::QueueSaturated,
+        }
+    );
+    assert!(value.proxy_history(OptionsUnderlying::Btc, now).is_empty());
+    let retry_at = now.saturating_add(CACHE_LOAD_RETRY_BASE_MS);
+    assert!(
+        value
+            .take_cache_load_requests(retry_at.saturating_sub(1))
+            .is_empty()
+    );
+    let requests = value.take_cache_load_requests(retry_at);
+    assert_eq!(requests.len(), 1);
+    let (retry_epoch, retry_cache_epoch) = request_epochs(&requests[0]);
+    assert!(matches!(
+        value.proxy_load_state(OptionsUnderlying::Btc),
+        CacheLoadState::Loading { attempts: 1, .. }
+    ));
+    value.complete_cache_load(
+        GexCacheLoadResult::ProxyHistory {
+            underlying: OptionsUnderlying::Btc,
+            epoch: retry_epoch,
+            cache_epoch: retry_cache_epoch,
+            result: Ok(vec![proxy_point(retry_at.as_u64() as i64, 3.0)]),
+        },
+        retry_at,
+    );
+    assert_eq!(
+        value.proxy_load_state(OptionsUnderlying::Btc),
+        CacheLoadState::Loaded
+    );
+    assert_eq!(
+        value.proxy_history(OptionsUnderlying::Btc, retry_at).len(),
+        1
+    );
+
+    value.set_consumers([OptionsUnderlying::Eth]);
+    let requests = value.take_cache_load_requests(retry_at);
+    let (derive_epoch, derive_cache_epoch) = request_epochs(&requests[0]);
+    value.complete_cache_load(
+        GexCacheLoadResult::DeriveTrades {
+            underlying: OptionsUnderlying::Eth,
+            epoch: derive_epoch,
+            cache_epoch: derive_cache_epoch,
+            result: Err(CacheReadError::WorkerUnavailable),
+        },
+        retry_at,
+    );
+    assert_eq!(
+        value.derive_load_state(OptionsUnderlying::Eth),
+        CacheLoadState::TemporaryFailure {
+            attempts: 1,
+            retry_after: retry_at.saturating_add(CACHE_LOAD_RETRY_BASE_MS),
+            last_error: CacheReadError::WorkerUnavailable,
+        }
+    );
+    assert_eq!(
+        value.derive_freshness(OptionsUnderlying::Eth, retry_at),
+        GexFreshness::Loading
+    );
+    let derive_retry_at = retry_at.saturating_add(CACHE_LOAD_RETRY_BASE_MS);
+    let requests = value.take_cache_load_requests(derive_retry_at);
+    assert_eq!(requests.len(), 1);
+    let (derive_retry_epoch, derive_retry_cache_epoch) = request_epochs(&requests[0]);
+    assert!(matches!(
+        value.derive_load_state(OptionsUnderlying::Eth),
+        CacheLoadState::Loading { attempts: 1, .. }
+    ));
+    value.complete_cache_load(
+        GexCacheLoadResult::DeriveTrades {
+            underlying: OptionsUnderlying::Eth,
+            epoch: derive_retry_epoch,
+            cache_epoch: derive_retry_cache_epoch,
+            result: Ok(vec![stale_derive_trade(derive_retry_at)]),
+        },
+        derive_retry_at,
+    );
+    assert_eq!(
+        value.derive_load_state(OptionsUnderlying::Eth),
+        CacheLoadState::Loaded
+    );
+    assert_eq!(
+        value.derive_freshness(OptionsUnderlying::Eth, derive_retry_at),
+        GexFreshness::Stale
+    );
+}
+
+#[test]
+fn stale_cache_load_results_and_failures_are_ignored_after_mid_load_invalidation() {
+    let _epoch_guard = crate::connector::persistent_cache::CACHE_EPOCH_TEST_LOCK
+        .lock()
+        .unwrap();
+    let _writer_guard = writer_test_guard();
+    let now = UnixMs::new(1_800_800_000_000);
+    let mut value = coordinator();
+    value.enable_persistent_cache_for_test();
+    let (key, config) = cache_history_key(OptionsUnderlying::Btc);
+
+    let _ = value.history(OptionsUnderlying::Btc, &config, 60, now);
+    let requests = value.take_cache_load_requests(now);
+    let (stale_epoch, stale_cache_epoch) = request_epochs(&requests[0]);
+    assert!(matches!(
+        value.history_load_state(key),
+        CacheLoadState::Loading { .. }
+    ));
+
+    value.invalidate_persistent().unwrap();
+    assert_eq!(value.history_load_state(key), CacheLoadState::NotRequested);
+    assert!(value.take_cache_load_requests(now).is_empty());
+
+    let _ = value.history(OptionsUnderlying::Btc, &config, 60, now);
+    let requests = value.take_cache_load_requests(now);
+    let (fresh_epoch, fresh_cache_epoch) = request_epochs(&requests[0]);
+    assert!(fresh_epoch > stale_epoch);
+    assert!(matches!(
+        value.history_load_state(key),
+        CacheLoadState::Loading { epoch, .. } if epoch == fresh_epoch
+    ));
+
+    let snapshot = (*heatmap_snapshot(now.saturating_sub(1_000), key.model)).clone();
+    value.complete_cache_load(
+        GexCacheLoadResult::GexHistory {
+            key,
+            epoch: stale_epoch,
+            cache_epoch: stale_cache_epoch,
+            result: Ok((
+                GexHistoryCacheRead {
+                    snapshots: vec![snapshot.clone()],
+                    ..GexHistoryCacheRead::default()
+                },
+                GexHistoryCacheRead::default(),
+            )),
+        },
+        now,
+    );
+    assert!(value.derived_history.is_empty());
+    assert!(matches!(
+        value.history_load_state(key),
+        CacheLoadState::Loading { epoch, .. } if epoch == fresh_epoch
+    ));
+
+    value.complete_cache_load(
+        GexCacheLoadResult::GexHistory {
+            key,
+            epoch: stale_epoch,
+            cache_epoch: stale_cache_epoch,
+            result: Err(CacheReadError::QueueSaturated),
+        },
+        now,
+    );
+    assert_eq!(
+        value.history_load_state(key),
+        CacheLoadState::Loading {
+            epoch: fresh_epoch,
+            cache_epoch: fresh_cache_epoch,
+            attempts: 0
+        }
+    );
+
+    value.complete_cache_load(
+        GexCacheLoadResult::GexHistory {
+            key,
+            epoch: fresh_epoch,
+            cache_epoch: fresh_cache_epoch.saturating_add(1),
+            result: Err(CacheReadError::WorkerUnavailable),
+        },
+        now,
+    );
+    assert_eq!(
+        value.history_load_state(key),
+        CacheLoadState::Loading {
+            epoch: fresh_epoch,
+            cache_epoch: fresh_cache_epoch,
+            attempts: 0
+        }
+    );
+
+    value.complete_cache_load(
+        GexCacheLoadResult::GexHistory {
+            key,
+            epoch: fresh_epoch,
+            cache_epoch: fresh_cache_epoch,
+            result: Ok((
+                GexHistoryCacheRead {
+                    snapshots: vec![snapshot],
+                    ..GexHistoryCacheRead::default()
+                },
+                GexHistoryCacheRead::default(),
+            )),
+        },
+        now,
+    );
+    assert_eq!(value.history_load_state(key), CacheLoadState::Loaded);
+    assert_eq!(value.derived_history.get(&key).map(VecDeque::len), Some(1));
+
+    // Duplicate completion after Loaded must be ignored.
+    value.complete_cache_load(
+        GexCacheLoadResult::GexHistory {
+            key,
+            epoch: fresh_epoch,
+            cache_epoch: fresh_cache_epoch,
+            result: Err(CacheReadError::QueueSaturated),
+        },
+        now,
+    );
+    assert_eq!(value.history_load_state(key), CacheLoadState::Loaded);
 }
 
 fn temp_cache_path(label: &str) -> std::path::PathBuf {

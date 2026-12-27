@@ -89,7 +89,7 @@ pub(crate) fn handle(app: &mut Flowsurface, now: Instant) -> Task<Message> {
     if app.market_connectivity.overlay_visible() {
         let cache_tasks = app
             .gex_coordinator
-            .take_cache_load_requests()
+            .take_cache_load_requests(gex_now)
             .into_iter()
             .map(|request: connector::gex::GexCacheLoadRequest| {
                 Task::perform(
@@ -207,7 +207,7 @@ pub(crate) fn handle(app: &mut Flowsurface, now: Instant) -> Task<Message> {
 
     let cache_tasks = app
         .gex_coordinator
-        .take_cache_load_requests()
+        .take_cache_load_requests(gex_now)
         .into_iter()
         .map(|request| {
             Task::perform(

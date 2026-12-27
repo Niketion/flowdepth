@@ -31,13 +31,16 @@ use super::persistence::{
     normalize_proxy_points, proxy_cache_key, series_cache_key,
 };
 use crate::connector::persistent_cache::{
-    GexHistoryCacheRead, current_cache_epoch, estimate_derive_trades_bytes,
-    estimate_gex_snapshot_bytes, estimate_proxy_points_bytes, run_market_cache_blocking,
+    CacheReadError, GexHistoryCacheRead, current_cache_epoch, estimate_derive_trades_bytes,
+    estimate_gex_snapshot_bytes, estimate_proxy_points_bytes, run_market_cache_blocking_result,
     try_enqueue_market_cache_write,
 };
 
 const FAILURE_BACKOFF_BASE_MS: u64 = 5_000;
 const FAILURE_BACKOFF_MAX_MS: u64 = 2 * 60 * 1_000;
+pub(super) const CACHE_LOAD_RETRY_BASE_MS: u64 = 1_000;
+pub(super) const CACHE_LOAD_RETRY_MAX_MS: u64 = 30_000;
+pub(super) const CACHE_LOAD_MAX_ATTEMPTS: u32 = 5;
 
 #[derive(Debug, Clone)]
 struct CachedInstruments {
@@ -114,13 +117,31 @@ struct FailureState {
     last_error: Arc<str>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CacheLoadState {
+    #[allow(dead_code)]
+    NotRequested,
+    Loading {
+        epoch: u64,
+        cache_epoch: u64,
+        attempts: u32,
+    },
+    Loaded,
+    LoadedEmpty,
+    TemporaryFailure {
+        attempts: u32,
+        retry_after: UnixMs,
+        last_error: CacheReadError,
+    },
+}
+
 #[derive(Debug)]
 pub struct GexDataCoordinator {
     instruments: FxHashMap<OptionsChainKey, CachedInstruments>,
     pub(super) raw_snapshots: FxHashMap<OptionsChainKey, CachedRawSnapshot>,
     derived_snapshots: FxHashMap<DerivedGexKey, CachedGexSnapshot>,
     pub(super) derived_history: FxHashMap<DerivedGexSeriesKey, VecDeque<HistoricalGexSnapshot>>,
-    loaded_history: FxHashSet<DerivedGexSeriesKey>,
+    history_loads: FxHashMap<DerivedGexSeriesKey, CacheLoadState>,
     in_flight: FxHashSet<GexFetchKind>,
     failures: FxHashMap<OptionsChainKey, FailureState>,
     subscribers: FxHashMap<OptionsChainKey, usize>,
@@ -137,7 +158,7 @@ pub struct GexDataCoordinator {
     quantwheel_force_refresh: FxHashSet<OptionsUnderlying>,
     quantwheel_quota: Option<QuantWheelQuota>,
     proxy_history: FxHashMap<OptionsUnderlying, Vec<Arc<GexProxyHistoryPoint>>>,
-    proxy_loaded: FxHashSet<OptionsUnderlying>,
+    proxy_loads: FxHashMap<OptionsUnderlying, CacheLoadState>,
     proxy_in_flight: FxHashSet<OptionsUnderlying>,
     proxy_failures: FxHashMap<OptionsUnderlying, FailureState>,
     proxy_force_refresh: FxHashSet<OptionsUnderlying>,
@@ -145,7 +166,7 @@ pub struct GexDataCoordinator {
     proxy_stale: FxHashSet<OptionsUnderlying>,
     derive_instruments: FxHashMap<OptionsUnderlying, Arc<[DeriveOptionInstrument]>>,
     derive_trades: FxHashMap<OptionsUnderlying, Vec<DeriveMakerTrade>>,
-    derive_loaded: FxHashSet<OptionsUnderlying>,
+    derive_loads: FxHashMap<OptionsUnderlying, CacheLoadState>,
     derive_instruments_in_flight: FxHashSet<OptionsUnderlying>,
     derive_trades_in_flight: FxHashSet<OptionsUnderlying>,
     derive_instrument_failures: FxHashMap<OptionsUnderlying, FailureState>,
@@ -195,20 +216,19 @@ pub(crate) enum GexCacheLoadResult {
         underlying: OptionsUnderlying,
         epoch: u64,
         cache_epoch: u64,
-        points: Vec<GexProxyHistoryPoint>,
+        result: Result<Vec<GexProxyHistoryPoint>, CacheReadError>,
     },
     DeriveTrades {
         underlying: OptionsUnderlying,
         epoch: u64,
         cache_epoch: u64,
-        trades: Vec<DeriveMakerTrade>,
+        result: Result<Vec<DeriveMakerTrade>, CacheReadError>,
     },
     GexHistory {
         key: DerivedGexSeriesKey,
         epoch: u64,
         cache_epoch: u64,
-        report: GexHistoryCacheRead,
-        legacy_report: GexHistoryCacheRead,
+        result: Result<(GexHistoryCacheRead, GexHistoryCacheRead), CacheReadError>,
     },
 }
 
@@ -236,16 +256,15 @@ pub(crate) async fn execute_cache_load(request: GexCacheLoadRequest) -> GexCache
             cache_epoch,
         } => {
             let key = proxy_cache_key(underlying);
-            let points = run_market_cache_blocking("read_gex_proxy_history", move |cache| {
+            let result = run_market_cache_blocking_result("read_gex_proxy_history", move |cache| {
                 cache.read_gex_proxy_history(&key)
             })
-            .await
-            .unwrap_or_default();
+            .await;
             GexCacheLoadResult::ProxyHistory {
                 underlying,
                 epoch,
                 cache_epoch,
-                points,
+                result,
             }
         }
         GexCacheLoadRequest::DeriveTrades {
@@ -254,16 +273,16 @@ pub(crate) async fn execute_cache_load(request: GexCacheLoadRequest) -> GexCache
             cache_epoch,
         } => {
             let key = derive_cache_key(underlying);
-            let trades = run_market_cache_blocking("read_derive_maker_trades", move |cache| {
-                cache.read_derive_maker_trades(&key)
-            })
-            .await
-            .unwrap_or_default();
+            let result =
+                run_market_cache_blocking_result("read_derive_maker_trades", move |cache| {
+                    cache.read_derive_maker_trades(&key)
+                })
+                .await;
             GexCacheLoadResult::DeriveTrades {
                 underlying,
                 epoch,
                 cache_epoch,
-                trades,
+                result,
             }
         }
         GexCacheLoadRequest::GexHistory {
@@ -275,25 +294,19 @@ pub(crate) async fn execute_cache_load(request: GexCacheLoadRequest) -> GexCache
         } => {
             let canonical = series_cache_key(key);
             let legacy = legacy_series_cache_key(key);
-            let reports = run_market_cache_blocking("read_gex_history_detailed", move |cache| {
-                (
-                    cache.read_gex_history_detailed(&canonical, from, to),
-                    cache.read_gex_history_detailed(&legacy, from, to),
-                )
-            })
-            .await;
-            let (report, legacy_report) = reports.unwrap_or_else(|| {
-                (
-                    GexHistoryCacheRead::default(),
-                    GexHistoryCacheRead::default(),
-                )
-            });
+            let result =
+                run_market_cache_blocking_result("read_gex_history_detailed", move |cache| {
+                    (
+                        cache.read_gex_history_detailed(&canonical, from, to),
+                        cache.read_gex_history_detailed(&legacy, from, to),
+                    )
+                })
+                .await;
             GexCacheLoadResult::GexHistory {
                 key,
                 epoch,
                 cache_epoch,
-                report,
-                legacy_report,
+                result,
             }
         }
     }
@@ -315,7 +328,7 @@ impl GexDataCoordinator {
             raw_snapshots: FxHashMap::default(),
             derived_snapshots: FxHashMap::default(),
             derived_history: FxHashMap::default(),
-            loaded_history: FxHashSet::default(),
+            history_loads: FxHashMap::default(),
             in_flight: FxHashSet::default(),
             failures: FxHashMap::default(),
             subscribers: FxHashMap::default(),
@@ -331,7 +344,7 @@ impl GexDataCoordinator {
             quantwheel_force_refresh: FxHashSet::default(),
             quantwheel_quota: None,
             proxy_history: FxHashMap::default(),
-            proxy_loaded: FxHashSet::default(),
+            proxy_loads: FxHashMap::default(),
             proxy_in_flight: FxHashSet::default(),
             proxy_failures: FxHashMap::default(),
             proxy_force_refresh: FxHashSet::default(),
@@ -339,7 +352,7 @@ impl GexDataCoordinator {
             proxy_stale: FxHashSet::default(),
             derive_instruments: FxHashMap::default(),
             derive_trades: FxHashMap::default(),
-            derive_loaded: FxHashSet::default(),
+            derive_loads: FxHashMap::default(),
             derive_instruments_in_flight: FxHashSet::default(),
             derive_trades_in_flight: FxHashSet::default(),
             derive_instrument_failures: FxHashMap::default(),
@@ -362,8 +375,9 @@ impl GexDataCoordinator {
             persistent_in_flight: None,
         };
         coordinator.load_persistent();
+        let now = UnixMs::now();
         for underlying in OptionsUnderlying::ALL {
-            coordinator.ensure_proxy_loaded(underlying);
+            coordinator.ensure_proxy_loaded(underlying, now);
         }
         coordinator
     }
@@ -431,7 +445,7 @@ impl GexDataCoordinator {
             if count > 0 && self.subscribers.get(&key).copied().unwrap_or(0) == 0 {
                 self.force_refresh.insert(key);
                 self.proxy_force_refresh.insert(key.underlying);
-                self.ensure_derive_loaded(key.underlying);
+                self.ensure_derive_loaded(key.underlying, UnixMs::now());
                 self.derive_force_instruments.insert(key.underlying);
                 self.derive_force_trades.insert(key.underlying);
             }
@@ -489,6 +503,9 @@ impl GexDataCoordinator {
                 .iter()
                 .filter_map(|(&underlying, &count)| (count > 0).then_some(underlying)),
         );
+        reset_exhausted_cache_loads(&mut self.history_loads);
+        reset_exhausted_cache_loads(&mut self.proxy_loads);
+        reset_exhausted_cache_loads(&mut self.derive_loads);
     }
 
     pub fn due_quantwheel_fetches(
@@ -834,7 +851,7 @@ impl GexDataCoordinator {
             .collect::<FxHashSet<_>>();
         let mut due = Vec::new();
         for underlying in underlyings {
-            self.ensure_proxy_loaded(underlying);
+            self.ensure_proxy_loaded(underlying, now);
             if self
                 .proxy_failures
                 .get(&underlying)
@@ -927,7 +944,7 @@ impl GexDataCoordinator {
         underlying: OptionsUnderlying,
         now: UnixMs,
     ) -> Vec<Arc<GexProxyHistoryPoint>> {
-        self.ensure_proxy_loaded(underlying);
+        self.ensure_proxy_loaded(underlying, now);
         let cutoff = i64::try_from(now.as_u64())
             .unwrap_or(i64::MAX)
             .saturating_sub(24 * 60 * 60 * 1_000);
@@ -975,15 +992,29 @@ impl GexDataCoordinator {
             .map(|failure| failure.last_error.as_ref())
     }
 
-    fn ensure_proxy_loaded(&mut self, underlying: OptionsUnderlying) {
-        if !self.persist_heatmap || !self.proxy_loaded.insert(underlying) {
+    fn ensure_proxy_loaded(&mut self, underlying: OptionsUnderlying, now: UnixMs) {
+        if !self.persist_heatmap {
             return;
         }
+        let Some(attempts) = cache_load_should_enqueue(self.proxy_loads.get(&underlying), now)
+        else {
+            return;
+        };
+        let epoch = self.persistence_epoch;
+        let cache_epoch = current_cache_epoch();
+        self.proxy_loads.insert(
+            underlying,
+            CacheLoadState::Loading {
+                epoch,
+                cache_epoch,
+                attempts,
+            },
+        );
         self.pending_cache_loads
             .push(GexCacheLoadRequest::ProxyHistory {
                 underlying,
-                epoch: self.persistence_epoch,
-                cache_epoch: current_cache_epoch(),
+                epoch,
+                cache_epoch,
             });
     }
 
@@ -1025,7 +1056,7 @@ impl GexDataCoordinator {
         let underlyings = self.active_underlyings();
         let mut due = Vec::new();
         for underlying in underlyings {
-            self.ensure_derive_loaded(underlying);
+            self.ensure_derive_loaded(underlying, now);
             let force = self.derive_force_instruments.contains(&underlying);
             if !force
                 && self
@@ -1057,7 +1088,7 @@ impl GexDataCoordinator {
         let underlyings = self.active_underlyings();
         let mut due = Vec::new();
         for underlying in underlyings {
-            self.ensure_derive_loaded(underlying);
+            self.ensure_derive_loaded(underlying, now);
             if self
                 .derive_instruments
                 .get(&underlying)
@@ -1277,15 +1308,29 @@ impl GexDataCoordinator {
             .collect()
     }
 
-    fn ensure_derive_loaded(&mut self, underlying: OptionsUnderlying) {
-        if !self.persist_heatmap || !self.derive_loaded.insert(underlying) {
+    fn ensure_derive_loaded(&mut self, underlying: OptionsUnderlying, now: UnixMs) {
+        if !self.persist_heatmap {
             return;
         }
+        let Some(attempts) = cache_load_should_enqueue(self.derive_loads.get(&underlying), now)
+        else {
+            return;
+        };
+        let epoch = self.persistence_epoch;
+        let cache_epoch = current_cache_epoch();
+        self.derive_loads.insert(
+            underlying,
+            CacheLoadState::Loading {
+                epoch,
+                cache_epoch,
+                attempts,
+            },
+        );
         self.pending_cache_loads
             .push(GexCacheLoadRequest::DeriveTrades {
                 underlying,
-                epoch: self.persistence_epoch,
-                cache_epoch: current_cache_epoch(),
+                epoch,
+                cache_epoch,
             });
     }
 
@@ -1545,22 +1590,134 @@ impl GexDataCoordinator {
     }
 
     fn ensure_history_loaded(&mut self, key: DerivedGexSeriesKey, now: UnixMs) {
-        if self.loaded_history.contains(&key) || !self.persist_heatmap {
+        if !self.persist_heatmap {
             return;
         }
-        self.loaded_history.insert(key);
+        let Some(attempts) = cache_load_should_enqueue(self.history_loads.get(&key), now) else {
+            return;
+        };
+        let epoch = self.persistence_epoch;
+        let cache_epoch = current_cache_epoch();
+        self.history_loads.insert(
+            key,
+            CacheLoadState::Loading {
+                epoch,
+                cache_epoch,
+                attempts,
+            },
+        );
         let from = now.saturating_sub(24 * 60 * 60 * 1_000);
         self.pending_cache_loads
             .push(GexCacheLoadRequest::GexHistory {
                 key,
                 from,
                 to: now,
-                epoch: self.persistence_epoch,
-                cache_epoch: current_cache_epoch(),
+                epoch,
+                cache_epoch,
             });
     }
 
-    pub(crate) fn take_cache_load_requests(&mut self) -> Vec<GexCacheLoadRequest> {
+    pub(crate) fn take_cache_load_requests(&mut self, now: UnixMs) -> Vec<GexCacheLoadRequest> {
+        if self.persist_heatmap {
+            let epoch = self.persistence_epoch;
+            let cache_epoch = current_cache_epoch();
+
+            let retry_proxy = self
+                .proxy_loads
+                .iter()
+                .filter_map(|(&underlying, state)| match state {
+                    CacheLoadState::TemporaryFailure {
+                        attempts,
+                        retry_after,
+                        ..
+                    } if *attempts < CACHE_LOAD_MAX_ATTEMPTS && now >= *retry_after => {
+                        Some((underlying, *attempts))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            for (underlying, attempts) in retry_proxy {
+                self.proxy_loads.insert(
+                    underlying,
+                    CacheLoadState::Loading {
+                        epoch,
+                        cache_epoch,
+                        attempts,
+                    },
+                );
+                self.pending_cache_loads
+                    .push(GexCacheLoadRequest::ProxyHistory {
+                        underlying,
+                        epoch,
+                        cache_epoch,
+                    });
+            }
+
+            let retry_derive = self
+                .derive_loads
+                .iter()
+                .filter_map(|(&underlying, state)| match state {
+                    CacheLoadState::TemporaryFailure {
+                        attempts,
+                        retry_after,
+                        ..
+                    } if *attempts < CACHE_LOAD_MAX_ATTEMPTS && now >= *retry_after => {
+                        Some((underlying, *attempts))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            for (underlying, attempts) in retry_derive {
+                self.derive_loads.insert(
+                    underlying,
+                    CacheLoadState::Loading {
+                        epoch,
+                        cache_epoch,
+                        attempts,
+                    },
+                );
+                self.pending_cache_loads
+                    .push(GexCacheLoadRequest::DeriveTrades {
+                        underlying,
+                        epoch,
+                        cache_epoch,
+                    });
+            }
+
+            let retry_history = self
+                .history_loads
+                .iter()
+                .filter_map(|(&key, state)| match state {
+                    CacheLoadState::TemporaryFailure {
+                        attempts,
+                        retry_after,
+                        ..
+                    } if *attempts < CACHE_LOAD_MAX_ATTEMPTS && now >= *retry_after => {
+                        Some((key, *attempts))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            for (key, attempts) in retry_history {
+                self.history_loads.insert(
+                    key,
+                    CacheLoadState::Loading {
+                        epoch,
+                        cache_epoch,
+                        attempts,
+                    },
+                );
+                let from = now.saturating_sub(24 * 60 * 60 * 1_000);
+                self.pending_cache_loads
+                    .push(GexCacheLoadRequest::GexHistory {
+                        key,
+                        from,
+                        to: now,
+                        epoch,
+                        cache_epoch,
+                    });
+            }
+        }
         std::mem::take(&mut self.pending_cache_loads)
     }
 
@@ -1576,138 +1733,234 @@ impl GexDataCoordinator {
         }
         match result {
             GexCacheLoadResult::ProxyHistory {
-                underlying, points, ..
+                underlying,
+                epoch,
+                cache_epoch,
+                result,
             } => {
-                if points.is_empty() {
+                let Some(attempts) = cache_load_loading_attempts(
+                    self.proxy_loads.get(&underlying),
+                    epoch,
+                    cache_epoch,
+                ) else {
+                    log::debug!(
+                        "GEX CacheLoadIgnored | reason=not_loading kind=proxy underlying={underlying} epoch={epoch} cache_epoch={cache_epoch}"
+                    );
                     return;
-                }
-                let mut merged = self
-                    .proxy_history
-                    .remove(&underlying)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|point| (*point).clone())
-                    .chain(points)
-                    .collect::<Vec<_>>();
-                normalize_proxy_points(&mut merged, now);
-                let points = merged.len();
-                self.proxy_history
-                    .insert(underlying, merged.into_iter().map(Arc::new).collect());
-                if !self.proxy_refreshed_at.contains_key(&underlying) {
-                    self.proxy_stale.insert(underlying);
-                }
-                log::debug!(
-                    "GEX ProxyCacheLoaded underlying={underlying} points={points} stale={}",
-                    self.proxy_stale.contains(&underlying)
-                );
-            }
-            GexCacheLoadResult::DeriveTrades {
-                underlying, trades, ..
-            } => {
-                if trades.is_empty() {
-                    return;
-                }
-                let mut by_id = self
-                    .derive_trades
-                    .remove(&underlying)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|trade| (trade.trade_id.clone(), trade))
-                    .collect::<FxHashMap<_, _>>();
-                for trade in trades {
-                    by_id.entry(trade.trade_id.clone()).or_insert(trade);
-                }
-                let cutoff = now.saturating_sub(DERIVE_RETENTION_MS);
-                let mut merged = by_id
-                    .into_values()
-                    .filter(|trade| trade.timestamp >= cutoff && trade.timestamp <= now)
-                    .collect::<Vec<_>>();
-                merged.sort_by_key(|trade| trade.timestamp);
-                if merged.len() > 50_000 {
-                    merged.drain(..merged.len() - 50_000);
-                }
-                if let Some(latest) = merged.last().map(|trade| trade.timestamp) {
-                    let watermark = self
-                        .derive_watermarks
-                        .get(&underlying)
-                        .copied()
-                        .unwrap_or(UnixMs::ZERO);
-                    if latest > watermark {
-                        self.derive_watermarks.insert(underlying, latest);
+                };
+                match result {
+                    Ok(points) => {
+                        if points.is_empty() {
+                            self.proxy_loads
+                                .insert(underlying, CacheLoadState::LoadedEmpty);
+                            log::debug!(
+                                "GEX ProxyCacheLoadedEmpty underlying={underlying} epoch={epoch} cache_epoch={cache_epoch}"
+                            );
+                            return;
+                        }
+                        let mut merged = self
+                            .proxy_history
+                            .remove(&underlying)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|point| (*point).clone())
+                            .chain(points)
+                            .collect::<Vec<_>>();
+                        normalize_proxy_points(&mut merged, now);
+                        let count = merged.len();
+                        self.proxy_history
+                            .insert(underlying, merged.into_iter().map(Arc::new).collect());
+                        if !self.proxy_refreshed_at.contains_key(&underlying) {
+                            self.proxy_stale.insert(underlying);
+                        }
+                        self.proxy_loads.insert(underlying, CacheLoadState::Loaded);
+                        log::debug!(
+                            "GEX ProxyCacheLoaded underlying={underlying} points={count} stale={}",
+                            self.proxy_stale.contains(&underlying)
+                        );
+                    }
+                    Err(error) => {
+                        let (state, next_attempts, delay) =
+                            cache_load_failure_state(attempts, error, now);
+                        log::warn!(
+                            "GEX CacheLoadFailed | kind=proxy underlying={underlying} epoch={epoch} cache_epoch={cache_epoch} attempt={next_attempts} retry_in_ms={delay} max_attempts={CACHE_LOAD_MAX_ATTEMPTS} error={}",
+                            error.label()
+                        );
+                        self.proxy_loads.insert(underlying, state);
                     }
                 }
-                let retained = merged.len();
-                self.derive_trades.insert(underlying, merged);
-                if !self.derive_trades_refreshed_at.contains_key(&underlying) {
-                    self.derive_stale.insert(underlying);
+            }
+            GexCacheLoadResult::DeriveTrades {
+                underlying,
+                epoch,
+                cache_epoch,
+                result,
+            } => {
+                let Some(attempts) = cache_load_loading_attempts(
+                    self.derive_loads.get(&underlying),
+                    epoch,
+                    cache_epoch,
+                ) else {
+                    log::debug!(
+                        "GEX CacheLoadIgnored | reason=not_loading kind=derive_trades underlying={underlying} epoch={epoch} cache_epoch={cache_epoch}"
+                    );
+                    return;
+                };
+                match result {
+                    Ok(trades) => {
+                        if trades.is_empty() {
+                            self.derive_loads
+                                .insert(underlying, CacheLoadState::LoadedEmpty);
+                            log::debug!(
+                                "GEX DeriveCacheLoadedEmpty underlying={underlying} epoch={epoch} cache_epoch={cache_epoch}"
+                            );
+                            return;
+                        }
+                        let mut by_id = self
+                            .derive_trades
+                            .remove(&underlying)
+                            .unwrap_or_default()
+                            .into_iter()
+                            .map(|trade| (trade.trade_id.clone(), trade))
+                            .collect::<FxHashMap<_, _>>();
+                        for trade in trades {
+                            by_id.entry(trade.trade_id.clone()).or_insert(trade);
+                        }
+                        let cutoff = now.saturating_sub(DERIVE_RETENTION_MS);
+                        let mut merged = by_id
+                            .into_values()
+                            .filter(|trade| trade.timestamp >= cutoff && trade.timestamp <= now)
+                            .collect::<Vec<_>>();
+                        merged.sort_by_key(|trade| trade.timestamp);
+                        if merged.len() > 50_000 {
+                            merged.drain(..merged.len() - 50_000);
+                        }
+                        if let Some(latest) = merged.last().map(|trade| trade.timestamp) {
+                            let watermark = self
+                                .derive_watermarks
+                                .get(&underlying)
+                                .copied()
+                                .unwrap_or(UnixMs::ZERO);
+                            if latest > watermark {
+                                self.derive_watermarks.insert(underlying, latest);
+                            }
+                        }
+                        let retained = merged.len();
+                        self.derive_trades.insert(underlying, merged);
+                        if !self.derive_trades_refreshed_at.contains_key(&underlying) {
+                            self.derive_stale.insert(underlying);
+                        }
+                        self.derive_loads.insert(underlying, CacheLoadState::Loaded);
+                        log::info!(
+                            "Derive CacheLoaded underlying={underlying} trades={retained} watermark={} stale={}",
+                            self.derive_watermarks
+                                .get(&underlying)
+                                .copied()
+                                .unwrap_or(UnixMs::ZERO),
+                            self.derive_stale.contains(&underlying)
+                        );
+                    }
+                    Err(error) => {
+                        let (state, next_attempts, delay) =
+                            cache_load_failure_state(attempts, error, now);
+                        log::warn!(
+                            "GEX CacheLoadFailed | kind=derive_trades underlying={underlying} epoch={epoch} cache_epoch={cache_epoch} attempt={next_attempts} retry_in_ms={delay} max_attempts={CACHE_LOAD_MAX_ATTEMPTS} error={}",
+                            error.label()
+                        );
+                        self.derive_loads.insert(underlying, state);
+                    }
                 }
-                log::info!(
-                    "Derive CacheLoaded underlying={underlying} trades={retained} watermark={} stale={}",
-                    self.derive_watermarks
-                        .get(&underlying)
-                        .copied()
-                        .unwrap_or(UnixMs::ZERO),
-                    self.derive_stale.contains(&underlying)
-                );
             }
             GexCacheLoadResult::GexHistory {
                 key,
-                report,
-                legacy_report,
-                ..
+                epoch,
+                cache_epoch,
+                result,
             } => {
-                let canonical = series_cache_key(key);
-                let legacy = legacy_series_cache_key(key);
-                let mut combined = report.snapshots.clone();
-                if !legacy_report.snapshots.is_empty() {
+                let Some(attempts) =
+                    cache_load_loading_attempts(self.history_loads.get(&key), epoch, cache_epoch)
+                else {
                     log::debug!(
-                        "GEX HistoryLegacyKey | canonical={} legacy={} snapshots={}",
-                        canonical,
-                        legacy,
-                        legacy_report.snapshots.len()
+                        "GEX CacheLoadIgnored | reason=not_loading kind=history key={} epoch={epoch} cache_epoch={cache_epoch}",
+                        series_cache_key(key)
                     );
-                    combined.extend(legacy_report.snapshots.clone());
-                }
-                let mut stored = combined
-                    .into_iter()
-                    .map(|value| HistoricalGexSnapshot {
-                        revision: 0,
-                        value: Arc::new(value),
-                    })
-                    .collect::<Vec<_>>();
-                stored.sort_by_key(|entry| entry.value.observed_at);
-                stored.dedup_by_key(|entry| entry.value.observed_at);
-                let first = stored.first().map(|entry| entry.value.observed_at.as_u64());
-                let last = stored.last().map(|entry| entry.value.observed_at.as_u64());
-                let loaded = stored.len();
-                let history = self.derived_history.entry(key).or_default();
-                for entry in stored {
-                    if history
-                        .iter()
-                        .any(|existing| existing.value.observed_at == entry.value.observed_at)
-                    {
-                        continue;
+                    return;
+                };
+                match result {
+                    Ok((report, legacy_report)) => {
+                        let canonical = series_cache_key(key);
+                        let legacy = legacy_series_cache_key(key);
+                        let mut combined = report.snapshots.clone();
+                        if !legacy_report.snapshots.is_empty() {
+                            log::debug!(
+                                "GEX HistoryLegacyKey | canonical={} legacy={} snapshots={}",
+                                canonical,
+                                legacy,
+                                legacy_report.snapshots.len()
+                            );
+                            combined.extend(legacy_report.snapshots.clone());
+                        }
+                        let mut stored = combined
+                            .into_iter()
+                            .map(|value| HistoricalGexSnapshot {
+                                revision: 0,
+                                value: Arc::new(value),
+                            })
+                            .collect::<Vec<_>>();
+                        stored.sort_by_key(|entry| entry.value.observed_at);
+                        stored.dedup_by_key(|entry| entry.value.observed_at);
+                        let first = stored.first().map(|entry| entry.value.observed_at.as_u64());
+                        let last = stored.last().map(|entry| entry.value.observed_at.as_u64());
+                        let loaded = stored.len();
+                        let history = self.derived_history.entry(key).or_default();
+                        for entry in stored {
+                            if history.iter().any(|existing| {
+                                existing.value.observed_at == entry.value.observed_at
+                            }) {
+                                continue;
+                            }
+                            let position = history
+                                .iter()
+                                .position(|existing| {
+                                    existing.value.observed_at > entry.value.observed_at
+                                })
+                                .unwrap_or(history.len());
+                            history.insert(position, entry);
+                        }
+                        self.history_loads.insert(
+                            key,
+                            if loaded == 0 {
+                                CacheLoadState::LoadedEmpty
+                            } else {
+                                CacheLoadState::Loaded
+                            },
+                        );
+                        log::debug!(
+                            "GEX HistoryLoaded | key={} requested_buckets={} found_buckets={} decoded={} valid={} discarded={} deduplicated={} corrupt_buckets={} loaded={} first={:?} last={:?}",
+                            canonical,
+                            report.buckets_requested,
+                            report.buckets_found,
+                            report.decoded,
+                            report.valid,
+                            report.discarded,
+                            report.deduplicated,
+                            report.corrupt_buckets,
+                            loaded,
+                            first,
+                            last,
+                        );
                     }
-                    let position = history
-                        .iter()
-                        .position(|existing| existing.value.observed_at > entry.value.observed_at)
-                        .unwrap_or(history.len());
-                    history.insert(position, entry);
+                    Err(error) => {
+                        let (state, next_attempts, delay) =
+                            cache_load_failure_state(attempts, error, now);
+                        log::warn!(
+                            "GEX CacheLoadFailed | kind=history key={} epoch={epoch} cache_epoch={cache_epoch} attempt={next_attempts} retry_in_ms={delay} max_attempts={CACHE_LOAD_MAX_ATTEMPTS} error={}",
+                            series_cache_key(key),
+                            error.label()
+                        );
+                        self.history_loads.insert(key, state);
+                    }
                 }
-                log::debug!(
-                    "GEX HistoryLoaded | key={} requested_buckets={} found_buckets={} decoded={} valid={} discarded={} deduplicated={} corrupt_buckets={} loaded={} first={:?} last={:?}",
-                    canonical,
-                    report.buckets_requested,
-                    report.buckets_found,
-                    report.decoded,
-                    report.valid,
-                    report.discarded,
-                    report.deduplicated,
-                    report.corrupt_buckets,
-                    loaded,
-                    first,
-                    last,
-                );
             }
         }
     }
@@ -1750,14 +2003,14 @@ impl GexDataCoordinator {
         self.raw_snapshots.clear();
         self.derived_snapshots.clear();
         self.derived_history.clear();
-        self.loaded_history.clear();
+        self.history_loads.clear();
         self.pending_cache_loads.clear();
         self.proxy_history.clear();
-        self.proxy_loaded.clear();
+        self.proxy_loads.clear();
         self.proxy_stale.clear();
         self.proxy_refreshed_at.clear();
         self.derive_trades.clear();
-        self.derive_loaded.clear();
+        self.derive_loads.clear();
         self.derive_watermarks.clear();
         self.derive_stale.clear();
         self.derive_trades_refreshed_at.clear();
@@ -1899,6 +2152,30 @@ impl GexDataCoordinator {
         );
     }
 
+    #[cfg(test)]
+    pub(super) fn proxy_load_state(&self, underlying: OptionsUnderlying) -> CacheLoadState {
+        self.proxy_loads
+            .get(&underlying)
+            .copied()
+            .unwrap_or(CacheLoadState::NotRequested)
+    }
+
+    #[cfg(test)]
+    pub(super) fn derive_load_state(&self, underlying: OptionsUnderlying) -> CacheLoadState {
+        self.derive_loads
+            .get(&underlying)
+            .copied()
+            .unwrap_or(CacheLoadState::NotRequested)
+    }
+
+    #[cfg(test)]
+    pub(super) fn history_load_state(&self, key: DerivedGexSeriesKey) -> CacheLoadState {
+        self.history_loads
+            .get(&key)
+            .copied()
+            .unwrap_or(CacheLoadState::NotRequested)
+    }
+
     fn load_persistent(&mut self) {
         for snapshot in load_persistent_snapshots(&self.cache_path) {
             if snapshot.contracts.is_empty() {
@@ -1919,6 +2196,72 @@ impl GexDataCoordinator {
                     loaded_from_disk: true,
                 },
             );
+        }
+    }
+}
+
+fn cache_load_should_enqueue(state: Option<&CacheLoadState>, now: UnixMs) -> Option<u32> {
+    match state {
+        None | Some(CacheLoadState::NotRequested) => Some(0),
+        Some(CacheLoadState::TemporaryFailure {
+            attempts,
+            retry_after,
+            ..
+        }) if *attempts < CACHE_LOAD_MAX_ATTEMPTS && now >= *retry_after => Some(*attempts),
+        _ => None,
+    }
+}
+
+fn cache_load_loading_attempts(
+    state: Option<&CacheLoadState>,
+    epoch: u64,
+    cache_epoch: u64,
+) -> Option<u32> {
+    match state {
+        Some(CacheLoadState::Loading {
+            epoch: state_epoch,
+            cache_epoch: state_cache_epoch,
+            attempts,
+        }) if *state_epoch == epoch && *state_cache_epoch == cache_epoch => Some(*attempts),
+        _ => None,
+    }
+}
+
+fn cache_load_failure_state(
+    attempts: u32,
+    error: CacheReadError,
+    now: UnixMs,
+) -> (CacheLoadState, u32, u64) {
+    let attempts = attempts.saturating_add(1);
+    let exponent = attempts.saturating_sub(1).min(16);
+    let delay = CACHE_LOAD_RETRY_BASE_MS
+        .saturating_mul(1u64 << exponent)
+        .min(CACHE_LOAD_RETRY_MAX_MS);
+    (
+        CacheLoadState::TemporaryFailure {
+            attempts,
+            retry_after: now.saturating_add(delay),
+            last_error: error,
+        },
+        attempts,
+        delay,
+    )
+}
+
+fn reset_exhausted_cache_loads<K>(map: &mut FxHashMap<K, CacheLoadState>) {
+    for state in map.values_mut() {
+        if let CacheLoadState::TemporaryFailure {
+            attempts,
+            last_error,
+            ..
+        } = state
+            && *attempts >= CACHE_LOAD_MAX_ATTEMPTS
+        {
+            *state = CacheLoadState::TemporaryFailure {
+                attempts: 0,
+                retry_after: UnixMs::ZERO,
+                last_error: *last_error,
+            };
         }
     }
 }

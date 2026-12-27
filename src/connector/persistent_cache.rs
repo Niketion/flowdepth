@@ -451,6 +451,27 @@ enum CacheEnqueueError {
     StaleEpoch,
 }
 
+/// Typed failure modes for asynchronous cache reads so callers can tell an
+/// empty result from a transient queue or worker failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CacheReadError {
+    QueueSaturated,
+    WorkerUnavailable,
+    WorkerFailed,
+    CacheUnavailable,
+}
+
+impl CacheReadError {
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::QueueSaturated => "QueueSaturated",
+            Self::WorkerUnavailable => "WorkerUnavailable",
+            Self::WorkerFailed => "WorkerFailed",
+            Self::CacheUnavailable => "CacheUnavailable",
+        }
+    }
+}
+
 enum JobCancellation {
     /// Reply jobs skip execution when the caller future is dropped before the job starts.
     Cancellable(Arc<AtomicBool>),
@@ -720,6 +741,22 @@ impl Drop for CacheWorker {
 }
 
 #[cfg(test)]
+impl CacheWorker {
+    async fn enqueue_reply_job_result_for_test<T, F>(
+        &self,
+        operation: &'static str,
+        payload_bytes: usize,
+        task_body: F,
+    ) -> Result<T, CacheReadError>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        enqueue_reply_job_result(self, operation, payload_bytes, None, task_body).await
+    }
+}
+
+#[cfg(test)]
 impl WorkerShared {
     fn reserved_bytes_for_test(&self) -> usize {
         self.reserved_bytes.load(Ordering::Acquire)
@@ -872,13 +909,13 @@ impl Drop for CancelOnDrop {
     }
 }
 
-async fn enqueue_reply_job<T, F>(
+async fn enqueue_reply_job_result<T, F>(
     worker: &CacheWorker,
     operation: &'static str,
     payload_bytes: usize,
     epoch: Option<u64>,
     task_body: F,
-) -> Option<T>
+) -> Result<T, CacheReadError>
 where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
@@ -890,33 +927,62 @@ where
         let result = task_body();
         let _ = tx.send(result);
     });
-    if worker
-        .try_enqueue_job(
-            operation,
-            payload_bytes,
-            epoch,
-            JobCancellation::Cancellable(cancelled),
-            task,
-        )
-        .is_err()
-    {
-        log::debug!("CACHE ReplyEnqueueRejected | operation={operation}");
+    if let Err(error) = worker.try_enqueue_job(
+        operation,
+        payload_bytes,
+        epoch,
+        JobCancellation::Cancellable(cancelled),
+        task,
+    ) {
+        let read_error = match error {
+            CacheEnqueueError::Full | CacheEnqueueError::BudgetFull => {
+                CacheReadError::QueueSaturated
+            }
+            CacheEnqueueError::Closed | CacheEnqueueError::StaleEpoch => {
+                CacheReadError::WorkerUnavailable
+            }
+        };
+        log::debug!(
+            "CACHE ReplyEnqueueRejected | operation={operation} error={}",
+            read_error.label()
+        );
         drop(cancel_guard);
-        return None;
+        return Err(read_error);
     }
     let result = rx.await;
     drop(cancel_guard);
     match result {
-        Ok(result) => Some(result),
+        Ok(result) => Ok(result),
         Err(_) => {
             log::error!("CACHE WorkerFailed | operation={operation}");
-            None
+            Err(CacheReadError::WorkerFailed)
         }
     }
 }
 
-/// Runs synchronous redb cache work on the dedicated bounded FIFO worker.
-pub(crate) async fn run_market_cache_blocking<T, F>(operation: &'static str, f: F) -> Option<T>
+#[cfg(test)]
+async fn enqueue_reply_job<T, F>(
+    worker: &CacheWorker,
+    operation: &'static str,
+    payload_bytes: usize,
+    epoch: Option<u64>,
+    task_body: F,
+) -> Option<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    enqueue_reply_job_result(worker, operation, payload_bytes, epoch, task_body)
+        .await
+        .ok()
+}
+
+/// Runs synchronous redb cache work on the dedicated bounded FIFO worker and
+/// reports typed failures instead of collapsing them into an empty payload.
+pub(crate) async fn run_market_cache_blocking_result<T, F>(
+    operation: &'static str,
+    f: F,
+) -> Result<T, CacheReadError>
 where
     T: Send + 'static,
     F: FnOnce(&'static MarketDataCache) -> T + Send + 'static,
@@ -925,12 +991,24 @@ where
         Ok(worker) => worker,
         Err(error) => {
             log::error!("CACHE WorkerUnavailable | operation={operation} error={error}");
-            return None;
+            return Err(CacheReadError::WorkerUnavailable);
         }
     };
-    enqueue_reply_job(worker, operation, 0, None, move || market_cache().map(f))
-        .await
-        .flatten()
+    let value =
+        enqueue_reply_job_result(worker, operation, 0, None, move || market_cache().map(f)).await?;
+    value.ok_or_else(|| {
+        log::error!("CACHE CacheUnavailable | operation={operation}");
+        CacheReadError::CacheUnavailable
+    })
+}
+
+/// Runs synchronous redb cache work on the dedicated bounded FIFO worker.
+pub(crate) async fn run_market_cache_blocking<T, F>(operation: &'static str, f: F) -> Option<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&'static MarketDataCache) -> T + Send + 'static,
+{
+    run_market_cache_blocking_result(operation, f).await.ok()
 }
 
 /// Admits a fire-and-forget cache write gated by the invalidation epoch.
@@ -3103,9 +3181,163 @@ mod tests {
         ));
         assert_eq!(panicked, None);
         wait_for_worker_reservation_release(&worker, 0);
+        let panicked_result = block_on_cache_future(worker.enqueue_reply_job_result_for_test(
+            "panic_result",
+            40,
+            || -> usize { panic!("boom") },
+        ));
+        assert_eq!(panicked_result, Err(CacheReadError::WorkerFailed));
+        wait_for_worker_reservation_release(&worker, 0);
         let after = block_on_cache_future(enqueue_reply_job(&worker, "after", 10, None, || 9));
         assert_eq!(after, Some(9));
         wait_for_worker_reservation_release(&worker, 0);
+    }
+
+    #[test]
+    fn reply_read_reports_queue_saturation_and_recovers_after_drain() {
+        use std::sync::{Arc, Condvar, Mutex};
+
+        let worker = CacheWorker::spawn_with_limits(1, 100, "test-cache-worker-read-saturation")
+            .expect("cache worker");
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let (started_tx, started_rx) = mpsc::sync_channel(1);
+        let blocker_gate = Arc::clone(&gate);
+        worker
+            .try_enqueue_job(
+                "blocker",
+                0,
+                None,
+                JobCancellation::Write,
+                Box::new(move || {
+                    let _ = started_tx.send(());
+                    let (lock, condvar) = &*blocker_gate;
+                    let mut released = lock.lock().unwrap();
+                    while !*released {
+                        released = condvar.wait(released).unwrap();
+                    }
+                }),
+            )
+            .expect("blocker enqueue");
+        started_rx.recv().expect("blocker started");
+
+        let (fill_tx, fill_rx) = mpsc::sync_channel(1);
+        worker
+            .try_enqueue_job(
+                "fill",
+                0,
+                None,
+                JobCancellation::Write,
+                Box::new(move || {
+                    let _ = fill_tx.send(());
+                }),
+            )
+            .expect("queue accepts one filler job");
+
+        let saturated = block_on_cache_future(worker.enqueue_reply_job_result_for_test(
+            "read_saturated",
+            0,
+            || 42usize,
+        ));
+        assert_eq!(saturated, Err(CacheReadError::QueueSaturated));
+        assert_eq!(worker.shared.reserved_bytes_for_test(), 0);
+
+        {
+            let (lock, condvar) = &*gate;
+            *lock.lock().unwrap() = true;
+            condvar.notify_all();
+        }
+        fill_rx.recv().expect("filler drained");
+        let (barrier_tx, barrier_rx) = mpsc::sync_channel(1);
+        worker
+            .try_enqueue_job(
+                "barrier",
+                0,
+                None,
+                JobCancellation::Write,
+                Box::new(move || {
+                    let _ = barrier_tx.send(());
+                }),
+            )
+            .expect("barrier enqueue after drain");
+        barrier_rx.recv().expect("barrier ran");
+
+        let recovered = block_on_cache_future(worker.enqueue_reply_job_result_for_test(
+            "read_recovered",
+            0,
+            || 42usize,
+        ));
+        assert_eq!(recovered, Ok(42));
+        assert_eq!(worker.shared.reserved_bytes_for_test(), 0);
+    }
+
+    #[test]
+    fn cancelled_reply_read_result_skips_execution_while_queued() {
+        use std::sync::{Arc, Condvar, Mutex};
+
+        let worker = CacheWorker::spawn_with_limits(8, 100, "test-cache-worker-read-cancel")
+            .expect("cache worker");
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let (started_tx, started_rx) = mpsc::sync_channel(1);
+        let blocker_gate = Arc::clone(&gate);
+        worker
+            .try_enqueue_job(
+                "blocker",
+                0,
+                None,
+                JobCancellation::Write,
+                Box::new(move || {
+                    let _ = started_tx.send(());
+                    let (lock, condvar) = &*blocker_gate;
+                    let mut released = lock.lock().unwrap();
+                    while !*released {
+                        released = condvar.wait(released).unwrap();
+                    }
+                }),
+            )
+            .expect("blocker enqueue");
+        started_rx.recv().expect("blocker started");
+
+        let executed = Arc::new(AtomicBool::new(false));
+        let executed_in_job = Arc::clone(&executed);
+        let mut future =
+            Box::pin(
+                worker.enqueue_reply_job_result_for_test("cancelled_read", 0, move || {
+                    executed_in_job.store(true, Ordering::SeqCst);
+                    7usize
+                }),
+            );
+        {
+            use std::task::{Context, Poll, Wake, Waker};
+            struct NoopWake;
+            impl Wake for NoopWake {
+                fn wake(self: Arc<Self>) {}
+            }
+            let waker = Waker::from(Arc::new(NoopWake));
+            let mut cx = Context::from_waker(&waker);
+            assert!(matches!(future.as_mut().poll(&mut cx), Poll::Pending));
+        }
+        drop(future);
+
+        let (barrier_tx, barrier_rx) = mpsc::sync_channel(1);
+        worker
+            .try_enqueue_job(
+                "barrier",
+                0,
+                None,
+                JobCancellation::Write,
+                Box::new(move || {
+                    let _ = barrier_tx.send(());
+                }),
+            )
+            .expect("barrier enqueue");
+        {
+            let (lock, condvar) = &*gate;
+            *lock.lock().unwrap() = true;
+            condvar.notify_all();
+        }
+        barrier_rx.recv().expect("barrier finished");
+        assert!(!executed.load(Ordering::SeqCst));
+        assert_eq!(worker.shared.reserved_bytes_for_test(), 0);
     }
 
     #[test]
@@ -3148,6 +3380,12 @@ mod tests {
             ),
             Err(CacheEnqueueError::Closed)
         );
+        let closed_result = block_on_cache_future(worker.enqueue_reply_job_result_for_test(
+            "closed_read",
+            0,
+            || 1usize,
+        ));
+        assert_eq!(closed_result, Err(CacheReadError::WorkerUnavailable));
     }
 
     #[test]
