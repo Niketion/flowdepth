@@ -6,12 +6,12 @@ use exchange::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
 
-use super::failure::{self, FailureState};
-use super::{
+use super::cache_load::{
     CACHE_LOAD_MAX_ATTEMPTS, CacheLoadState, GexCacheLoadRequest, cache_load_failure_state,
     cache_load_loading_attempts, cache_load_should_enqueue, reset_exhausted_cache_loads,
     retry_temporary_cache_loads,
 };
+use super::failure::{self, FailureState};
 use crate::connector::gex::fetch::{GexProxyFetchCompletion, PROXY_REFRESH_MS};
 use crate::connector::gex::persistence::{normalize_proxy_points, proxy_cache_key};
 use crate::connector::persistent_cache::{

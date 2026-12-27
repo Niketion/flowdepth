@@ -11,12 +11,12 @@ use exchange::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
 
-use super::failure::{self, FailureState};
-use super::{
+use super::cache_load::{
     CACHE_LOAD_MAX_ATTEMPTS, CacheLoadState, GexCacheLoadRequest, cache_load_failure_state,
     cache_load_loading_attempts, cache_load_should_enqueue, reset_exhausted_cache_loads,
     retry_temporary_cache_loads,
 };
+use super::failure::{self, FailureState};
 use crate::connector::gex::fetch::{
     DERIVE_FETCH_OVERLAP_MS, DERIVE_INITIAL_BACKFILL_MS, DERIVE_INSTRUMENT_REFRESH_MS,
     DERIVE_RETENTION_MS, DERIVE_TRADE_REFRESH_MS, DeriveInstrumentsFetchResult,

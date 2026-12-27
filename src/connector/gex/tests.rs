@@ -716,7 +716,7 @@ fn corrupt_persistent_snapshot_is_ignored() {
     ));
     std::fs::write(&path, b"not-json").expect("fixture");
     let value = GexDataCoordinator::new(path.clone());
-    assert!(value.raw_snapshots.is_empty());
+    assert!(value.raw_snapshots().is_empty());
     let _ = std::fs::remove_file(path);
 }
 
@@ -1095,12 +1095,12 @@ fn history_is_ordered_deduplicated_and_pruned() {
     value.append_history(key, 2, heatmap_snapshot(newer, key.model), now);
     value.append_history(key, 1, heatmap_snapshot(older, key.model), now);
     value.append_history(key, 3, heatmap_snapshot(newer, key.model), now);
-    assert_eq!(value.derived_history[&key].len(), 2);
-    assert_eq!(value.derived_history[&key][0].value.observed_at, older);
+    assert_eq!(value.derived_history()[&key].len(), 2);
+    assert_eq!(value.derived_history()[&key][0].value.observed_at, older);
     let expired = now.saturating_sub(24 * 60 * 60 * 1_000 + 1);
     value.append_history(key, 4, heatmap_snapshot(expired, key.model), now);
     assert!(
-        value.derived_history[&key]
+        value.derived_history()[&key]
             .iter()
             .all(|entry| entry.value.observed_at != expired)
     );
@@ -1125,10 +1125,10 @@ fn histories_are_separated_by_dataset_configuration() {
     };
     value.append_history(base, 1, heatmap_snapshot(now, base.model), now);
     value.append_history(absolute, 1, heatmap_snapshot(now, absolute.model), now);
-    assert_eq!(value.derived_history.len(), 2);
+    assert_eq!(value.derived_history().len(), 2);
     assert!(!Arc::ptr_eq(
-        &value.derived_history[&base][0].value,
-        &value.derived_history[&absolute][0].value
+        &value.derived_history()[&base][0].value,
+        &value.derived_history()[&absolute][0].value
     ));
 }
 
@@ -1151,7 +1151,7 @@ fn history_has_an_absolute_snapshot_cap() {
         snapshot.observed_at = now.saturating_sub(5_761 - revision);
         value.append_history(key, revision + 1, Arc::new(snapshot), now);
     }
-    assert_eq!(value.derived_history[&key].len(), 5_760);
+    assert_eq!(value.derived_history()[&key].len(), 5_760);
 }
 
 #[test]
@@ -1342,7 +1342,7 @@ fn async_cache_loads_are_epoch_gated_across_persistent_invalidation() {
     value.complete_cache_load(stale_history_result, now);
     value.complete_cache_load(stale_proxy_result, now);
     assert!(
-        value.derived_history.is_empty(),
+        value.derived_history().is_empty(),
         "pre-invalidation history read must not repopulate state"
     );
     assert!(
@@ -1405,7 +1405,10 @@ fn async_cache_loads_are_epoch_gated_across_persistent_invalidation() {
         },
         now,
     );
-    assert_eq!(value.derived_history.get(&key).map(VecDeque::len), Some(1));
+    assert_eq!(
+        value.derived_history().get(&key).map(VecDeque::len),
+        Some(1)
+    );
     let proxy = value.proxy_history(OptionsUnderlying::Btc, now);
     assert_eq!(proxy.len(), 1);
     assert_eq!(proxy[0].total_gex, 20.0);
@@ -1729,7 +1732,7 @@ fn cache_load_states_distinguish_not_requested_loading_loaded_empty_and_failure(
     );
     assert_eq!(value.history_load_state(key_eth), CacheLoadState::Loaded);
     assert_eq!(
-        value.derived_history.get(&key_eth).map(VecDeque::len),
+        value.derived_history().get(&key_eth).map(VecDeque::len),
         Some(1)
     );
     assert!(value.take_cache_load_requests(now).is_empty());
@@ -1802,7 +1805,7 @@ fn failed_cache_loads_back_off_retry_and_stop_at_max_attempts() {
         );
         assert!(
             value
-                .derived_history
+                .derived_history()
                 .get(&key)
                 .is_none_or(VecDeque::is_empty),
             "failed cache read must not load history"
@@ -2141,7 +2144,7 @@ fn corrupt_cache_records_map_to_invalid_without_retrying() {
     assert_eq!(value.history_load_state(key), CacheLoadState::Invalid);
     assert!(
         value
-            .derived_history
+            .derived_history()
             .get(&key)
             .is_none_or(VecDeque::is_empty),
         "invalid history must not load snapshots"
@@ -2228,7 +2231,7 @@ fn storage_cache_read_failures_map_to_temporary_failure_and_retry() {
     );
     assert!(
         value
-            .derived_history
+            .derived_history()
             .get(&key)
             .is_none_or(VecDeque::is_empty)
     );
@@ -2282,7 +2285,7 @@ fn stale_cache_load_results_and_failures_are_ignored_after_mid_load_invalidation
         },
         now,
     );
-    assert!(value.derived_history.is_empty());
+    assert!(value.derived_history().is_empty());
     assert!(matches!(
         value.history_load_state(key),
         CacheLoadState::Loading { epoch, .. } if epoch == fresh_epoch
@@ -2340,7 +2343,10 @@ fn stale_cache_load_results_and_failures_are_ignored_after_mid_load_invalidation
         now,
     );
     assert_eq!(value.history_load_state(key), CacheLoadState::Loaded);
-    assert_eq!(value.derived_history.get(&key).map(VecDeque::len), Some(1));
+    assert_eq!(
+        value.derived_history().get(&key).map(VecDeque::len),
+        Some(1)
+    );
 
     // Duplicate completion after Loaded must be ignored.
     value.complete_cache_load(
@@ -2569,7 +2575,7 @@ fn pre_invalidation_fetch_completions_are_rejected_and_active_subscribers_resche
     );
 
     assert!(value.instruments_for(eth_key).is_empty());
-    assert!(!value.raw_snapshots.contains_key(&btc_key));
+    assert!(!value.raw_snapshots().contains_key(&btc_key));
     assert!(
         value
             .take_persistent_save(now.saturating_add(PERSISTENT_SAVE_DEBOUNCE_MS))
@@ -2628,7 +2634,7 @@ fn pre_invalidation_fetch_completions_are_rejected_and_active_subscribers_resche
         },
         now,
     );
-    assert!(value.raw_snapshots.contains_key(&btc_key));
+    assert!(value.raw_snapshots().contains_key(&btc_key));
 }
 
 #[test]
