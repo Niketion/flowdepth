@@ -1,20 +1,23 @@
 # Flowdepth Architecture
 
-Status: Phase II M9–M11.1 implemented on Windows x64 (branch
-`refactor/enterprise-reengineering`, commit `36b4a35`; M11.1 Done & Verified for
-automated cross-platform qualification; manual GUI smoke test pending human
-execution; final `Refactor CI` run `52123977769` on `36b4a35` passed Linux
-`ubuntu-latest`, macOS `macos-15-intel`, and Windows `windows-latest`; realigned
-with `origin/develop` at `af06eb9` by merge commit `338343f`; upstream
-reference `upstream/main` at `1db6b67`, tag `v0.9.1`). Cross-platform CI is
-configured in `.github/workflows/refactor-ci.yml`; `.github/workflows/develop-ci.yml`
-runs default-features Clippy, tests, and doctests alongside all-features steps.
+Status: Phase II M9–M12 implemented on Windows x64 (branch
+`refactor/enterprise-reengineering`, commit `8932952`); M12 is Done & Verified
+(automated cross-platform qualification; manual GUI smoke test pending human
+execution). `Refactor CI` run `52342082838` passed Linux `ubuntu-latest`, macOS
+`macos-15-intel`, and Windows `windows-latest` at `8f8a9d2`; final M12
+`Refactor CI` run `52361919885` passed Linux `ubuntu-latest` (job `161955794319`,
+5m15s), macOS `macos-15-intel` (job `161955794350`, 15m01s), and Windows
+`windows-latest` (job `161955793693`, 9m58s) at `8932952`. M11.1 was qualified
+at `36b4a35`; realigned with `origin/develop` at `af06eb9` by merge commit
+`338343f`; upstream reference `upstream/main` at `1db6b67`, tag `v0.9.1`. Cross-platform CI is configured in
+`.github/workflows/refactor-ci.yml`; `.github/workflows/develop-ci.yml` runs
+default-features Clippy, tests, and doctests alongside all-features steps.
 This document describes the implemented architecture, the upstream isolation
 boundary, and the measured size reductions against the baseline (`931e6bd`).
 
 Related documents:
 
-- [ADR.md](ADR.md) — accepted architecture decisions (M1–M11.1).
+- [ADR.md](ADR.md) — accepted architecture decisions (M1–M12).
 - [UPSTREAM.md](UPSTREAM.md) — isolated upstream merge simulation and compatibility report.
 - [ROADMAP.md](ROADMAP.md) — milestone tracker, decisions and change log.
 - [BENCHMARKS.md](BENCHMARKS.md) — reproducible release benchmark baseline, comparisons and replay benchmarks.
@@ -40,10 +43,10 @@ flowchart TD
 
 | Crate | Responsibility | Implemented key modules |
 | --- | --- | --- |
-| `flowsurface-exchange` | Venue-neutral market data types, five venue adapters (REST + WebSocket), options clients, order-flow events | `adapter/{client,http,ws}.rs` (bounded raw-frame transport and event-aware backpressure), `adapter/depth_sync.rs`, `adapter/timeframe_parse.rs`, `adapter/hub/{binance,bybit,hyperliquid,okex,mexc}/`, `depth.rs`, `unit/`, `options/`, `orderflow.rs`, `adapter.rs` (shared `oi_request_limit`), `benches/` |
+| `flowsurface-exchange` | Venue-neutral market data types, five venue adapters (REST + WebSocket), options clients, order-flow events | `adapter/ws.rs` (94-line facade over `adapter/ws/{event_queue,raw_queue,heartbeat,transport,session,tests}`; bounded raw-frame transport and event-aware backpressure), `adapter/{client,http}.rs`, `adapter/depth_sync.rs`, `adapter/timeframe_parse.rs`, `adapter/hub/{binance,bybit,hyperliquid,okex,mexc}/`, `depth.rs`, `unit/`, `options/`, `orderflow.rs`, `adapter.rs` (shared `oi_request_limit`), `benches/` |
 | `flowsurface-data` | Domain state, saved-state persistence and migration, layouts, chart calculations, aggregation, indicator catalog, news, iceberg detector, live market-state store | `lib.rs` (30-line facade), `persistence/{mod,state_io,migration,cleanup}.rs`, `store.rs` (`TickerStore`, keyed by `Ticker`), `store/{depth,klines,trades,tick_cursor}.rs`, `chart/gex/{mod,types,config,calc,metrics,flows,proxy,zones}.rs`, `chart/heatmap.rs` (`HistoricalDepth` discontinuities), `config/`, `layout/`, `chart/{kline,ticks,comparison}.rs`, `aggr/{time,ticks}.rs`, `orderflow/iceberg.rs`, `news.rs`, `benches/e2e_replay.rs` |
 | `flowsurface-indicator-engine` | `.ind` scripting language: parser, compiler, runtime, intrinsics, limits, CLI | Unchanged upstream-shared crate (`lib.rs`, `runtime.rs`, `parser/`, `compiler/`, `intrinsic.rs`, `bin/flowsurface-indicator.rs`) |
-| `flowsurface` (root) | iced desktop application: message dispatch, dashboard/panes, market-data orchestration (`MarketData`), GEX coordination, custom wgpu heatmap, widgets, modals, native popout docking | `main.rs`, `app/{mod,market_events,tick,layout_window,modals}.rs`, `screen/dashboard.rs`, `screen/dashboard/{stream_index,streams,backfill}.rs`, `connector/market.rs`, `connector/iceberg.rs` (`IcebergDetectorRegistry`), `connector/{fetcher,persistent_cache}.rs`, `connector/fetcher/{format,policy}.rs`, `window/docking.rs`, `window/docking/{peer,overlay}.rs`, `chart/kline.rs`, `chart/kline/overlay/{mod,gex,vwap,session_profile,bubbles}.rs`, `connector/gex/{coordinator,fetch,persistence}.rs`, `modal/settings.rs`, `widget/chart/`, `indicators/` |
+| `flowsurface` (root) | iced desktop application: message dispatch, dashboard/panes, market-data orchestration (`MarketData`), GEX coordination, custom wgpu heatmap, widgets, modals, native popout docking | `main.rs`, `app/{mod,market_events,tick,layout_window,modals}.rs` + `app/state.rs` (8 concrete state groups), `screen/dashboard.rs` + `screen/dashboard/{stream_index,streams,backfill,gex,ingestion,docking,layout}.rs`, `screen/dashboard/pane.rs` + `pane/{content,gex,view,setup,update,tests}`, `connector/market.rs`, `connector/iceberg.rs` (`IcebergDetectorRegistry`), `connector/{fetcher,persistent_cache}.rs`, `connector/fetcher/{format,policy,types,handler,request,oi,kline,trades}.rs`, `connector/persistent_cache/{error,codec,coverage,worker,database,gex,tests}.rs`, `window/docking.rs`, `window/docking/{peer,overlay}.rs`, `chart/kline.rs` + `chart/kline/{state,fetch,render}.rs` alongside `overlay/`, `drawing`, `tpo`, `chart/heatmap.rs` + `chart/heatmap/{state,render}.rs`, `connector/gex/{coordinator,fetch,persistence}.rs` + `connector/gex/coordinator/{failure,proxy,derive,chain,quantwheel,cache_load}.rs`, `modal/settings.rs`, `widget/chart/`, `indicators/` |
 
 #### Key market-data components
 
@@ -332,19 +335,25 @@ paths and scope-adjusted deviations:
 | GEX snapshot persistence | Synchronous write in `update` | Atomic GEX persistence with `(owner_id, epoch)` ownership, epoch-tagged fetches, non-blocking UI invalidation and cross-platform atomic replacement preserving the prior valid file; coordinator owns dirty revision and completion message |
 | Charts / heatmap | Deep book clones and unbounded pause buffer | `HeatmapChart` stores bounded `Arc<Depth>` pause entries; `HistoricalDepth` tracks explicit discontinuities (O(1) gap-bridging guard, bounded history); incremental timestamp-ordered replay (`MAX_PAUSE_BUFFER_SNAPSHOTS = 2,048`, `MAX_PAUSE_REPLAY_PER_STEP = 256`); `Event::DepthDiscontinuous` propagates through `TickerStore::mark_depth_discontinuity` to both `Heatmap` and `ShaderHeatmap`, and `ShaderHeatmap`/`GridRing` clear gap columns |
 | Phase II modularization | Logic spread across dashboard, fetcher and overlay files | `dashboard/backfill.rs`, `fetcher/{format,policy}.rs` and `kline/overlay/bubbles.rs`; shared `oi_request_limit`; `KlineIndicator::ALL` catalog contract |
+| M12 deep decomposition | Monolithic entry files (`ws.rs` 5,176, `persistent_cache.rs` 4,312, `dashboard.rs` 4,954, `pane.rs` 4,507, `coordinator.rs` 2,314, `fetcher.rs` 2,729, `kline.rs` 5,143, `heatmap.rs` 2,493 lines) with broad `&mut Dashboard` / `&mut Flowsurface` handlers and untyped cache errors | 9 upstream entry paths kept as facades or thin modules with adjacent submodules (`ws/*`, `persistent_cache/*`, `dashboard/{gex,ingestion,docking,layout}.rs`, `pane/{content,gex,view,setup,update,tests}`, `coordinator/*`, `fetcher/{types,handler,request,oi,kline,trades}.rs`, `kline/{state,fetch,render}.rs`, `heatmap/{state,render}.rs`); typed `CacheRecord<T>` / `CacheInvalidKind` / `CacheStorageError` / `CacheLoadState::Invalid`; concrete state structs (`TradeFetchTracker`, `ChainState`/`QuantWheelState`/`ProxyState`/`DeriveState`/`FailureState`, `WindowState`/`DockingState`/`WorkspaceState`/`MarketServices`/`GexServices`/`ModalState`/`SettingsState`) and `app/state.rs` (8 concrete state groups, zero `&mut Flowsurface` in `src/app/*`); zero new Cargo crates |
 
-### 3.1 Size reductions against baseline
+### 3.1 Before-and-after LOC (`8932952`)
 
-Baseline is `931e6bd` unless marked otherwise.
+"Before M12" is the M11.1 (`3d63d7c`) state unless marked as baseline (`931e6bd`).
 
-| File / area | Baseline / before lines | Current lines | Note |
+| File / area | Before M12 lines | M12 lines (`8932952`) | Note |
 | --- | ---: | ---: | --- |
-| `src/main.rs` | 2,905 | 1,526 | Handlers extracted to `src/app/`; `update` remains a thin dispatcher |
-| `src/chart/kline.rs` | 8,104 | 4,660 | Overlays in `src/chart/kline/overlay/{mod,gex,vwap,session_profile,bubbles}.rs` |
-| `src/screen/dashboard.rs` | 3,514 | 4,372 | 4,842 after M8+M9; reduced to 4,372 via `stream_index.rs`, `streams.rs` and `backfill.rs` |
-| `src/connector/fetcher.rs` | 3,252 (post-M8) | 2,533 | `format.rs` and `policy.rs` extracted |
-| `src/connector/gex.rs` | 2,854 | 27 facade | Coordinator, fetch, persistence and tests in `src/connector/gex/` |
-| `data/src/lib.rs` | 1,787 | 30 facade | Persistence code in `data/src/persistence/` |
+| `exchange/src/adapter/ws.rs` | 5,176 | 94 facade | + `ws/{event_queue,raw_queue,heartbeat,transport,session,tests}` |
+| `src/connector/persistent_cache.rs` | 4,312 | 348 facade | + `persistent_cache/{error,codec,coverage,worker,database,gex,tests}` |
+| `src/screen/dashboard.rs` | 4,954 | 2,535 | 1,658 prod + 877 test; + `dashboard/{gex,ingestion,docking,layout}` |
+| `src/screen/dashboard/pane.rs` | 4,507 | 298 | + `pane/{content,gex,view,setup,update,tests}` |
+| `src/connector/gex/coordinator.rs` | 2,314 | 716 | + `coordinator/{failure,proxy,derive,chain,quantwheel,cache_load}` |
+| `src/connector/fetcher.rs` | 2,729 | 74 facade | + `fetcher/{types,handler,request,oi,kline,trades}` alongside `format`, `policy` |
+| `src/chart/kline.rs` | 5,143 | 1,603 | 1,154 prod + 449 test; + `kline/{state,fetch,render}` alongside `overlay/`, `drawing`, `tpo` |
+| `src/chart/heatmap.rs` | 2,493 | 1,292 | 377 prod + 915 test; + `heatmap/{state,render}` |
+| `src/main.rs` | 1,657 | 1,618 | `Flowsurface` holds 8 concrete state groups in `src/app/state.rs`; zero `&mut Flowsurface` in `src/app/*` |
+| `src/connector/gex.rs` | 2,854 (baseline) | 27 facade | Coordinator, fetch, persistence and tests in `src/connector/gex/` |
+| `data/src/lib.rs` | 1,787 (baseline) | 30 facade | Persistence code in `data/src/persistence/` |
 
 ### 3.2 Quality attributes and operations
 
@@ -353,31 +362,38 @@ Baseline is `931e6bd` unless marked otherwise.
 | Correctness | Unit tests, characterization tests (`exchange/tests`, `data/tests`), deterministic concurrency/backpressure tests, workspace doctests |
 | Performance | Release microbenchmarks (`exchange/benches`, `data/benches`) and zero-dependency end-to-end replay benchmarks (`data/benches/e2e_replay.rs`) recorded in `BENCHMARKS.md`; GEX scenario ~2.2x faster than M3 before-state |
 | Compatibility | Saved-state v1 tests, `market.redb` schema 3 / `FSCACHE1` validation, template v1 limits, GEX snapshot schema 1, indicator catalog v1 and `.ind` CLI validation; `Cargo.lock` and `indicator-engine/` identical to `origin/develop` (`af06eb9`); upstream compatibility in [UPSTREAM.md](UPSTREAM.md) |
-| Maintainability | Cohesive Phase II modules (`dashboard/backfill.rs`, `fetcher/{format,policy}.rs`, `kline/overlay/bubbles.rs`), shared render contexts and `oi_request_limit`, `KlineIndicator::ALL` catalog contract, ADRs 01–15 and upstream seam inventory |
+| Maintainability | Cohesive M12 modules (facades plus adjacent submodules for ws, persistent_cache, dashboard, pane, GEX coordinator, fetcher, kline and heatmap), explicit state ownership, shared render contexts and `oi_request_limit`, `KlineIndicator::ALL` catalog contract, ADRs 01–16 and upstream seam inventory |
 | Operability | Logger levels, debug terminal, connectivity state machine, bounded cache worker, event-aware WebSocket backpressure, canonical backfill watermarks |
-| CI | [develop-ci.yml](../../.github/workflows/develop-ci.yml) quality job: fmt, default-features check, all-features check, default-features and all-features clippy/tests/doctests, core and catalog indicator validation; [.github/workflows/refactor-ci.yml](../../.github/workflows/refactor-ci.yml) quality-only cross-platform workflow (Ubuntu, Windows, macOS) configured for `refactor/**`, final post-M11.1 run `52123977769` passed all three on `36b4a35`; release procedure in [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) |
+| CI | [develop-ci.yml](../../.github/workflows/develop-ci.yml) quality job: fmt, default-features check, all-features check, default-features and all-features clippy/tests/doctests, core and catalog indicator validation; [.github/workflows/refactor-ci.yml](../../.github/workflows/refactor-ci.yml) quality-only cross-platform workflow (Ubuntu, Windows, macOS) configured for `refactor/**`; `Refactor CI` run `52342082838` passed all three at `8f8a9d2`; final M12 run `52361919885` passed Linux, macOS, and Windows on `8932952`; release procedure in [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) |
 
 ### 3.3 Known limitations
 
-- Phase II M9–M11.1 is implemented on Windows x64. Automated qualification is
-  verified: Task 1 `Refactor CI` run `52102695781` passed on Linux
-  `ubuntu-latest`, macOS `macos-15-intel`, and Windows `windows-latest`; the
-  final post-M11.1 `Refactor CI` run `52123977769` on `36b4a35` passed on all
-  three platforms, including non-Windows compilation of the Windows-only native
-  popout docking guards.
+- Phase II M9–M12 is implemented on Windows x64. M12 is Done & Verified
+  (automated cross-platform qualification; manual GUI smoke test pending human
+  execution). M11.1 automated qualification was verified (`Refactor CI` runs
+  `52102695781` and `52123977769` passed on Linux `ubuntu-latest`, macOS
+  `macos-15-intel`, and Windows `windows-latest`). M12 `Refactor CI` run
+  `52342082838` passed all three platforms at `8f8a9d2`, including non-Windows
+  compilation of the Windows-only native popout docking guards; final M12 run
+  `52361919885` passed Linux `ubuntu-latest`, macOS `macos-15-intel` (job
+  `161955794350`, 15m01s), and Windows `windows-latest` on `8932952`.
 - Manual GUI smoke tests still require human execution (GUI not launched per
   `AGENTS.md`). Automated validation does not replace manual GUI testing or
   live API checks; manual checks include native popout docking on Windows,
   live feed reconnect/backfill visuals, heatmap/shader-heatmap visual gap
   rendering, and clean exit/restart with persisted cache.
-- The branch has the same `Cargo.lock` and `indicator-engine/` as `origin/develop`
+- The branch has the same `Cargo.lock`, `indicator-engine/`,
+  `data/indicators/sources` and `indicators/sources` as `origin/develop`
   (`af06eb9`). Against `upstream/main` (`1db6b67`, tag `v0.9.1`), the read-only
-  merge-tree comparison reports 116 conflicting paths / 118 conflict notices, 3
-  more conflicting paths than `origin/develop` (113 / 115); M11.1 introduces zero
-  new conflicts. All 3 added conflicts are `CONFLICT (content)` in
-  `exchange/Cargo.toml`, Bybit stream and MEXC stream; `Event::DepthReceived` is
-  kept unchanged in upstream adapters (`bybit`, `hyperliquid`, `okex`) to
-  minimize merge surface; see [UPSTREAM.md](UPSTREAM.md).
+  merge-tree comparison at `8932952` reports 116 conflicting paths / 118 conflict
+  notices, 3 more conflicting paths than `origin/develop` (113 / 115); M12
+  introduces zero new conflicts. All 3 added conflicts are `CONFLICT (content)`
+  in `exchange/Cargo.toml`, Bybit stream and MEXC stream; M12 moves the
+  pre-existing `src/screen/dashboard/pane/content.rs` conflict from
+  `modify/delete` to `CONFLICT (content)` without changing the totals;
+  `Event::DepthReceived` is kept unchanged in upstream adapters (`bybit`,
+  `hyperliquid`, `okex`) to minimize merge surface; see
+  [UPSTREAM.md](UPSTREAM.md).
 - Backpressure is event-aware: raw frames are bounded at 512 slots / 8 MiB,
   per-event queues keep the strict `queue.len() <= slot_capacity` invariant,
   critical control delivery uses `send_critical_async` without starving
@@ -385,6 +401,34 @@ Baseline is `931e6bd` unless marked otherwise.
   `unbounded-channel` is a documented opt-in.
 - Automated benchmark thresholds and fuzz/property-test suites are follow-ups;
   benchmarks currently provide recorded comparisons.
+
+## M13 Candidate Cargo Crates Evaluation (Design Input Only — No Crates Created in M12)
+
+M12 created zero new Cargo crates. The verified dependency boundaries below are
+design input for M13:
+
+- **#1 Strong Candidate — `flowsurface-cache`** (`src/connector/persistent_cache*`,
+  7 prod files, 2,745 prod + 1,972 test LOC): zero `crate::` binary deps, zero
+  `iced`/`wgpu` deps, only `exchange` + `data` + `redb` + `bincode` + `tokio`;
+  zero upstream conflicts; enables headless CLI/soak/cache-repair tools and
+  faster incremental builds without compiling `iced`/`wgpu`.
+- **#2 Strong Candidate — `flowsurface-gex`** (`src/connector/gex*`, 10 prod
+  files + 2,864 test LOC): zero `iced`/`wgpu` deps; the only binary dep is
+  `persistent_cache` (so once `flowsurface-cache` exists, zero binary coupling);
+  zero upstream conflicts; enables headless GEX coordinator testing and
+  collectors.
+- **#3 Conditional — `flowsurface-connector` (or folding `market`/`iceberg` into
+  `data`)**: `connector/{market,iceberg}.rs` + `market_service.rs` have zero
+  `crate::` and zero `iced` deps; `fetcher/{format,policy,types,handler}.rs` have
+  zero `iced` deps, while `fetcher/{request,oi,kline,trades}.rs` couple only to
+  `iced::Task`/`sipper` (moving behind a tokio channel with a thin
+  `src/connector/fetcher.rs` facade preserves upstream path compatibility).
+- **Explicitly Keep In Place (Do NOT Extract in M13)**: `ws/*` (already in
+  library crate `flowsurface-exchange`; splitting requires extracting
+  `exchange-types` first and adds upstream churn), `dashboard/{stream_index,backfill}.rs`
+  & `pane/*` (coupled to `iced::widget::pane_grid` & upstream dashboard),
+  `kline/{state,fetch,render}` & `heatmap/{state,render}` (coupled to chart
+  widgets/upstream paths), `app/*` (binary shell by definition).
 
 ## 4. Change control
 

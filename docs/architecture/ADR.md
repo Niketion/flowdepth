@@ -318,6 +318,37 @@ restarts within a bounded timeout without leaking reservations.
 
 **Evidence.** `e13d330`, `64ef482`, `4078fa9`.
 
+## ADR-16 — M12 Deep Architectural Decomposition, Typed Cache Read Outcomes, and Explicit State Ownership
+
+**Status:** Accepted (M12)
+
+**Context.** Large upstream entry files mixed unrelated responsibilities, GEX cache
+loading could swallow cache errors, and handlers took `&mut Dashboard` /
+`&mut Flowsurface` as broad state access.
+
+**Decision.** Keep all 9 upstream entry paths in place (Rust 2018+ adjacent
+submodules, zero `foo.rs -> foo/mod.rs` renames). Fix GEX cache error-swallowing
+with typed `CacheRecord<T>` / `CacheInvalidKind` / `CacheStorageError` /
+`CacheLoadState::Invalid`. Move state ownership into concrete structs
+(`TradeFetchTracker`, `ChainState`/`QuantWheelState`/`ProxyState`/`DeriveState`/`FailureState`,
+`WindowState`/`DockingState`/`WorkspaceState`/`MarketServices`/`GexServices`/`ModalState`/`SettingsState`)
+with narrow handler parameters instead of `&mut Dashboard` / `&mut Flowsurface`.
+Separate chart calculations/state from canvas rendering
+(`kline/{state,fetch,render}.rs`, `heatmap/{state,render}.rs`). Add zero
+unnecessary provider traits, zero service locators/DI containers, and zero new
+Cargo crates in M12.
+
+**Consequences.** Upstream paths stay intact and upstream merge conflicts do not
+increase. Cache failures are explicit and typed. State ownership and handler
+dependencies are visible in concrete structs and narrow parameters. Chart
+calculation and state can be tested without canvas rendering. Dependency
+boundaries stay unchanged and `Cargo.lock` stays identical to `origin/develop`.
+
+**Evidence.** `7ed758a`, `4413e44`, `1e6ce6f`, `c6b35d9`, `8d311ff`, `588d2bb`,
+`66e029b`, `1f248d1`, `db7002f`, `35f21a8`, `4ac47c1`, `5ad5f63`, `a96f98d`,
+`8f8a9d2`, `f05598e`, `5e0797d`, `b614e73`, `621bf7d`, `3b33c9c`, `20e3248`,
+`8932952`.
+
 ## Supporting decisions
 
 | Area | Decision | Evidence |

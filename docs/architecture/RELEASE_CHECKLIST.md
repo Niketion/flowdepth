@@ -1,11 +1,17 @@
 # Release Qualification Checklist and Operational Runbook
 
-Status: M11.1 release qualification pack for branch
-`refactor/enterprise-reengineering` at latest verified code commit `36b4a35`.
-Local qualification platform: Windows x64, `rustc 1.95.0` (local 11-command gate on
-`3d63d7c`). Final post-M11.1 `Refactor CI` run `52123977769` on `36b4a35` passed on
-Linux `ubuntu-latest`, macOS `macos-15-intel`, and Windows `windows-latest`. Manual
-GUI smoke tests still require human execution per `AGENTS.md`.
+Status: M12 release qualification pack for branch
+`refactor/enterprise-reengineering` at latest verified code commit `8932952`.
+M12 is Done & Verified (automated cross-platform qualification; manual GUI
+smoke test pending human execution). Local qualification platform: Windows x64,
+`rustc 1.95.0` (local 11-command gate on `8932952` with `RUSTFLAGS="-D warnings"`:
+694 default / 673 all-features / 6 doctests / 9+27 indicators). Checkpoint M12
+`Refactor CI` run `52342082838` on `8f8a9d2` passed on Linux `ubuntu-latest`,
+macOS `macos-15-intel`, and Windows `windows-latest`. Final M12 `Refactor CI`
+run `52361919885` on `8932952` passed Linux `ubuntu-latest` (job `161955794319`,
+5m15s), macOS `macos-15-intel` (job `161955794350`, 15m01s), and Windows
+`windows-latest` (job `161955793693`, 9m58s). Manual GUI smoke tests still
+require human execution per `AGENTS.md`.
 
 Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md),
 [UPSTREAM.md](UPSTREAM.md), [BENCHMARKS.md](BENCHMARKS.md),
@@ -15,15 +21,15 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md),
 
 ### 1.1 Code quality and formatting
 
-- [x] `cargo fmt --all -- --check` passed on `3d63d7c` (Windows x64, `rustc 1.95.0`).
-- [x] `cargo clippy --workspace --all-targets --locked -- -D warnings` passed (default features).
-- [x] `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` passed (all features).
-- [x] Zero targeted `#[allow(...)]` regressions in `3d63d7c`.
+- [x] `cargo fmt --all -- --check` passed on `8932952` (Windows x64, `rustc 1.95.0`, `RUSTFLAGS="-D warnings"`).
+- [x] `cargo clippy --workspace --all-targets --locked -- -D warnings` passed (default features) on `8932952`.
+- [x] `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` passed (all features) on `8932952`.
+- [x] Zero targeted `#[allow(...)]` regressions in `8932952`; M12J1 audited and cleaned stale allows.
 - [x] `.github/workflows/develop-ci.yml` `quality` job hardened in `4ce0429` with default-features Clippy, tests, and doctests alongside the existing all-features steps, so PRs targeting `develop` run all bounded WebSocket tests.
 
 ### 1.2 Complete 11-command workspace quality gate
 
-Verified locally on `3d63d7c` (Windows x64, `rustc 1.95.0`) with
+Verified locally on `8932952` (Windows x64, `rustc 1.95.0`) with
 `RUSTFLAGS="-D warnings"` as used by CI:
 
 | # | Command | Result |
@@ -33,8 +39,8 @@ Verified locally on `3d63d7c` (Windows x64, `rustc 1.95.0`) with
 | 3 | `cargo check --workspace --all-targets --all-features --locked` | Passed |
 | 4 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Passed |
 | 5 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Passed |
-| 6 | `cargo test --workspace --all-targets --locked` | 688 passed, 0 failed, 13 ignored |
-| 7 | `cargo test --workspace --all-targets --all-features --locked` | 667 passed, 0 failed, 12 ignored |
+| 6 | `cargo test --workspace --all-targets --locked` | 694 passed, 0 failed, 13 ignored (+6 M12C-0 regression tests vs M11.1's 688) |
+| 7 | `cargo test --workspace --all-targets --all-features --locked` | 673 passed, 0 failed, 12 ignored (+6 M12C-0 regression tests vs M11.1's 667) |
 | 8 | `cargo test --workspace --doc --locked` | 6 passed, 0 failed |
 | 9 | `cargo test --workspace --doc --all-features --locked` | 6 passed, 0 failed |
 | 10 | `cargo run --locked -p flowsurface-indicator-engine --bin flowsurface-indicator -- test data/indicators/sources --namespace core` | 9/9 passed |
@@ -44,8 +50,8 @@ Verified locally on `3d63d7c` (Windows x64, `rustc 1.95.0`) with
 
 | Configuration | Result |
 | --- | --- |
-| Default features (`--all-targets --locked`) | **688 passed, 0 failed, 13 ignored** |
-| All features (`--all-targets --all-features --locked`) | **667 passed, 0 failed, 12 ignored** |
+| Default features (`--all-targets --locked`) | **694 passed, 0 failed, 13 ignored** (+6 M12C-0 regression tests vs M11.1's 688) |
+| All features (`--all-targets --all-features --locked`) | **673 passed, 0 failed, 12 ignored** (+6 M12C-0 regression tests vs M11.1's 667) |
 | Doctests (default and `--all-features`) | **6 passed, 0 failed** each |
 | Indicator engine sources | **9/9 core + 27/27 catalog passed** |
 
@@ -85,40 +91,44 @@ cargo test --release -p flowsurface-exchange --locked ws_backpressure_replay_ben
 
 #### Not yet executed
 
-- [x] Task 1 cross-platform CI fix (`b75b742`) verified green on Linux
-  `ubuntu-latest`, macOS `macos-15-intel`, and Windows `windows-latest` in
-  `Refactor CI` run `52102695781`.
-- [x] Final post-M11.1 cross-platform `Refactor CI` run `52123977769` on
-  `36b4a35` passed on all three platforms: Linux `ubuntu-latest` (job
-  `161175096478`, 5m51s), macOS `macos-15-intel` (job `161175096281`, 15m22s),
-  and Windows `windows-latest` (job `161175096590`, 16m38s).
+- [x] Checkpoint M12 cross-platform `Refactor CI` run `52342082838` on `8f8a9d2`
+  (through M12G1) passed on Linux `ubuntu-latest`, macOS `macos-15-intel`, and
+  Windows `windows-latest`.
+- [x] Final M12 `Refactor CI` run `52361919885` on `8932952`: Linux
+  `ubuntu-latest` (job `161955794319`, 5m15s) passed; macOS `macos-15-intel`
+  (job `161955794350`, 15m01s) passed; Windows `windows-latest` (job
+  `161955793693`, 9m58s) passed.
 - [ ] Manual GUI smoke tests still require human execution (not launched per `AGENTS.md`):
   - Native popout docking on Windows.
   - Live feed reconnect/backfill visual verification.
   - Heatmap and shader-heatmap visual gap rendering.
   - Clean exit and restart with persisted cache.
 - [x] Non-Windows compilation of the Windows-only native popout docking guards
-  verified by final Linux/macOS `Refactor CI` run `52123977769` on `36b4a35`.
+  verified by checkpoint Linux `ubuntu-latest` and macOS `macos-15-intel` runs
+  (`52342082838` on `8f8a9d2`), and by final cross-platform run `52361919885` on
+  `8932952` (Linux, macOS, and Windows passed; macOS job `161955794350`, 15m01s).
 
 ### 1.3 Compatibility and invariants
 
 | Check | Result |
 | --- | --- |
-| `Cargo.lock` vs `origin/develop` (`af06eb9`) | `git diff origin/develop..3d63d7c -- Cargo.lock` is empty |
-| `indicator-engine/` vs `origin/develop` (`af06eb9`) | `git diff origin/develop..3d63d7c -- indicator-engine/` is empty |
+| `Cargo.lock` vs `origin/develop` (`af06eb9`) | `git diff origin/develop..8932952 -- Cargo.lock` is empty |
+| `indicator-engine/` vs `origin/develop` (`af06eb9`) | `git diff origin/develop..8932952 -- indicator-engine/` is empty |
+| `data/indicators/sources` and `indicators/sources` vs `origin/develop` (`af06eb9`) | Both paths are unchanged at `8932952` |
 | Saved state | `saved-state.json` v1 preserved |
 | Market cache | `market.redb` schema 3 / `FSCACHE1` preserved |
 | GEX snapshot cache | `gex_option_chain_v1.json` schema 1 preserved |
 | Dashboard templates | Template v1 preserved |
 | Indicator catalog | Indicator catalog v1 preserved |
-| Upstream merge-tree | `3d63d7c` vs `upstream/main` (`1db6b67`, tag `v0.9.1`): 116 conflicting paths / 118 conflict notices; 3 more than `af06eb9` (113 / 115), zero removed and zero new conflicts introduced by M11.1; new conflicts are `exchange/Cargo.toml`, `exchange/src/adapter/hub/bybit/stream.rs`, `exchange/src/adapter/hub/mexc/stream.rs`; see [UPSTREAM.md](UPSTREAM.md) |
+| Upstream merge-tree | `8932952` vs `upstream/main` (`1db6b67`, tag `v0.9.1`): 116 conflicting paths / 118 conflict notices; 3 more than `af06eb9` (113 / 115), zero removed and zero new conflicts introduced by M12; the 3 added conflicts are `exchange/Cargo.toml`, `exchange/src/adapter/hub/bybit/stream.rs`, `exchange/src/adapter/hub/mexc/stream.rs` (M11.1; M12 moves the existing `src/screen/dashboard/pane/content.rs` conflict from modify/delete to content without changing totals); see [UPSTREAM.md](UPSTREAM.md) |
 
 ### 1.4 Release and PR readiness
 
 - [x] `refactor/enterprise-reengineering` pushed and cross-platform
-  `.github/workflows/refactor-ci.yml` quality-only workflow verified: final
-  post-M11.1 `Refactor CI` run `52123977769` on `36b4a35` passed on all three
-  platforms.
+  `.github/workflows/refactor-ci.yml` quality-only workflow verified: checkpoint
+  M12 `Refactor CI` run `52342082838` on `8f8a9d2` passed on Linux
+  `ubuntu-latest`, macOS `macos-15-intel`, and Windows `windows-latest`; final
+  M12 run `52361919885` on `8932952` passed Linux, macOS, and Windows.
 - [ ] Optional manual GUI run with an isolated `FLOWSURFACE_DATA_PATH` still
   requires human execution (do not launch the GUI without an explicit user
   request); record the built commit, platform, and any manual limitations.
@@ -128,8 +138,10 @@ cargo test --release -p flowsurface-exchange --locked ws_backpressure_replay_ben
   Freebuff MCP as implementation agent. Include compatibility impact.
 - [ ] Decide whether to remove or archive the root `TODO.md` before the final PR.
 - [x] Local 11-command workspace quality gate, compatibility invariants, and
-  release checklist/runbook are complete for `3d63d7c`; automated cross-platform
-  qualification is verified on `36b4a35`.
+  release checklist/runbook are complete for `8932952`; M12 is Done & Verified
+  (automated cross-platform qualification; manual GUI smoke test pending human
+  execution), with checkpoint run `52342082838` and final run `52361919885`
+  passing Linux, macOS, and Windows.
 
 ## 2. Operational Runbook
 
@@ -191,14 +203,15 @@ against the normal data directory when testing.
   its backups before removing them from the isolated directory. Saved-state v1
   remains compatible.
 
-## 3. Independent AGY Review Log (Phase II: M9A – M11.1)
+## 3. Independent AGY Review Log (Phase II: M9A – M12)
 
 AGY acted as architect/reviewer; Freebuff MCP acted as implementation agent.
 Completed tasks either passed independent review on the first pass (`APPROVED`
 after independent diff review and validation) or had concrete
 `REQUEST_CHANGES` findings fixed before `APPROVED`, as recorded in the
 `Review cycle` column below. The M11 documentation pack was committed with
-`495b6f1` and `88a45dd`.
+`495b6f1` and `88a45dd`. The M12 documentation pack is synchronized in the
+working tree (not yet committed).
 
 ### M9A — Correctness remediation
 
@@ -267,3 +280,33 @@ Freebuff persistent conversation IDs: `2026-12-26T23-08-44.378Z` (Tasks 1–6); 
 | M11.1 follow-up | `88a45dd` `docs(architecture): update roadmap, checklist, ADRs, architecture, and upstream report for M11.1` | Updated `ROADMAP.md`, `RELEASE_CHECKLIST.md`, `ADR.md` (ADR-14/ADR-15), `ARCHITECTURE.md`, and `UPSTREAM.md` for verified M11.1 facts |
 | M11.1 follow-up | `36b4a35` `test(cache): synchronize reservation check in panic shutdown test` | Fixed deterministic Windows test race from `Refactor CI` run `52121581603`; targeted test and full `connector::persistent_cache` module passed locally with `RUSTFLAGS="-D warnings"` (1 + 29 tests) |
 | M11.1 Task 8 | Final qualification gate and M11.1 qualification report | Local 11-command gate passed on `3d63d7c`; final post-M11.1 cross-platform `Refactor CI` run `52123977769` on `36b4a35` passed on Linux `ubuntu-latest` (job `161175096478`, 5m51s), macOS `macos-15-intel` (job `161175096281`, 15m22s), and Windows `windows-latest` (job `161175096590`, 16m38s); manual GUI smoke tests still require human execution per `AGENTS.md` |
+
+### M12 — Deep architectural decomposition & decoupling — Done & Verified (automated cross-platform qualification; manual GUI smoke test pending human execution)
+
+Freebuff persistent conversation IDs: `2026-12-27T16-08-03.004Z` (M12A, M12C-0); `2026-12-27T16-49-04.333Z` (M12B1–B2); `2026-12-27T17-19-41.320Z` (M12C1–D1); `2026-12-27T17-45-45.939Z` (M12D2); `2026-12-27T18-02-33.164Z` (M12D3–E1); `2026-12-27T18-21-11.288Z` (M12E2–E3); `2026-12-27T18-39-17.811Z` (M12F1 initial); `2026-12-27T18-55-22.871Z` (M12F1 continuation, M12F2); `2026-12-27T19-14-17.627Z` (M12G1); `2026-12-28T17-11-35.916Z` (M12G2–H1); `2026-12-28T17-36-29.371Z` (M12H2–H3); `2026-12-28T18-04-56.749Z` (M12I1 initial); `2026-12-28T18-21-23.996Z` (M12I1 continuation, M12I2–J1); `2026-12-28T18-52-57.048Z` (M12K docs)
+
+| Task | Commit(s) and subject | Conversation ID | Review cycle | Verified tests / evidence |
+| --- | --- | --- | --- | --- |
+| M12A | `628e691` `docs(todo): add evidence-based M12 architectural decomposition roadmap` | `2026-12-27T16-08-03.004Z` | `APPROVED` (first pass) | Documentation-only; baseline hotspots, scope exclusions, and atomic M12 checklist |
+| M12C-0 | `7ed758a` `fix(cache): distinguish storage, corrupt, and missing GEX cache reads` | `2026-12-27T16-08-03.004Z` | `APPROVED` (first pass) | 32/32 cache + 104/104 GEX tests; missing, corrupt, storage-error, worker-error, and bucket-preservation paths |
+| M12B1 | `4413e44` `refactor(exchange): extract ws event queue, raw frame queue, and tests` | `2026-12-27T16-49-04.333Z` | `APPROVED` (first pass) | Default and `--all-features` tests passed |
+| M12B2 | `1e6ce6f` `refactor(exchange): extract ws heartbeat, transport, and session lifecycle` | `2026-12-27T16-49-04.333Z` | `APPROVED` (first pass) | Default and `--all-features` tests passed |
+| M12C1 | `c6b35d9` `refactor(cache): extract persistent cache error, codec, and coverage modules` | `2026-12-27T17-19-41.320Z` | `APPROVED` (first pass) | Covered by M12 local 11-command gate on `8932952` |
+| M12C2 | `8d311ff` `refactor(cache): extract persistent cache worker, database, gex store, and tests` | `2026-12-27T17-19-41.320Z` | `APPROVED` (first pass) | Covered by M12 local 11-command gate on `8932952` |
+| M12D1 | `588d2bb` `refactor(dashboard): extract GEX sync and liquidity reconciliation into dashboard::gex` | `2026-12-27T17-19-41.320Z` | `APPROVED` (first pass) | Covered by M12 local 11-command gate on `8932952` |
+| M12D2 | `66e029b` `refactor(dashboard): extract market-data ingestion and trade fetch tracker` | `2026-12-27T17-45-45.939Z` | `APPROVED` (first pass) | Covered by M12 local 11-command gate on `8932952` |
+| M12D3 | `1f248d1` `refactor(dashboard): extract popout docking and layout lifecycle modules` | `2026-12-27T18-02-33.164Z` | `APPROVED` (first pass) | Covered by M12 local 11-command gate on `8932952` |
+| M12E1 | `db7002f` `refactor(pane): extract pane content model and GEX asset helpers` | `2026-12-27T18-02-33.164Z` | `APPROVED` (first pass) | Covered by M12 local 11-command gate on `8932952` |
+| M12E2 | `35f21a8` `refactor(pane): extract pane view rendering and controls` | `2026-12-27T18-21-11.288Z` | `APPROVED` (first pass) | Covered by M12 local 11-command gate on `8932952` |
+| M12E3 | `4ac47c1` `refactor(pane): separate pane setup, stream planning, and event handling` | `2026-12-27T18-21-11.288Z` | `REQUEST_CHANGES` (`clippy::question_mark` in `pane/update.rs:606`) -> `APPROVED` | Covered by M12 local 11-command gate on `8932952` |
+| M12F1 | `5ad5f63` `refactor(gex): extract failure backoff, proxy, and derive state owners` | `2026-12-27T18-39-17.811Z`, `2026-12-27T18-55-22.871Z` | `APPROVED` after wiring completion | Covered by M12 local 11-command gate on `8932952` |
+| M12F2 | `a96f98d` `refactor(gex): extract chain, quantwheel, and cache-load state owners` | `2026-12-27T18-55-22.871Z` | `APPROVED` (first pass) | Covered by M12 local 11-command gate on `8932952` |
+| M12G1 | `8f8a9d2` `refactor(fetcher): extract fetch types and request handler state` | `2026-12-27T19-14-17.627Z` | `APPROVED` (first pass) | Verified cross-platform in `Refactor CI` run `52342082838` on `8f8a9d2` |
+| M12G2 | `f05598e` `refactor(fetcher): separate request admission and domain fetch tasks` | `2026-12-28T17-11-35.916Z` | `REQUEST_CHANGES` (`clippy::ptr_arg` in `trades.rs` + `clippy::items_after_test_module` in `kline.rs`) -> `APPROVED` | Covered by M12 local 11-command gate on `8932952` |
+| M12H1 | `5e0797d` `refactor(charts): separate kline state transitions and fetch planning` | `2026-12-28T17-11-35.916Z` | `APPROVED` (first pass) | Covered by M12 local 11-command gate on `8932952` |
+| M12H2 | `b614e73` `refactor(charts): separate kline canvas rendering into kline::render` | `2026-12-28T17-36-29.371Z` | `REQUEST_CHANGES` (`clippy::needless_bool` in `kline/render.rs:540`) -> `APPROVED` | Covered by M12 local 11-command gate on `8932952` |
+| M12H3 | `621bf7d` `refactor(charts): separate heatmap state machine from canvas rendering` | `2026-12-28T17-36-29.371Z` | `APPROVED` (first pass) | Covered by M12 local 11-command gate on `8932952` |
+| M12I1 | `3b33c9c` `refactor(app): group window, docking, and workspace state ownership` | `2026-12-28T18-04-56.749Z`, `2026-12-28T18-21-23.996Z` | `REQUEST_CHANGES` (`clippy::derivable_impls` on `DockingState`) -> `APPROVED` | Covered by M12 local 11-command gate on `8932952` |
+| M12I2 | `20e3248` `refactor(app): group market, gex, and modal state and narrow handlers` | `2026-12-28T18-21-23.996Z` | `APPROVED` (first pass) | Covered by M12 local 11-command gate on `8932952` |
+| M12J1 | `8932952` `refactor(workspace): tighten visibility, deduplicate chart helpers, and clean stale allows` | `2026-12-28T18-21-23.996Z` | `APPROVED` (first pass) | Full 11-command local gate on `8932952` passed (694 default / 673 all-features / 6 doctests / 9+27 indicators); release benchmarks and persistent soak comparison recorded |
+| M12K docs | Verified code `8932952`; docs sync in working tree (not yet committed) | `2026-12-28T18-52-57.048Z` | Done & Verified (automated cross-platform qualification; manual GUI smoke test pending human execution) | Local gate on `8932952` passed; checkpoint `52342082838` green on Linux/macOS/Windows; final `52361919885` passed Linux `ubuntu-latest` (job `161955794319`, 5m15s), macOS `macos-15-intel` (job `161955794350`, 15m01s), and Windows `windows-latest` (job `161955793693`, 9m58s); `git diff --check` and cross-doc invariants checked |

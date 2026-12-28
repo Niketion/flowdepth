@@ -1,17 +1,21 @@
 # Upstream Merge Simulation and Compatibility Report
 
-Status: M11.1 upstream compatibility report (evaluated 2026-12-27). Evaluated code
-revision: `refactor/enterprise-reengineering` at `3d63d7c` (M11.1 re-verification;
-initial M11 evaluation was at `49fd1e3` on 2026-12-26). Latest verified code commit
-is `36b4a35`; final post-M11.1 `Refactor CI` run `52123977769` passed on Linux,
-macOS, and Windows.
+Status: M12 upstream compatibility report (evaluated 2026-12-28). Evaluated code
+revision: `refactor/enterprise-reengineering` at `8932952` (M12 Done & Verified
+(automated cross-platform qualification; manual GUI smoke test pending human
+execution); M11.1 was at `3d63d7c` on 2026-12-27; initial M11 evaluation at
+`49fd1e3` on 2026-12-26). `Refactor CI` run `52342082838` passed on Linux, macOS,
+and Windows at `8f8a9d2`; final M12 `Refactor CI` run `52361919885` passed
+Linux `ubuntu-latest` (job `161955794319`, 5m15s), macOS `macos-15-intel` (job
+`161955794350`, 15m01s), and Windows `windows-latest` (job `161955793693`,
+9m58s) at `8932952`.
 
 ## References and method
 
 | Ref | Commit | Role / merge base with `upstream/main` |
 | --- | --- | --- |
 | `origin/develop` | `af06eb9` | Sync base; merge base with `upstream/main`: `bc545fc` |
-| `refactor/enterprise-reengineering` | `3d63d7c` | Refactored branch (M11.1 re-verification); merge base with `upstream/main`: `bc545fc` |
+| `refactor/enterprise-reengineering` | `8932952` | Refactored branch (M12 re-verification); merge base with `upstream/main`: `bc545fc` |
 | `upstream/main` | `1db6b67` (tag `v0.9.1`) | Sync target |
 
 The comparison was isolated and read-only. Commands ran without a checkout,
@@ -19,7 +23,7 @@ merge commit or index change:
 
 ```sh
 git merge-tree --write-tree --name-only origin/develop upstream/main
-git merge-tree --write-tree --name-only 3d63d7c upstream/main
+git merge-tree --write-tree --name-only 1db6b67 8932952
 ```
 
 `git merge-tree --write-tree` writes only tree objects to the Git object store.
@@ -29,14 +33,19 @@ git merge-tree --write-tree --name-only 3d63d7c upstream/main
 | Left side | Left commit | Merge tree OID | Exit | Conflicting paths | Conflict notices | Content | Add/add | Modify/delete | Other |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | `origin/develop` | `af06eb9` | `b437ba219f3ffa1faa35deca3371c788577107f2` | 1 | 113 | 115 | 56 | 5 | 52 | 2 |
-| `refactor/enterprise-reengineering` | `3d63d7c` | — | 1 | 116 | 118 | 59 | 5 | 52 | 2 |
+| `refactor/enterprise-reengineering` | `8932952` | `e130e5bb8b345b8808972b3f09f822b395281af9` | 1 | 116 | 118 | 60 | 5 | 51 | 2 |
 
 The initial M11 evaluation at `49fd1e3` recorded merge tree OID
-`12b37480cccfac59159060c8aff8ca2a00cb64a5`. M11.1 re-verification at `3d63d7c`
-keeps 116 conflicting paths / 118 conflict notices vs `origin/develop`
-(`af06eb9`) 113 / 115: +3 conflicting paths and +3 conflict notices, zero new
-conflicts introduced by M11.1. Both runs exit 1 because they conflict with
-`upstream/main`.
+`12b37480cccfac59159060c8aff8ca2a00cb64a5`. M11.1 at `3d63d7c` had 116
+conflicting paths / 118 conflict notices (59 content, 5 add/add, 52
+modify/delete, 2 other). M12 re-verification at `8932952` records merge tree OID
+`e130e5bb8b345b8808972b3f09f822b395281af9`. M12 is still 116 conflicting paths /
+118 conflict notices vs `origin/develop` (`af06eb9`) 113 / 115: +3 conflicting
+paths and +3 conflict notices, zero new conflicts introduced by M12.
+`src/screen/dashboard/pane/content.rs` (already a pre-existing `modify/delete`
+conflict in `origin/develop`) transitioned to `CONFLICT (content)`. This changes
+no totals: content 60 (+1), modify/delete 51 (-1), add/add 5, other 2. Both
+runs exit 1 because they conflict with `upstream/main`.
 
 ### Newly introduced conflicts
 
@@ -48,7 +57,8 @@ Three conflicts are newly introduced. All three are `CONFLICT (content)`:
 | `exchange/src/adapter/hub/bybit/stream.rs` | `CONFLICT (content)` | M2 shared `timeframe_parse` |
 | `exchange/src/adapter/hub/mexc/stream.rs` | `CONFLICT (content)` | M2 shared `DepthSyncMachine` + `timeframe_parse` |
 
-Removed conflicts: 0. M11.1 adds zero new conflicts.
+Removed conflicts: 0. M11.1 and M12 add zero new conflicts. The three conflicts
+above remain the only branch-introduced conflicts.
 
 Upstream adapters `bybit`, `hyperliquid` and `okex` keep `Event::DepthReceived`
 unchanged to minimize the merge surface; `Event::DepthDiscontinuous` is a
@@ -66,6 +76,18 @@ The M4–M11.1 modularizations add zero conflicts. These paths do not conflict t
 - `data/benches/e2e_replay.rs`
 - `.github/workflows/refactor-ci.yml`
 
+The M12 modularizations also add zero conflicts. These paths do not conflict today:
+
+- `exchange/src/adapter/ws/*`
+- `src/connector/persistent_cache/*`
+- `src/screen/dashboard/{gex,ingestion,docking,layout}.rs`
+- `src/screen/dashboard/pane/{gex,view,setup,update,tests}.rs`
+- `src/connector/gex/coordinator/*`
+- `src/connector/fetcher/{types,handler,request,oi,kline,trades}.rs`
+- `src/chart/kline/{state,fetch,render}.rs`
+- `src/chart/heatmap/{state,render}.rs`
+- `src/app/state.rs`
+
 Resolution rule: keep the Flowdepth changes above and the upstream changes
 around them, and keep the added Flowdepth modules in place.
 
@@ -73,11 +95,14 @@ around them, and keep the added Flowdepth modules in place.
 
 | Check | Command | Result |
 | --- | --- | --- |
-| Lockfile | `git diff origin/develop..3d63d7c -- Cargo.lock` | Empty (zero churn) |
-| Indicator engine | `git diff origin/develop..3d63d7c -- indicator-engine/` | Empty (zero drift) |
+| Lockfile | `git diff origin/develop..8932952 -- Cargo.lock` | Empty (zero churn) |
+| Indicator engine | `git diff origin/develop..8932952 -- indicator-engine/` | Empty (zero drift) |
+| Core indicator sources | `git diff origin/develop..8932952 -- data/indicators/sources` | Empty (zero churn) |
+| Catalog indicator sources | `git diff origin/develop..8932952 -- indicators/sources` | Empty (zero churn) |
 
-The branch has the same `Cargo.lock` and `indicator-engine/` as `origin/develop`.
-`indicator-engine` remains upstream-shared and unchanged.
+The branch has the same `Cargo.lock`, `indicator-engine/`,
+`data/indicators/sources` and `indicators/sources` as `origin/develop`
+(`af06eb9`). `indicator-engine` remains upstream-shared and unchanged.
 
 ### Preserved public surfaces and formats
 
@@ -93,14 +118,15 @@ The branch has the same `Cargo.lock` and `indicator-engine/` as `origin/develop`
 
 ## Remaining platform-specific risks and limits
 
-- Task 1 cross-platform CI fix (`b75b742`) verified green on Linux `ubuntu-latest`,
-  macOS `macos-15-intel`, and Windows `windows-latest` in `Refactor CI` run
-  `52102695781`. The final post-M11.1 `Refactor CI` run `52123977769` on `36b4a35`
-  passed on all three platforms: `ubuntu-latest` (job `161175096478`, 5m51s),
-  `macos-15-intel` (job `161175096281`, 15m22s), and `windows-latest` (job
-  `161175096590`, 16m38s).
-- Windows-only native popout docking guards were verified by the final Linux/macOS
-  `Refactor CI` run `52123977769`.
+- Task 1 cross-platform CI fix (`b75b742`) and M11.1 qualification were verified
+  green on Linux `ubuntu-latest`, macOS `macos-15-intel`, and Windows
+  `windows-latest` (`52102695781`, `52123977769`). `Refactor CI` run
+  `52342082838` passed on Linux, macOS, and Windows at `8f8a9d2`. Final M12
+  `Refactor CI` run `52361919885` passed Linux `ubuntu-latest` (job
+  `161955794319`, 5m15s), macOS `macos-15-intel` (job `161955794350`, 15m01s),
+  and Windows `windows-latest` (job `161955793693`, 9m58s) at `8932952`.
+- Windows-only native popout docking guards were verified by the Linux/macOS
+  `Refactor CI` runs.
 - Manual GUI smoke tests still require human execution (GUI not launched per
   `AGENTS.md`). Automated checks do not replace manual GUI testing or live API
   checks.
@@ -111,15 +137,19 @@ The branch has the same `Cargo.lock` and `indicator-engine/` as `origin/develop`
    `exchange/Cargo.toml`, `exchange/src/adapter/hub/bybit/stream.rs` and
    `exchange/src/adapter/hub/mexc/stream.rs`.
 2. Resolve the 113 pre-existing conflicts from `origin/develop` as the baseline;
-   this refactoring removes zero conflicts and adds three (M11.1 adds zero new
-   conflicts; `Event::DepthReceived` stays unchanged in the upstream `bybit`,
-   `hyperliquid` and `okex` adapters).
-3. Keep added Flowdepth modules in place (`src/app/`, `src/connector/gex/`,
-   `src/connector/fetcher/{format,policy}.rs`, `src/chart/kline/overlay/`,
-   `src/screen/dashboard/{stream_index,streams,backfill}.rs`,
-   `data/src/chart/gex/`, `data/src/persistence/`,
-   `data/benches/e2e_replay.rs`, `.github/workflows/refactor-ci.yml`); upstream
-   does not conflict with these paths today.
+   this refactoring removes zero conflicts and adds three (M11.1 and M12 add zero
+   new conflicts; `Event::DepthReceived` stays unchanged in the upstream `bybit`,
+   `hyperliquid` and `okex` adapters). In M12,
+   `src/screen/dashboard/pane/content.rs` moved from `modify/delete` to
+   `CONFLICT (content)` without changing the totals.
+3. Keep added Flowdepth modules in place (the M4–M11.1 paths listed above plus
+   `exchange/src/adapter/ws/*`, `src/connector/persistent_cache/*`,
+   `src/screen/dashboard/{gex,ingestion,docking,layout}.rs`,
+   `src/screen/dashboard/pane/{gex,view,setup,update,tests}.rs`,
+   `src/connector/gex/coordinator/*`,
+   `src/connector/fetcher/{types,handler,request,oi,kline,trades}.rs`,
+   `src/chart/kline/{state,fetch,render}.rs`, `src/chart/heatmap/{state,render}.rs`,
+   and `src/app/state.rs`); upstream does not conflict with these paths today.
 4. Re-run the quality gate after any upstream merge, including default-features
    and all-features checks, workspace tests, doctests and both indicator source
    validations.

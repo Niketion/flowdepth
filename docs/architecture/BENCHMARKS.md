@@ -373,6 +373,79 @@ Heatmap + ShaderHeatmap + Kline + 3 popouts + CacheWorker.
 These are synthetic, deterministic benchmarks. They do not include real GUI rendering
 (wgpu/iced frame pacing, OS window compositing) or live network/exchange feed behavior.
 
+## Milestone 12 — Post-Decomposition Release Benchmarks & Soak Qualification (`8932952`, 2026-12-28)
+
+- **Branch:** `refactor/enterprise-reengineering`
+- **Commit:** `8932952`
+- **Date:** 2026-12-28
+- **Host and toolchain:** `rustc 1.95.0`, `x86_64-pc-windows-msvc`, `bench` / `--release` profile
+- **Comparison revisions:** M11.1 `3d63d7c` and `origin/develop` `af06eb9`
+
+### `exchange/market_data` (`8932952`)
+
+| Benchmark | Case | Median | Comparison |
+| --- | --- | ---: | --- |
+| `depth_snapshot_replace` | 50 levels/side | 1.23 us | |
+| `depth_snapshot_replace` | 500 levels/side | 11.01 us | |
+| `depth_snapshot_replace` | 2000 levels/side | 47.93 us | |
+| `depth_incremental_diff` | 10-order diff / 500-level book | 301.3 ns | |
+| `depth_incremental_diff` | 100-order diff / 500-level book | 2.18 us | |
+| `depth_incremental_diff` | 10-order diff / 2000-level book | 333.1 ns | |
+| `depth_incremental_diff` | 100-order diff / 2000-level book | 2.49 us | |
+| `depth_payload_parse` | 100 levels/side | 10.55 us | ~2.7-3.0x faster than `af06eb9` |
+| `depth_payload_parse` | 500 levels/side | 48.87 us | ~2.7-3.0x faster than `af06eb9` |
+| `depth_payload_parse` | 2000 levels/side | 195.90 us | ~2.7-3.0x faster than `af06eb9` |
+| `depth_clone_and_mid_price` | 500 levels/side | 7.04 us | |
+| `depth_clone_and_mid_price` | 2000 levels/side | 27.24 us | |
+| `trade_buffer_batching` | 1000 trades per ingest+flush batch | 3.71 us | |
+
+### `data/domain_hotpaths` (`8932952`)
+
+| Benchmark | Case | Median | Comparison |
+| --- | --- | ---: | --- |
+| `gex_snapshot_compute` | 200 strikes | 2.63 ms | ~2.55x faster than `af06eb9` |
+| `gex_snapshot_compute` | 1000 strikes | 12.85 ms | ~2.55x faster than `af06eb9` |
+| `time_series_trade_ingest` | 5000 trades / 50 candles (5% dup) | 197.66 us | |
+| `tick_aggr_ingest` | 5000 trades / 100-trade ticks | 79.42 us | |
+
+### `data/e2e_replay` (`8932952`)
+
+| Workload | Median | Frame budget | Allocs/op | Alloc bytes/op | Peak heap | Steady heap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `ticker_store_multi_market_burst` | 313.60 us | 1.88% | 1,629 | 610.36 KiB | 299.97 KiB | 0 B |
+| `ticker_store_reconnect_backfill` | 26.54 us | 0.16% | 156 | - | - | 0 B |
+| `orderflow_iceberg_replay` | 45.15 us | 0.27% | 548 | - | - | 0 B |
+| `gex_multi_underlying_burst` | 4.96 ms | 29.78% | 810 | - | - | 0 B |
+| `extended_session_memory_retention` | 736.99 us | 4.42% | 5,156 | 2.50 MiB | 966.05 KiB | 0 B |
+
+### Persistent soak and application replay (`8932952`)
+
+- **`data` persistent soak (120 cycles / 6 markets):** median `88.00 us`
+  (p95 `139.90 us`, p99 `159.50 us`, 0.53% frame budget). Live heap checkpoints
+  cycle 1/30/60/90/120 = `45.56 KiB` / `1.02 MiB` / `2.00 MiB` / `2.40 MiB` /
+  `2.61 MiB`, peak `2.66 MiB`, `final_store_approx_bytes = 1.68 MiB`,
+  `retained_after_drop = 0 B` (byte-for-byte identical to M11.1 `3d63d7c`).
+- **`flowsurface` app replay:**
+  - `dashboard_stream_index_multi_pane_popout_burst`: `362.59 us` (2.18% frame
+    budget, `no_match_fallbacks=0`).
+  - `dashboard_reconnect_backfill_replay`: `26.06 us` (0.16% frame budget,
+    `pending_backfill_hwm=8`, `dropped=0`).
+  - `cache_worker_saturation_replay`: `101.80 us` (0.61% frame budget,
+    `aux_drain_latency` `700.0 ns`, `queue_hwm=16`, `peak_reserved_bytes=61,440`,
+    `control_admitted=true`).
+- **`flowsurface` sustained session persistent soak (96 cycles / 12 panes):**
+  median `568.00 us` (3.41% frame budget, p95 `885.10 us`, p99 `1.50 ms`),
+  `cache_final_reserved_bytes=0`, checkpoints cycle 1/48/96 `store_approx_bytes`
+  `20,448` / `709,776` / `1,275,024`, `final_heatmap_discontinuities=15`,
+  `final_shader_heatmap_discontinuities=15` (byte-for-byte identical
+  memory/bounds to M11.1 `3d63d7c`).
+- **`ws_backpressure_replay_benchmark` (3 clean consecutive runs, zero concurrent
+  compilation):** `[3.26 ms, 3.31 ms, 3.15 ms]`, median-of-3 `3.26 ms`
+  (p95 `3.53 ms`, p99 `3.62 ms`; -10% vs M11.1 `3.62 ms`), `queue_hwm=512`,
+  `co_d/k/t=24/456/24`, `of_gaps=8`, `overflow=8`, `raw_slot_hwm=512`,
+  `raw_peak_bytes=8,388,608`. An initial post-compile cold run measured
+  `5.32 ms`; the 3 clean runs disproved it.
+
 ## How to reproduce
 
 Run from the repository root on a machine with the same toolchain. The M11.1 persistent
