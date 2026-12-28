@@ -954,7 +954,7 @@ impl Flowsurface {
         let modal = container(
             column![
                 widget::startup_loading_animation(),
-                text("Starting FlowSurface")
+                text("Starting Flowdepth")
                     .size(crate::style::text_size::TITLE)
                     .font(iced::Font {
                         weight: iced::font::Weight::Bold,
@@ -963,14 +963,10 @@ impl Flowsurface {
                 progress_bar(0.0..=1.0, state.progress).girth(Length::Fixed(8.0)),
                 text(state.detail)
                     .size(crate::style::text_size::BODY)
-                    .style(|_| iced::widget::text::Style {
-                        color: Some(iced::Color::from_rgb8(148, 155, 164)),
-                    }),
+                    .style(style::secondary_text),
                 text(startup_fun_message())
                     .size(crate::style::text_size::SMALL)
-                    .style(|_| iced::widget::text::Style {
-                        color: Some(iced::Color::from_rgb8(114, 120, 128)),
-                    }),
+                    .style(style::muted_text),
             ]
             .width(Length::Fill)
             .align_x(Alignment::Center)
@@ -1074,7 +1070,7 @@ impl Flowsurface {
                 #[cfg(target_os = "macos")]
                 {
                     iced::widget::center(
-                        text("FLOWSURFACE")
+                        text("FLOWDEPTH")
                             .font(iced::Font {
                                 weight: iced::font::Weight::Bold,
                                 ..Default::default()
@@ -1210,7 +1206,8 @@ impl Flowsurface {
                 text("No connection").size(crate::style::text_size::TITLE),
                 text("Market data is temporarily unavailable. Charts are paused to prevent incomplete or misleading updates.")
                     .wrapping(iced::widget::text::Wrapping::Word)
-                    .width(Length::Fill),
+                    .width(Length::Fill)
+                    .style(style::stale_text),
                 text(format!(
                     "Reconnecting automatically… ({connected}/{expected} streams restored)"
                 ))
@@ -1245,7 +1242,7 @@ impl Flowsurface {
             .unwrap_or_else(|| "Backup could not be created.".to_string());
 
         let body = format!(
-            "FlowSurface could not load your saved layout.\n\nOriginal file:\n{}\n\nBackup:\n{}\n\nError:\n{}\n\nYou can continue with a default layout. If you continue, the next save will overwrite saved-state.json. Your backup will remain available.",
+            "Flowdepth could not load your saved layout.\n\nOriginal file:\n{}\n\nBackup:\n{}\n\nError:\n{}\n\nYou can continue with a default layout. If you continue, the next save will overwrite saved-state.json. Your backup will remain available.",
             original_path.display(),
             backup_text,
             error
@@ -1268,7 +1265,7 @@ impl Flowsurface {
                 .spacing(8)
                 .align_y(Alignment::Center),
             ]
-            .spacing(16)
+            .spacing(style::spacing::LG)
             .width(Length::Fill),
         )
         .width(Length::Fixed(620.0))
@@ -1283,13 +1280,13 @@ impl Flowsurface {
 
     fn title(&self, _window: window::Id) -> String {
         if self.modals.debug_terminal.is_window(_window) {
-            return "Flowsurface Debug Terminal".to_string();
+            return "Flowdepth Debug Terminal".to_string();
         }
 
         if let Some(id) = self.workspace.layout_manager.active_layout_id() {
-            format!("Flowsurface [{}]", id.name)
+            format!("Flowdepth [{}]", id.name)
         } else {
-            "Flowsurface".to_string()
+            "Flowdepth".to_string()
         }
     }
 

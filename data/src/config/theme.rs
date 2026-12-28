@@ -12,6 +12,15 @@ use palette::{
 };
 use serde::{Deserialize, Serialize};
 
+pub const OBSIDIAN_APP_BG: &str = "#0B1118";
+pub const OBSIDIAN_PANEL_SURFACE: &str = "#111922";
+pub const OBSIDIAN_ELEVATED_SURFACE: &str = "#1B2935";
+pub const OBSIDIAN_TEXT_PRIMARY: &str = "#E4EDF5";
+pub const OBSIDIAN_ACCENT: &str = "#51D8D2";
+pub const OBSIDIAN_POSITIVE: &str = "#38C99A";
+pub const OBSIDIAN_NEGATIVE: &str = "#E16B79";
+pub const OBSIDIAN_HIGHLIGHT: &str = "#E1BD65";
+
 #[derive(Debug, Clone)]
 pub struct Theme(pub iced_core::Theme);
 
@@ -34,9 +43,27 @@ impl From<Theme> for iced_core::Theme {
     }
 }
 
+fn obsidian_color(hex: &str) -> Color {
+    hex_to_color(hex).expect("FlowDepth Obsidian palette constant must be valid hex")
+}
+
 pub fn default_theme() -> Custom {
     Custom::new(
-        "Flowsurface".to_string(),
+        "FlowDepth Obsidian".to_string(),
+        Seed {
+            background: obsidian_color(OBSIDIAN_APP_BG),
+            text: obsidian_color(OBSIDIAN_TEXT_PRIMARY),
+            primary: obsidian_color(OBSIDIAN_ACCENT),
+            success: obsidian_color(OBSIDIAN_POSITIVE),
+            danger: obsidian_color(OBSIDIAN_NEGATIVE),
+            warning: obsidian_color(OBSIDIAN_HIGHLIGHT),
+        },
+    )
+}
+
+pub fn legacy_flowsurface_theme() -> Custom {
+    Custom::new(
+        "Flowsurface Classic".to_string(),
         Seed {
             background: Color::from_rgb8(24, 22, 22),
             text: Color::from_rgb8(197, 201, 197),
@@ -48,24 +75,53 @@ pub fn default_theme() -> Custom {
     )
 }
 
+fn builtin_theme_from_name(name: &str) -> Option<iced_core::Theme> {
+    Some(match name {
+        "ferra" => iced_core::Theme::Ferra,
+        "dark" => iced_core::Theme::Dark,
+        "light" => iced_core::Theme::Light,
+        "dracula" => iced_core::Theme::Dracula,
+        "nord" => iced_core::Theme::Nord,
+        "solarized_light" => iced_core::Theme::SolarizedLight,
+        "solarized_dark" => iced_core::Theme::SolarizedDark,
+        "gruvbox_light" => iced_core::Theme::GruvboxLight,
+        "gruvbox_dark" => iced_core::Theme::GruvboxDark,
+        "catppuccino_latte" => iced_core::Theme::CatppuccinLatte,
+        "catppuccino_frappe" => iced_core::Theme::CatppuccinFrappe,
+        "catppuccino_macchiato" => iced_core::Theme::CatppuccinMacchiato,
+        "catppuccino_mocha" => iced_core::Theme::CatppuccinMocha,
+        "tokyo_night" => iced_core::Theme::TokyoNight,
+        "tokyo_night_storm" => iced_core::Theme::TokyoNightStorm,
+        "tokyo_night_light" => iced_core::Theme::TokyoNightLight,
+        "kanagawa_wave" => iced_core::Theme::KanagawaWave,
+        "kanagawa_dragon" => iced_core::Theme::KanagawaDragon,
+        "kanagawa_lotus" => iced_core::Theme::KanagawaLotus,
+        "moonfly" => iced_core::Theme::Moonfly,
+        "nightfly" => iced_core::Theme::Nightfly,
+        "oxocarbon" => iced_core::Theme::Oxocarbon,
+        _ => return None,
+    })
+}
+
 impl Serialize for Theme {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
     {
         if let iced_core::Theme::Custom(custom) = &self.0 {
-            let is_default_theme = custom.to_string() == "Flowsurface";
-            let ser_theme = SerTheme {
-                name: if is_default_theme {
-                    "flowsurface"
-                } else {
-                    "custom"
-                }
-                .to_string(),
-                palette: if is_default_theme {
-                    None
-                } else {
-                    Some(self.0.seed())
+            let name = custom.to_string();
+            let ser_theme = match name.as_str() {
+                "FlowDepth Obsidian" => SerTheme {
+                    name: "flowdepth_obsidian".to_string(),
+                    palette: None,
+                },
+                "Flowsurface Classic" => SerTheme {
+                    name: "flowsurface_classic".to_string(),
+                    palette: None,
+                },
+                _ => SerTheme {
+                    name: "custom".to_string(),
+                    palette: Some(self.0.seed()),
                 },
             };
             ser_theme.serialize(serializer)
@@ -132,10 +188,16 @@ impl<'de> Deserialize<'de> for Theme {
                 "moonfly" => iced_core::Theme::Moonfly,
                 "nightfly" => iced_core::Theme::Nightfly,
                 "oxocarbon" => iced_core::Theme::Oxocarbon,
-                "flowsurface" => Theme::default().0,
-                _ => {
-                    return Err(serde::de::Error::custom(format!("Invalid theme: {}", s)));
+                "flowdepth_obsidian" | "flowsurface" => Theme::default().0,
+                "flowsurface_classic" => {
+                    iced_core::Theme::Custom(legacy_flowsurface_theme().into())
                 }
+                _ => match builtin_theme_from_name(s) {
+                    Some(theme) => theme,
+                    None => {
+                        return Err(serde::de::Error::custom(format!("Invalid theme: {}", s)));
+                    }
+                },
             };
             return Ok(Theme(theme));
         }
@@ -143,7 +205,8 @@ impl<'de> Deserialize<'de> for Theme {
         let serialized = SerTheme::deserialize(value).map_err(serde::de::Error::custom)?;
 
         let theme = match serialized.name.as_str() {
-            "flowsurface" => Theme::default().0,
+            "flowdepth_obsidian" | "flowsurface" => Theme::default().0,
+            "flowsurface_classic" => iced_core::Theme::Custom(legacy_flowsurface_theme().into()),
             "custom" => {
                 if let Some(palette) = serialized.palette {
                     iced_core::Theme::Custom(Custom::new("Custom".to_string(), palette).into())
@@ -153,7 +216,10 @@ impl<'de> Deserialize<'de> for Theme {
                     ));
                 }
             }
-            _ => return Err(serde::de::Error::custom("Invalid theme")),
+            other => match builtin_theme_from_name(other) {
+                Some(theme) => theme,
+                None => return Err(serde::de::Error::custom("Invalid theme")),
+            },
         };
 
         Ok(Theme(theme))
@@ -398,5 +464,153 @@ pub fn mix_color(foreground: Color, background: Color, foreground_weight: f32) -
         a: foreground
             .a
             .mul_add(foreground_weight, background.a * background_weight),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn obsidian_theme() -> Theme {
+        Theme(iced_core::Theme::Custom(default_theme().into()))
+    }
+
+    fn classic_theme() -> Theme {
+        Theme(iced_core::Theme::Custom(legacy_flowsurface_theme().into()))
+    }
+
+    fn custom_theme() -> Theme {
+        let mut seed = iced_core::Theme::Dark.seed();
+        seed.background = Color::from_rgb8(20, 32, 48);
+        seed.text = Color::from_rgb8(230, 236, 244);
+        seed.primary = Color::from_rgb8(92, 170, 255);
+        seed.success = Color::from_rgb8(64, 200, 140);
+        seed.danger = Color::from_rgb8(225, 85, 95);
+        seed.warning = Color::from_rgb8(230, 190, 80);
+        Theme(iced_core::Theme::custom("Custom".to_string(), seed))
+    }
+
+    fn assert_roundtrip(theme: &Theme) -> serde_json::Value {
+        let value = serde_json::to_value(theme).expect("theme serializes");
+        let restored: Theme =
+            serde_json::from_value(value.clone()).expect("serialized theme deserializes");
+        assert_eq!(
+            serde_json::to_value(&restored).expect("restored theme serializes"),
+            value
+        );
+        value
+    }
+
+    #[test]
+    fn named_themes_use_expected_seeds_and_serialization() {
+        let obsidian = default_theme();
+        assert_eq!(obsidian.to_string(), "FlowDepth Obsidian");
+        let seed = iced_core::Theme::Custom(obsidian.into()).seed();
+        assert_eq!(seed.background, hex_to_color(OBSIDIAN_APP_BG).unwrap());
+        assert_eq!(seed.text, hex_to_color(OBSIDIAN_TEXT_PRIMARY).unwrap());
+        assert_eq!(seed.primary, hex_to_color(OBSIDIAN_ACCENT).unwrap());
+        assert_eq!(seed.success, hex_to_color(OBSIDIAN_POSITIVE).unwrap());
+        assert_eq!(seed.danger, hex_to_color(OBSIDIAN_NEGATIVE).unwrap());
+        assert_eq!(seed.warning, hex_to_color(OBSIDIAN_HIGHLIGHT).unwrap());
+
+        let classic = legacy_flowsurface_theme();
+        assert_eq!(classic.to_string(), "Flowsurface Classic");
+        let seed = iced_core::Theme::Custom(classic.into()).seed();
+        assert_eq!(seed.background, Color::from_rgb8(24, 22, 22));
+        assert_eq!(seed.text, Color::from_rgb8(197, 201, 197));
+        assert_eq!(seed.primary, Color::from_rgb8(200, 200, 200));
+        assert_eq!(seed.success, Color::from_rgb8(81, 205, 160));
+        assert_eq!(seed.danger, Color::from_rgb8(192, 80, 77));
+        assert_eq!(seed.warning, Color::from_rgb8(238, 216, 139));
+
+        assert_eq!(
+            assert_roundtrip(&obsidian_theme()),
+            serde_json::json!({ "name": "flowdepth_obsidian" })
+        );
+        assert_eq!(
+            assert_roundtrip(&classic_theme()),
+            serde_json::json!({ "name": "flowsurface_classic" })
+        );
+    }
+
+    #[test]
+    fn custom_theme_roundtrip_preserves_palette() {
+        let value = assert_roundtrip(&custom_theme());
+        assert_eq!(value["name"], "custom");
+        assert!(value.get("palette").is_some());
+        assert!(serde_json::from_value::<Theme>(serde_json::json!({ "name": "custom" })).is_err());
+    }
+
+    #[test]
+    fn builtin_themes_roundtrip_as_string_and_object() {
+        for theme in iced_core::Theme::ALL {
+            let wrapped = Theme(theme.clone());
+            let value = assert_roundtrip(&wrapped);
+            let name = value.as_str().expect("built-in theme serializes as string");
+            let from_object: Theme = serde_json::from_value(serde_json::json!({ "name": name }))
+                .expect("SerTheme form accepts built-in theme names");
+            assert_eq!(
+                serde_json::to_value(&from_object).expect("restored theme serializes"),
+                value
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_and_named_theme_strings_and_objects_deserialize() {
+        for source in ["\"flowsurface\"", r#"{"name":"flowsurface"}"#] {
+            let theme: Theme = serde_json::from_str(source).expect("legacy default theme loads");
+            let iced_core::Theme::Custom(custom) = &theme.0 else {
+                panic!("legacy default theme must be a custom theme");
+            };
+            assert_eq!(custom.to_string(), "FlowDepth Obsidian");
+        }
+
+        let obsidian: Theme =
+            serde_json::from_str("\"flowdepth_obsidian\"").expect("obsidian string loads");
+        let iced_core::Theme::Custom(custom) = &obsidian.0 else {
+            panic!("obsidian theme must be a custom theme");
+        };
+        assert_eq!(custom.to_string(), "FlowDepth Obsidian");
+
+        for source in [
+            "\"flowsurface_classic\"",
+            r#"{"name":"flowsurface_classic"}"#,
+        ] {
+            let theme: Theme = serde_json::from_str(source).expect("classic theme loads");
+            let iced_core::Theme::Custom(custom) = &theme.0 else {
+                panic!("classic theme must be a custom theme");
+            };
+            assert_eq!(custom.to_string(), "Flowsurface Classic");
+        }
+    }
+
+    #[test]
+    fn flowdepth_obsidian_meets_wcag_contrast_targets() {
+        let app_bg = hex_to_color(OBSIDIAN_APP_BG).unwrap();
+        let panel = hex_to_color(OBSIDIAN_PANEL_SURFACE).unwrap();
+        let text = hex_to_color(OBSIDIAN_TEXT_PRIMARY).unwrap();
+
+        assert!(
+            contrast_ratio(text, app_bg) >= 10.0,
+            "primary text on app background must reach 10:1"
+        );
+        assert!(
+            contrast_ratio(text, panel) >= 10.0,
+            "primary text on panel surface must reach 10:1"
+        );
+
+        for (name, hex) in [
+            ("accent", OBSIDIAN_ACCENT),
+            ("positive", OBSIDIAN_POSITIVE),
+            ("negative", OBSIDIAN_NEGATIVE),
+            ("highlight", OBSIDIAN_HIGHLIGHT),
+        ] {
+            let ratio = contrast_ratio(hex_to_color(hex).unwrap(), panel);
+            assert!(
+                ratio >= 4.5,
+                "{name} on panel surface must reach 4.5:1, got {ratio:.2}"
+            );
+        }
     }
 }

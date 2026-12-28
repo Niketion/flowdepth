@@ -4,7 +4,10 @@ use crate::{
     split_column, style, version,
     widget::{pick_list, tooltip},
 };
-use data::{config::theme::default_theme, sidebar};
+use data::{
+    config::theme::{default_theme, legacy_flowsurface_theme},
+    sidebar,
+};
 use iced::{
     Alignment, Element,
     widget::{
@@ -32,6 +35,7 @@ impl Settings {
 
             let default_theme = iced_core::Theme::Custom(default_theme().into());
             themes.push(default_theme);
+            themes.push(iced_core::Theme::Custom(legacy_flowsurface_theme().into()));
 
             if let Some(custom_theme) = custom_theme {
                 themes.push(custom_theme.clone());
@@ -102,10 +106,11 @@ impl Settings {
                 let loading = sidebar.is_metadata_loading();
 
                 let refresh_btn = {
-                    let btn = button(crate::style::icon_text(crate::style::Icon::Refresh, 12))
-                        .style(move |theme, status| {
-                            style::button::modifier(theme, status, loading)
-                        });
+                    let btn = button(crate::style::icon_text(
+                        crate::style::Icon::Refresh,
+                        crate::style::sizing::ICON_SM,
+                    ))
+                    .style(move |theme, status| style::button::modifier(theme, status, loading));
                     let btn = if loading {
                         btn
                     } else {
@@ -144,10 +149,10 @@ impl Settings {
                 column![
                     row![checkbox, refresh_btn]
                         .align_y(iced::Alignment::Center)
-                        .spacing(8),
+                        .spacing(style::spacing::SM),
                     last_updated,
                 ]
-                .spacing(4)
+                .spacing(style::spacing::XS)
             }
         };
 
@@ -247,7 +252,7 @@ impl Settings {
                 container(
                     row![
                         text("GitHub"),
-                        style::icon_text(style::Icon::ExternalLink, 12),
+                        style::icon_text(style::Icon::ExternalLink, style::sizing::ICON_SM),
                     ]
                     .spacing(4)
                     .align_y(Alignment::Center),
@@ -261,13 +266,14 @@ impl Settings {
             if let (Some(commit_label), Some(commit_url)) =
                 (commit_label, version::build_commit_url())
             {
-                let commit_button = button(text(commit_label).size(crate::style::text_size::SMALL))
-                    .padding(0)
-                    .style(style::button::text_link_secondary)
-                    .on_press(Message::OpenUrlRequested(Cow::Owned(commit_url)));
+                let commit_button =
+                    button(style::mono_text(commit_label).size(crate::style::text_size::SMALL))
+                        .padding(0)
+                        .style(style::button::text_link_secondary)
+                        .on_press(Message::OpenUrlRequested(Cow::Owned(commit_url)));
 
                 column![github_button, commit_button]
-                    .spacing(2)
+                    .spacing(style::spacing::XXS)
                     .align_x(Alignment::End)
                     .into()
             } else {
@@ -284,7 +290,7 @@ impl Settings {
 
         let column_content = split_column![
             column![open_data_folder,].spacing(8),
-            column![text("Sidebar position").size(crate::style::text_size::SECTION), sidebar_pos_picklist,].spacing(12),
+            column![text("Sidebar position").size(crate::style::text_size::SECTION), sidebar_pos_picklist,].spacing(style::spacing::MD),
             column![text("Time zone").size(crate::style::text_size::SECTION), timezone_picklist,].spacing(12),
             column![
                 text("Market data").size(crate::style::text_size::SECTION),

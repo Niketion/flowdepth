@@ -30,6 +30,9 @@ pub mod text_size {
     pub const EMPHASIS: f32 = BODY + 1.0;
 }
 
+pub mod tokens;
+pub use tokens::{UiTokens, radius, sizing, spacing};
+
 /// Icon glyph code points for the `icons` font (`assets/fonts/icons.ttf`).
 /// Values represent each glyph's `code` in `assets/fonts/fontello.json`.
 /// Enum variant names may differ from Fontello CSS names.
@@ -82,6 +85,12 @@ pub fn icon_text<'a>(icon: Icon, size: u16) -> Text<'a, Theme, Renderer> {
         .size(iced::Pixels(size.into()))
 }
 
+pub fn mono_text<'a>(
+    content: impl iced::widget::text::IntoFragment<'a>,
+) -> Text<'a, Theme, Renderer> {
+    iced::widget::text(content).font(AZERET_MONO)
+}
+
 pub fn venue_icon(venue: exchange::adapter::Venue) -> Icon {
     match venue {
         exchange::adapter::Venue::Bybit => Icon::BybitLogo,
@@ -93,201 +102,238 @@ pub fn venue_icon(venue: exchange::adapter::Venue) -> Icon {
 }
 
 pub fn secondary_text(theme: &Theme) -> iced::widget::text::Style {
-    let palette = theme.palette();
+    let tokens = UiTokens::from_theme(theme);
 
     iced::widget::text::Style {
-        color: Some(palette.secondary.weak.color),
+        color: Some(tokens.text_secondary),
+    }
+}
+
+pub fn muted_text(theme: &Theme) -> iced::widget::text::Style {
+    let tokens = UiTokens::from_theme(theme);
+
+    iced::widget::text::Style {
+        color: Some(tokens.text_muted),
+    }
+}
+
+pub fn stale_text(theme: &Theme) -> iced::widget::text::Style {
+    let tokens = UiTokens::from_theme(theme);
+
+    iced::widget::text::Style {
+        color: Some(tokens.stale),
     }
 }
 
 #[cfg(target_os = "macos")]
 pub fn title_text(theme: &Theme) -> iced::widget::text::Style {
-    let palette = theme.palette();
+    let tokens = UiTokens::from_theme(theme);
 
     iced::widget::text::Style {
-        color: Some(palette.background.weakest.color),
+        color: Some(tokens.text_primary),
     }
 }
 
 pub fn tooltip(theme: &Theme) -> Style {
-    let palette = theme.palette();
+    let tokens = UiTokens::from_theme(theme);
 
     Style {
-        background: Some(palette.background.weakest.color.into()),
+        text_color: Some(tokens.text_primary),
+        background: Some(tokens.overlay_bg.into()),
         border: Border {
             width: 1.0,
-            color: palette.background.weak.color,
-            radius: 4.0.into(),
+            color: tokens.border_default,
+            radius: radius::SM.into(),
         },
         ..Default::default()
     }
 }
 
 pub mod button {
+    use super::{UiTokens, radius};
     use iced::{
-        Border, Theme,
+        Border, Color, Theme,
         widget::button::{Status, Style},
     };
 
     pub fn confirm(theme: &Theme, status: Status, is_active: bool) -> Style {
-        let palette = theme.palette();
-
-        let color_alpha = if palette.is_dark { 0.2 } else { 0.6 };
+        let tokens = UiTokens::from_theme(theme);
 
         Style {
             text_color: match status {
-                Status::Active => palette.success.base.color,
-                Status::Pressed => palette.success.weak.color,
-                Status::Hovered => palette.success.strong.color,
-                Status::Disabled => palette.background.base.text,
+                Status::Disabled => tokens.text_disabled,
+                _ => tokens.positive,
             },
-            background: match (status, is_active) {
-                (Status::Disabled, false) => {
-                    Some(palette.success.weak.color.scale_alpha(color_alpha).into())
+            background: match status {
+                Status::Active => None,
+                Status::Hovered | Status::Pressed => Some(tokens.positive_subtle.into()),
+                Status::Disabled if is_active => {
+                    Some(tokens.positive_subtle.scale_alpha(0.5).into())
                 }
-                _ => None,
+                Status::Disabled => None,
             },
             border: Border {
-                radius: 3.0.into(),
-                ..Default::default()
+                radius: radius::SM.into(),
+                width: 1.0,
+                color: match status {
+                    Status::Disabled => tokens.border_subtle,
+                    _ => tokens.positive,
+                },
             },
             ..Default::default()
         }
     }
 
     pub fn cancel(theme: &Theme, status: Status, is_active: bool) -> Style {
-        let palette = theme.palette();
-
-        let color_alpha = if palette.is_dark { 0.2 } else { 0.6 };
+        let tokens = UiTokens::from_theme(theme);
 
         Style {
             text_color: match status {
-                Status::Active => palette.danger.base.color,
-                Status::Pressed => palette.danger.weak.color,
-                Status::Hovered => palette.danger.strong.color,
-                Status::Disabled => palette.background.base.text,
+                Status::Active => tokens.negative,
+                Status::Hovered => tokens.warning,
+                Status::Pressed => tokens.danger,
+                Status::Disabled => tokens.text_disabled,
             },
-            background: match (status, is_active) {
-                (Status::Disabled, false) => {
-                    Some(palette.danger.weak.color.scale_alpha(color_alpha).into())
+            background: match status {
+                Status::Active => None,
+                Status::Hovered | Status::Pressed => Some(tokens.negative_subtle.into()),
+                Status::Disabled if is_active => {
+                    Some(tokens.negative_subtle.scale_alpha(0.5).into())
                 }
-                _ => None,
+                Status::Disabled => None,
             },
             border: Border {
-                radius: 3.0.into(),
-                ..Default::default()
+                radius: radius::SM.into(),
+                width: 1.0,
+                color: match status {
+                    Status::Disabled => tokens.border_subtle,
+                    Status::Hovered => tokens.warning,
+                    _ => tokens.negative,
+                },
             },
             ..Default::default()
         }
     }
 
     pub fn layout_name(theme: &Theme, status: Status) -> Style {
-        let palette = theme.palette();
-
-        let bg_color = match status {
-            Status::Pressed => Some(palette.background.weak.color.into()),
-            Status::Hovered => Some(palette.background.strong.color.into()),
-            Status::Disabled | Status::Active => None,
-        };
+        let tokens = UiTokens::from_theme(theme);
 
         Style {
-            background: bg_color,
-            text_color: palette.background.base.text,
+            background: match status {
+                Status::Pressed => Some(tokens.selection_bg.into()),
+                Status::Hovered => Some(tokens.accent_subtle.into()),
+                Status::Disabled | Status::Active => None,
+            },
+            text_color: if status == Status::Disabled {
+                tokens.text_disabled
+            } else {
+                tokens.text_primary
+            },
             border: Border {
-                radius: 4.0.into(),
+                radius: radius::MD.into(),
                 width: 1.0,
-                color: iced::Color::TRANSPARENT,
+                color: match status {
+                    Status::Hovered | Status::Pressed => tokens.accent_hover,
+                    _ => Color::TRANSPARENT,
+                },
             },
             ..Default::default()
         }
     }
 
     pub fn transparent(theme: &Theme, status: Status, is_clicked: bool) -> Style {
-        let palette = theme.palette();
+        let tokens = UiTokens::from_theme(theme);
 
         Style {
-            text_color: palette.background.base.text,
+            text_color: match status {
+                Status::Disabled => tokens.text_disabled,
+                Status::Pressed => tokens.text_on_accent,
+                _ => tokens.text_primary,
+            },
             border: Border {
-                radius: 3.0.into(),
-                ..Default::default()
+                radius: radius::SM.into(),
+                width: 1.0,
+                color: Color::TRANSPARENT,
             },
             background: match status {
-                Status::Active => {
-                    if is_clicked {
-                        Some(palette.background.weak.color.into())
-                    } else {
-                        None
-                    }
-                }
-                Status::Pressed => Some(palette.background.weak.color.into()),
-                Status::Hovered => Some(palette.background.strong.color.into()),
-                Status::Disabled => {
-                    if is_clicked {
-                        Some(palette.background.strongest.color.into())
-                    } else {
-                        Some(palette.background.strong.color.into())
-                    }
-                }
+                Status::Active if is_clicked => Some(tokens.accent_subtle.into()),
+                Status::Pressed => Some(tokens.accent_pressed.into()),
+                Status::Hovered => Some(tokens.accent_subtle.scale_alpha(0.7).into()),
+                Status::Active | Status::Disabled => None,
             },
             ..Default::default()
         }
     }
 
     pub fn toolbar(theme: &Theme, status: Status, is_active: bool) -> Style {
-        let palette = theme.palette();
+        let tokens = UiTokens::from_theme(theme);
+
         Style {
-            text_color: palette.background.base.text,
+            text_color: if status == Status::Disabled {
+                tokens.text_disabled
+            } else {
+                tokens.text_primary
+            },
             background: match status {
-                Status::Pressed => Some(palette.background.strongest.color.into()),
-                Status::Hovered => Some(palette.background.strong.color.into()),
-                Status::Active | Status::Disabled if is_active => {
-                    Some(palette.background.weak.color.into())
-                }
+                Status::Pressed => Some(tokens.accent_subtle.into()),
+                Status::Hovered => Some(tokens.accent_subtle.scale_alpha(0.7).into()),
+                Status::Active | Status::Disabled if is_active => Some(tokens.selection_bg.into()),
                 Status::Active | Status::Disabled => None,
             },
             border: Border {
-                radius: 4.0.into(),
-                width: 0.0,
-                color: iced::Color::TRANSPARENT,
+                radius: radius::MD.into(),
+                width: 1.0,
+                color: Color::TRANSPARENT,
             },
             ..Default::default()
         }
     }
 
     pub fn toolbar_primary(theme: &Theme, status: Status, _is_active: bool) -> Style {
-        let palette = theme.palette();
+        let tokens = UiTokens::from_theme(theme);
+
         Style {
-            text_color: palette.primary.base.color,
+            text_color: match status {
+                Status::Active => tokens.accent,
+                Status::Hovered | Status::Pressed => tokens.text_on_accent,
+                Status::Disabled => tokens.text_disabled,
+            },
             background: match status {
-                Status::Pressed => Some(palette.background.strongest.color.into()),
-                Status::Hovered => Some(palette.background.strong.color.into()),
+                Status::Hovered => Some(tokens.accent_hover.into()),
+                Status::Pressed => Some(tokens.accent_pressed.into()),
                 Status::Active | Status::Disabled => None,
             },
             border: Border {
-                radius: 4.0.into(),
-                width: 0.0,
-                color: iced::Color::TRANSPARENT,
+                radius: radius::MD.into(),
+                width: 1.0,
+                color: Color::TRANSPARENT,
             },
             ..Default::default()
         }
     }
 
     pub fn add_view_card(theme: &Theme, status: Status) -> Style {
-        let palette = theme.palette();
+        let tokens = UiTokens::from_theme(theme);
+
         Style {
-            text_color: palette.background.base.text,
+            text_color: if status == Status::Disabled {
+                tokens.text_disabled
+            } else {
+                tokens.text_primary
+            },
             background: Some(match status {
-                Status::Pressed => palette.primary.weak.color.into(),
-                Status::Hovered => palette.background.strong.color.into(),
-                Status::Active | Status::Disabled => palette.background.weak.color.into(),
+                Status::Pressed => tokens.selection_bg.into(),
+                Status::Hovered => tokens.accent_subtle.into(),
+                Status::Active | Status::Disabled => tokens.panel_bg.into(),
             }),
             border: Border {
-                radius: 4.0.into(),
+                radius: radius::MD.into(),
                 width: 1.0,
-                color: if matches!(status, Status::Hovered | Status::Pressed) {
-                    palette.primary.base.color
-                } else {
-                    palette.background.strong.color
+                color: match status {
+                    Status::Pressed => tokens.accent_pressed,
+                    Status::Hovered => tokens.accent,
+                    Status::Active => tokens.border_default,
+                    Status::Disabled => tokens.border_subtle,
                 },
             },
             ..Default::default()
@@ -295,100 +341,93 @@ pub mod button {
     }
 
     pub fn modifier(theme: &Theme, status: Status, is_clicked: bool) -> Style {
-        let palette = theme.palette();
+        let tokens = UiTokens::from_theme(theme);
 
         Style {
             text_color: if status == Status::Disabled {
-                palette.secondary.strong.color
+                tokens.text_disabled
             } else {
-                palette.background.base.text
+                tokens.text_primary
             },
             border: Border {
-                radius: 3.0.into(),
-                ..Default::default()
+                radius: radius::SM.into(),
+                width: 1.0,
+                color: Color::TRANSPARENT,
             },
             background: match status {
-                Status::Active => {
-                    if is_clicked {
-                        Some(palette.background.weak.color.into())
-                    } else {
-                        Some(palette.background.base.color.into())
-                    }
-                }
-                Status::Pressed => Some(palette.background.strongest.color.into()),
-                Status::Hovered => Some(palette.background.strong.color.into()),
-                Status::Disabled => {
-                    if is_clicked {
-                        None
-                    } else {
-                        Some(palette.background.weakest.color.into())
-                    }
-                }
+                Status::Active if is_clicked => Some(tokens.selection_bg.into()),
+                Status::Active => Some(tokens.panel_bg.into()),
+                Status::Pressed => Some(tokens.accent_pressed.scale_alpha(0.35).into()),
+                Status::Hovered => Some(tokens.accent_subtle.into()),
+                Status::Disabled if is_clicked => None,
+                Status::Disabled => Some(tokens.input_bg.into()),
             },
             ..Default::default()
         }
     }
 
     pub fn bordered_toggle(theme: &Theme, status: Status, is_active: bool) -> Style {
-        let palette = theme.palette();
+        let tokens = UiTokens::from_theme(theme);
+        let disabled = status == Status::Disabled;
 
         iced::widget::button::Style {
-            text_color: {
-                if status == Status::Disabled {
-                    palette.background.stronger.color
-                } else if is_active {
-                    palette.secondary.strong.color
-                } else {
-                    palette.secondary.base.color
-                }
+            text_color: if disabled {
+                tokens.text_disabled
+            } else if is_active {
+                tokens.highlight
+            } else {
+                tokens.text_primary
             },
             border: iced::Border {
-                radius: 3.0.into(),
-                width: if is_active { 2.0 } else { 1.0 },
-                color: palette.background.weak.color,
-            },
-            background: match status {
-                iced::widget::button::Status::Active => {
-                    if is_active {
-                        Some(palette.background.base.color.into())
-                    } else {
-                        Some(palette.background.weakest.color.into())
+                radius: radius::SM.into(),
+                width: 1.0,
+                color: if disabled {
+                    tokens.border_subtle
+                } else if is_active {
+                    tokens.highlight
+                } else {
+                    match status {
+                        Status::Hovered => tokens.accent_hover,
+                        _ => tokens.border_default,
                     }
-                }
-                iced::widget::button::Status::Pressed => {
-                    Some(palette.background.weakest.color.into())
-                }
-                iced::widget::button::Status::Hovered => Some(palette.background.weak.color.into()),
-                iced::widget::button::Status::Disabled => {
-                    Some(palette.background.weakest.color.into())
-                }
+                },
             },
+            background: Some(match status {
+                Status::Active if is_active => tokens.highlight_subtle.into(),
+                Status::Active => tokens.panel_bg.into(),
+                Status::Pressed => tokens.highlight_subtle.scale_alpha(0.75).into(),
+                Status::Hovered if is_active => tokens.highlight_subtle.into(),
+                Status::Hovered => tokens.accent_subtle.into(),
+                Status::Disabled if is_active => tokens.highlight_subtle.scale_alpha(0.5).into(),
+                Status::Disabled => tokens.input_bg.into(),
+            }),
             ..Default::default()
         }
     }
 
     pub fn info(theme: &Theme, _status: Status) -> Style {
-        let palette = theme.palette();
+        let tokens = UiTokens::from_theme(theme);
 
         Style {
-            text_color: palette.background.base.text,
+            text_color: tokens.highlight,
             border: Border {
-                radius: 3.0.into(),
-                ..Default::default()
+                radius: radius::SM.into(),
+                width: 1.0,
+                color: tokens.border_default,
             },
-            background: Some(palette.background.weakest.color.into()),
+            background: Some(tokens.highlight_subtle.into()),
             ..Default::default()
         }
     }
 
     pub fn text_link(theme: &Theme, status: Status) -> Style {
-        let palette = theme.palette();
+        let tokens = UiTokens::from_theme(theme);
 
         let text_color = match status {
-            Status::Active => palette.secondary.base.color,
-            Status::Pressed => palette.secondary.base.color,
-            Status::Hovered => palette.secondary.strong.color,
-            Status::Disabled => palette.background.strong.color,
+            Status::Active => tokens.accent,
+            Status::Pressed => tokens.accent_pressed,
+            Status::Hovered => tokens.accent_hover,
+            Status::Disabled => tokens.text_disabled,
         };
 
         Style {
@@ -397,20 +436,19 @@ pub mod button {
             border: Border {
                 radius: 0.0.into(),
                 width: 0.0,
-                color: iced::Color::TRANSPARENT,
+                color: Color::TRANSPARENT,
             },
             ..Default::default()
         }
     }
 
     pub fn text_link_secondary(theme: &Theme, status: Status) -> Style {
-        let palette = theme.palette();
+        let tokens = UiTokens::from_theme(theme);
 
         let text_color = match status {
-            Status::Active => palette.secondary.weak.color,
-            Status::Pressed => palette.secondary.weak.color,
-            Status::Hovered => palette.secondary.base.color,
-            Status::Disabled => palette.background.strong.color,
+            Status::Active | Status::Pressed => tokens.text_secondary,
+            Status::Hovered => tokens.text_primary,
+            Status::Disabled => tokens.text_disabled,
         };
 
         Style {
@@ -419,71 +457,75 @@ pub mod button {
             border: Border {
                 radius: 0.0.into(),
                 width: 0.0,
-                color: iced::Color::TRANSPARENT,
+                color: Color::TRANSPARENT,
             },
             ..Default::default()
         }
     }
 
     pub fn menu_body(theme: &Theme, status: Status, is_selected: bool) -> Style {
-        let palette = theme.palette();
+        let tokens = UiTokens::from_theme(theme);
 
         Style {
-            text_color: palette.background.base.text,
+            text_color: if status == Status::Disabled {
+                tokens.text_disabled
+            } else {
+                tokens.text_primary
+            },
             border: Border {
-                radius: 3.0.into(),
-                width: if is_selected { 2.0 } else { 0.0 },
-                color: palette.background.strong.color,
+                radius: radius::SM.into(),
+                width: 1.0,
+                color: if is_selected {
+                    tokens.highlight
+                } else if status == Status::Hovered {
+                    tokens.border_strong
+                } else {
+                    tokens.border_default
+                },
             },
             background: match status {
-                Status::Active => {
-                    if is_selected {
-                        Some(palette.background.base.color.into())
-                    } else {
-                        Some(palette.background.weakest.color.into())
-                    }
-                }
-                Status::Pressed => Some(palette.background.base.color.into()),
-                Status::Hovered => Some(palette.background.weak.color.into()),
-                Status::Disabled => {
-                    if is_selected {
-                        None
-                    } else {
-                        Some(palette.secondary.base.color.into())
-                    }
-                }
+                Status::Active if is_selected => Some(tokens.selection_bg.into()),
+                Status::Active => Some(tokens.panel_bg.into()),
+                Status::Pressed => Some(tokens.selection_bg.into()),
+                Status::Hovered => Some(tokens.accent_subtle.into()),
+                Status::Disabled if is_selected => None,
+                Status::Disabled => Some(tokens.input_bg.into()),
             },
             ..Default::default()
         }
     }
 
     pub fn ticker_card(theme: &Theme, status: Status) -> Style {
-        let palette = theme.palette();
-
-        let color = if palette.is_dark {
-            palette.background.weak.color
-        } else {
-            palette.background.strong.color
-        };
+        let tokens = UiTokens::from_theme(theme);
 
         match status {
             Status::Hovered => Style {
-                text_color: palette.background.base.text,
-                background: Some(palette.background.weak.color.into()),
+                text_color: tokens.text_primary,
+                background: Some(tokens.accent_subtle.into()),
                 border: Border {
                     width: 1.0,
-                    radius: 2.0.into(),
-                    color,
+                    radius: radius::XS.into(),
+                    color: tokens.accent_hover,
+                },
+                ..Default::default()
+            },
+            Status::Disabled => Style {
+                text_color: tokens.text_disabled,
+                background: Some(tokens.panel_bg.into()),
+                border: Border {
+                    width: 1.0,
+                    radius: radius::XS.into(),
+                    color: tokens.border_subtle,
                 },
                 ..Default::default()
             },
             _ => Style {
-                background: Some(color.scale_alpha(0.4).into()),
-                text_color: palette.background.base.text,
+                background: Some(tokens.panel_bg.into()),
+                text_color: tokens.text_primary,
                 border: Border {
                     width: 1.0,
-                    radius: 2.0.into(),
-                    color: color.scale_alpha(0.8),
+                    radius: radius::XS.into(),
+                    color: tokens.border_default,
                 },
                 ..Default::default()
             },
@@ -493,63 +535,52 @@ pub mod button {
 
 // Panes
 pub fn pane_grid(theme: &Theme) -> widget::pane_grid::Style {
-    let palette = theme.palette();
+    let tokens = UiTokens::from_theme(theme);
 
     widget::pane_grid::Style {
         hovered_region: Highlight {
-            background: palette.background.strongest.color.scale_alpha(0.5).into(),
+            background: tokens.accent_subtle.into(),
             border: Border {
                 width: 1.0,
-                color: palette.background.strongest.color,
-                radius: 4.0.into(),
+                color: tokens.border_focus,
+                radius: radius::MD.into(),
             },
         },
         picked_split: Line {
-            color: palette.primary.strong.color,
+            color: tokens.accent,
             width: 4.0,
         },
         hovered_split: Line {
-            color: palette.primary.weak.color,
+            color: tokens.accent_hover,
             width: 4.0,
         },
     }
 }
 
 pub fn pane_title_bar(theme: &Theme) -> Style {
-    let palette = theme.palette();
+    let tokens = UiTokens::from_theme(theme);
 
     Style {
-        background: {
-            if palette.is_dark {
-                Some(palette.background.weak.color.scale_alpha(0.2).into())
-            } else {
-                Some(palette.background.strong.color.scale_alpha(0.2).into())
-            }
-        },
+        text_color: Some(tokens.text_secondary),
+        background: Some(tokens.header_bg.into()),
         ..Default::default()
     }
 }
 
 pub fn pane_background(theme: &Theme, is_focused: bool) -> Style {
-    let palette = theme.palette();
-
-    let color = if palette.is_dark {
-        palette.background.weak.color
-    } else {
-        palette.background.strong.color
-    };
+    let tokens = UiTokens::from_theme(theme);
 
     Style {
-        text_color: Some(palette.background.base.text),
-        background: Some(if is_focused {
-            palette.background.weak.color.scale_alpha(0.35).into()
-        } else {
-            palette.background.weakest.color.into()
-        }),
+        text_color: Some(tokens.text_primary),
+        background: Some(tokens.panel_bg.into()),
         border: Border {
             width: 1.0,
-            color: color.scale_alpha(0.5),
-            radius: 2.0.into(),
+            color: if is_focused {
+                tokens.border_focus
+            } else {
+                tokens.border_subtle
+            },
+            radius: radius::XS.into(),
         },
         ..Default::default()
     }
@@ -557,51 +588,52 @@ pub fn pane_background(theme: &Theme, is_focused: bool) -> Style {
 
 // Modals
 pub fn chart_modal(theme: &Theme) -> Style {
-    let palette = theme.palette();
+    let tokens = UiTokens::from_theme(theme);
 
     Style {
-        text_color: Some(palette.background.base.text),
+        text_color: Some(tokens.text_primary),
         background: Some(
             Color {
                 a: 0.99,
-                ..palette.background.base.color
+                ..tokens.overlay_bg
             }
             .into(),
         ),
         border: Border {
             width: 1.0,
-            color: palette.background.weak.color,
-            radius: 4.0.into(),
+            color: tokens.border_default,
+            radius: radius::MD.into(),
         },
         shadow: Shadow {
             offset: iced::Vector { x: 0.0, y: 0.0 },
             blur_radius: 12.0,
-            color: Color::BLACK.scale_alpha(if palette.is_dark { 0.4 } else { 0.2 }),
+            color: Color::BLACK.scale_alpha(if tokens.is_dark { 0.4 } else { 0.2 }),
         },
         snap: true,
     }
 }
 
 pub fn dashboard_modal(theme: &Theme) -> Style {
-    let palette = theme.palette();
+    let tokens = UiTokens::from_theme(theme);
 
     Style {
+        text_color: Some(tokens.text_primary),
         background: Some(
             Color {
                 a: 0.99,
-                ..palette.background.base.color
+                ..tokens.overlay_bg
             }
             .into(),
         ),
         border: Border {
             width: 1.0,
-            color: palette.background.weak.color,
-            radius: 4.0.into(),
+            color: tokens.border_default,
+            radius: radius::MD.into(),
         },
         shadow: Shadow {
             offset: iced::Vector { x: 0.0, y: 0.0 },
             blur_radius: 20.0,
-            color: Color::BLACK.scale_alpha(if palette.is_dark { 0.8 } else { 0.4 }),
+            color: Color::BLACK.scale_alpha(if tokens.is_dark { 0.7 } else { 0.3 }),
         },
         ..Default::default()
     }
@@ -614,53 +646,55 @@ pub fn startup_backdrop(_theme: &Theme) -> Style {
     }
 }
 
-pub fn startup_modal(_theme: &Theme) -> Style {
+pub fn startup_modal(theme: &Theme) -> Style {
+    let tokens = UiTokens::from_theme(theme);
+
     Style {
-        text_color: Some(Color::from_rgb8(219, 222, 225)),
-        background: Some(Color::from_rgb8(30, 31, 34).into()),
+        text_color: Some(tokens.text_primary),
+        background: Some(tokens.overlay_bg.into()),
         border: Border {
             width: 1.0,
-            color: Color::from_rgb8(46, 48, 54),
-            radius: 12.0.into(),
+            color: tokens.border_default,
+            radius: radius::LG.into(),
         },
         shadow: Shadow {
             offset: iced::Vector { x: 0.0, y: 10.0 },
             blur_radius: 32.0,
-            color: Color::BLACK.scale_alpha(0.55),
+            color: Color::BLACK.scale_alpha(if tokens.is_dark { 0.55 } else { 0.25 }),
         },
         ..Default::default()
     }
 }
 
 pub fn modal_container(theme: &Theme) -> Style {
-    let palette = theme.palette();
+    let tokens = UiTokens::from_theme(theme);
 
     Style {
-        text_color: Some(palette.background.base.text),
-        background: Some(palette.background.weakest.color.into()),
+        text_color: Some(tokens.text_primary),
+        background: Some(tokens.overlay_bg.into()),
         border: Border {
             width: 1.0,
-            color: palette.background.weak.color,
-            radius: 4.0.into(),
+            color: tokens.border_default,
+            radius: radius::MD.into(),
         },
         shadow: Shadow {
             offset: iced::Vector { x: 0.0, y: 0.0 },
             blur_radius: 2.0,
-            color: Color::BLACK.scale_alpha(if palette.is_dark { 0.8 } else { 0.2 }),
+            color: Color::BLACK.scale_alpha(if tokens.is_dark { 0.8 } else { 0.2 }),
         },
         snap: true,
     }
 }
 
 pub fn colored_circle_container(theme: &Theme, color: iced::Color) -> Style {
-    let palette = theme.palette();
+    let tokens = UiTokens::from_theme(theme);
 
     Style {
         background: Some(color.into()),
         border: Border {
             width: 1.0,
-            color: palette.background.weak.color,
-            radius: 16.0.into(),
+            color: tokens.border_default,
+            radius: radius::LG.into(),
         },
         snap: true,
         ..Default::default()
@@ -668,22 +702,20 @@ pub fn colored_circle_container(theme: &Theme, color: iced::Color) -> Style {
 }
 
 pub fn dragger_row_container(theme: &Theme) -> Style {
-    let palette = theme.palette();
-
-    let bg_color = palette.background.strong.color;
+    let tokens = UiTokens::from_theme(theme);
 
     Style {
-        text_color: Some(palette.background.base.text),
-        background: Some(bg_color.into()),
+        text_color: Some(tokens.text_primary),
+        background: Some(tokens.elevated_bg.into()),
         border: Border {
             width: 1.0,
-            color: bg_color,
-            radius: 4.0.into(),
+            color: tokens.border_strong,
+            radius: radius::MD.into(),
         },
         shadow: Shadow {
             offset: iced::Vector { x: 0.0, y: 0.0 },
             blur_radius: 4.0,
-            color: Color::BLACK.scale_alpha(if palette.is_dark { 0.8 } else { 0.2 }),
+            color: Color::BLACK.scale_alpha(if tokens.is_dark { 0.8 } else { 0.2 }),
         },
         snap: true,
     }
@@ -695,58 +727,50 @@ pub fn validated_text_input(
     status: widget::text_input::Status,
     is_valid: bool,
 ) -> widget::text_input::Style {
-    let palette = theme.palette();
+    let tokens = UiTokens::from_theme(theme);
 
     let (background, border_color, placeholder) = match status {
-        widget::text_input::Status::Active => (
-            palette.background.weakest.color,
-            palette.background.weak.color,
-            palette.background.strongest.color,
-        ),
-        widget::text_input::Status::Hovered => (
-            palette.background.weak.color,
-            palette.background.strong.color,
-            palette.background.weak.text,
-        ),
-        widget::text_input::Status::Focused { .. } | widget::text_input::Status::Disabled => (
-            palette.background.base.color,
-            palette.background.strong.color,
-            palette.background.strong.color,
-        ),
+        widget::text_input::Status::Active => {
+            (tokens.input_bg, tokens.border_default, tokens.text_muted)
+        }
+        widget::text_input::Status::Hovered => {
+            (tokens.panel_bg, tokens.border_strong, tokens.text_secondary)
+        }
+        widget::text_input::Status::Focused { .. } => {
+            (tokens.input_bg, tokens.border_focus, tokens.text_muted)
+        }
+        widget::text_input::Status::Disabled => {
+            (tokens.panel_bg, tokens.border_subtle, tokens.text_disabled)
+        }
     };
 
     widget::text_input::Style {
         background: background.into(),
         border: Border {
-            radius: 3.0.into(),
+            radius: radius::SM.into(),
             width: 1.0,
             color: if is_valid {
                 border_color
             } else {
-                palette.danger.base.color
+                tokens.danger
             },
         },
         placeholder,
-        value: palette.background.base.text,
-        selection: palette.background.strongest.color,
+        value: tokens.text_primary,
+        selection: tokens.selection_bg,
     }
 }
 
 pub fn ticker_card(theme: &Theme) -> Style {
-    let palette = theme.palette();
+    let tokens = UiTokens::from_theme(theme);
 
     Style {
-        background: {
-            if palette.is_dark {
-                Some(palette.background.weak.color.scale_alpha(0.4).into())
-            } else {
-                Some(palette.background.strong.color.scale_alpha(0.4).into())
-            }
-        },
+        text_color: Some(tokens.text_primary),
+        background: Some(tokens.panel_bg.into()),
         border: Border {
-            radius: 4.0.into(),
+            radius: radius::MD.into(),
             width: 1.0,
-            color: palette.background.strong.color,
+            color: tokens.border_default,
         },
         ..Default::default()
     }
@@ -754,24 +778,23 @@ pub fn ticker_card(theme: &Theme) -> Style {
 
 // the bar that lights up depending on the price change
 pub fn ticker_card_bar(theme: &Theme, color_alpha: f32) -> Style {
-    let palette = theme.palette();
+    let tokens = UiTokens::from_theme(theme);
+
+    let (base, alpha) = if color_alpha > 0.0 {
+        (tokens.positive, color_alpha)
+    } else if color_alpha < 0.0 {
+        (tokens.negative, -color_alpha)
+    } else {
+        (tokens.neutral, 0.0)
+    };
+    let color = base.scale_alpha(alpha.clamp(0.0, 1.0));
 
     Style {
-        background: {
-            if color_alpha > 0.0 {
-                Some(palette.success.strong.color.scale_alpha(color_alpha).into())
-            } else {
-                Some(palette.danger.strong.color.scale_alpha(-color_alpha).into())
-            }
-        },
+        background: Some(color.into()),
         border: Border {
-            radius: 4.0.into(),
+            radius: radius::MD.into(),
             width: 1.0,
-            color: if color_alpha > 0.0 {
-                palette.success.strong.color.scale_alpha(color_alpha)
-            } else {
-                palette.danger.strong.color.scale_alpha(-color_alpha)
-            },
+            color,
         },
         ..Default::default()
     }
@@ -779,32 +802,26 @@ pub fn ticker_card_bar(theme: &Theme, color_alpha: f32) -> Style {
 
 // Scrollable
 pub fn scroll_bar(theme: &Theme, status: widget::scrollable::Status) -> widget::scrollable::Style {
-    let palette = theme.palette();
+    let tokens = UiTokens::from_theme(theme);
 
     let (rail_bg, scroller_bg) = match status {
         widget::scrollable::Status::Hovered { .. } | widget::scrollable::Status::Dragged { .. } => {
-            (
-                palette.background.weakest.color,
-                palette.background.weak.color,
-            )
+            (tokens.input_bg, tokens.neutral.scale_alpha(0.7))
         }
-        _ => (
-            palette.background.base.color,
-            palette.background.weakest.color,
-        ),
+        _ => (tokens.panel_bg, tokens.neutral.scale_alpha(0.45)),
     };
 
     let rail = Rail {
         background: Some(iced::Background::Color(rail_bg)),
         border: Border {
-            radius: 2.0.into(),
+            radius: radius::XS.into(),
             width: 1.0,
-            color: Color::TRANSPARENT,
+            color: tokens.border_subtle,
         },
         scroller: Scroller {
             background: iced::Background::Color(scroller_bg),
             border: Border {
-                radius: 2.0.into(),
+                radius: radius::XS.into(),
                 width: 0.0,
                 color: Color::TRANSPARENT,
             },
@@ -812,17 +829,17 @@ pub fn scroll_bar(theme: &Theme, status: widget::scrollable::Status) -> widget::
     };
 
     let auto_scroll = AutoScroll {
-        background: iced::Background::Color(palette.background.weakest.color),
+        background: iced::Background::Color(tokens.overlay_bg),
         border: Border {
-            radius: 2.0.into(),
+            radius: radius::XS.into(),
             width: 1.0,
-            color: Color::TRANSPARENT,
+            color: tokens.border_default,
         },
         shadow: Shadow {
             color: Color::TRANSPARENT,
             ..Default::default()
         },
-        icon: palette.background.strong.color,
+        icon: tokens.accent,
     };
 
     widget::scrollable::Style {
@@ -831,17 +848,17 @@ pub fn scroll_bar(theme: &Theme, status: widget::scrollable::Status) -> widget::
         },
         vertical_rail: rail,
         horizontal_rail: rail,
-        gap: None,
         auto_scroll,
+        gap: None,
     }
 }
 
 // custom widgets
 pub fn split_ruler(theme: &Theme) -> iced::widget::rule::Style {
-    let palette = theme.palette();
+    let tokens = UiTokens::from_theme(theme);
 
     iced::widget::rule::Style {
-        color: palette.background.strong.color.scale_alpha(0.25),
+        color: tokens.border_subtle,
         radius: iced::border::Radius::default(),
         fill_mode: iced::widget::rule::FillMode::Full,
         snap: true,
@@ -850,7 +867,7 @@ pub fn split_ruler(theme: &Theme) -> iced::widget::rule::Style {
 
 // crosshair dashed line for charts
 pub fn dashed_line(theme: &'_ Theme) -> Stroke<'_> {
-    let palette = theme.palette();
+    let tokens = UiTokens::from_theme(theme);
 
     Stroke::with_color(
         Stroke {
@@ -861,11 +878,9 @@ pub fn dashed_line(theme: &'_ Theme) -> Stroke<'_> {
             },
             ..Default::default()
         },
-        palette
-            .secondary
-            .strong
-            .color
-            .scale_alpha(if palette.is_dark { 0.8 } else { 1.0 }),
+        tokens
+            .text_secondary
+            .scale_alpha(if tokens.is_dark { 0.8 } else { 1.0 }),
     )
 }
 
