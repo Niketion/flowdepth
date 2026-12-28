@@ -14,7 +14,7 @@ mod streams;
 use backfill::BackfillTracker;
 use docking::{DockingOutcome, PopoutPlacement, StreamUpdate};
 use ingestion::{TradeFetchTracker, queue_pane_fetch};
-pub use layout::StartupLoadStatus;
+pub use layout::{DashboardHealthSummary, StartupLoadStatus};
 pub use sidebar::Sidebar;
 use stream_index::{PaneKey, StreamIndex, ready_streams};
 use streams::StreamCache;
@@ -1618,6 +1618,17 @@ impl Dashboard {
 
     pub fn startup_load_status(&self, main_window: window::Id) -> StartupLoadStatus {
         layout::startup_load_status(&self.panes, &self.popout, main_window)
+    }
+
+    /// Aggregates real pane, stream, and backfill health for the global shell.
+    pub fn health_summary(&self, main_window: window::Id) -> DashboardHealthSummary {
+        layout::health_summary(
+            &self.panes,
+            &self.popout,
+            main_window,
+            self.focus,
+            self.backfill.pending_count(),
+        )
     }
 
     /// Historical gap backfill after WS disconnect.

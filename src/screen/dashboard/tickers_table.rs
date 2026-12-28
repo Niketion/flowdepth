@@ -190,6 +190,19 @@ impl TickersTable {
         }
     }
 
+    /// Returns the cached ticker stats for `ticker` when the table has real
+    /// data for it. Returns `None` when stats have not been fetched yet.
+    pub fn ticker_stats(&self, ticker: &Ticker) -> Option<TickerStats> {
+        let indexed = self
+            .row_index
+            .get(ticker)
+            .and_then(|&index| self.ticker_rows.get(index))
+            .filter(|row| row.ticker == *ticker);
+        indexed
+            .or_else(|| self.ticker_rows.iter().find(|row| row.ticker == *ticker))
+            .map(|row| row.stats)
+    }
+
     pub fn update(&mut self, message: Message) -> Option<Action> {
         match message {
             Message::UpdateSearchQuery(query) => {

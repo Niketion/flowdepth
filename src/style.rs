@@ -125,7 +125,6 @@ pub fn stale_text(theme: &Theme) -> iced::widget::text::Style {
     }
 }
 
-#[cfg(target_os = "macos")]
 pub fn title_text(theme: &Theme) -> iced::widget::text::Style {
     let tokens = UiTokens::from_theme(theme);
 
@@ -260,53 +259,6 @@ pub mod button {
                 Status::Pressed => Some(tokens.accent_pressed.into()),
                 Status::Hovered => Some(tokens.accent_subtle.scale_alpha(0.7).into()),
                 Status::Active | Status::Disabled => None,
-            },
-            ..Default::default()
-        }
-    }
-
-    pub fn toolbar(theme: &Theme, status: Status, is_active: bool) -> Style {
-        let tokens = UiTokens::from_theme(theme);
-
-        Style {
-            text_color: if status == Status::Disabled {
-                tokens.text_disabled
-            } else {
-                tokens.text_primary
-            },
-            background: match status {
-                Status::Pressed => Some(tokens.accent_subtle.into()),
-                Status::Hovered => Some(tokens.accent_subtle.scale_alpha(0.7).into()),
-                Status::Active | Status::Disabled if is_active => Some(tokens.selection_bg.into()),
-                Status::Active | Status::Disabled => None,
-            },
-            border: Border {
-                radius: radius::MD.into(),
-                width: 1.0,
-                color: Color::TRANSPARENT,
-            },
-            ..Default::default()
-        }
-    }
-
-    pub fn toolbar_primary(theme: &Theme, status: Status, _is_active: bool) -> Style {
-        let tokens = UiTokens::from_theme(theme);
-
-        Style {
-            text_color: match status {
-                Status::Active => tokens.accent,
-                Status::Hovered | Status::Pressed => tokens.text_on_accent,
-                Status::Disabled => tokens.text_disabled,
-            },
-            background: match status {
-                Status::Hovered => Some(tokens.accent_hover.into()),
-                Status::Pressed => Some(tokens.accent_pressed.into()),
-                Status::Active | Status::Disabled => None,
-            },
-            border: Border {
-                radius: radius::MD.into(),
-                width: 1.0,
-                color: Color::TRANSPARENT,
             },
             ..Default::default()
         }

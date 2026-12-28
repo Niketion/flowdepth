@@ -2,17 +2,104 @@ use super::tickers_table::{self, TickersTable};
 use crate::{
     TooltipPosition,
     layout::SavedState,
-    style::{Icon, icon_text},
+    style::{Icon, UiTokens, icon_text, radius, sizing, spacing},
     widget::button_with_tooltip,
 };
 use data::sidebar;
 
 use iced::{
-    Alignment, Element, Subscription, Task,
+    Alignment, Border, Color, Element, Length, Subscription, Task, Theme,
     widget::responsive,
     widget::{button, column, container, row, space, text, tooltip},
 };
 use rustc_hash::FxHashMap;
+
+const RAIL_BUTTON_SIZE: f32 = 28.0;
+const RAIL_ICON_SIZE: u16 = sizing::ICON_MD;
+
+fn rail_color(theme: &Theme, is_active: bool) -> Color {
+    let tokens = UiTokens::from_theme(theme);
+    if is_active {
+        tokens.accent
+    } else {
+        tokens.text_secondary
+    }
+}
+
+fn rail_icon<'a>(icon: Icon, is_active: bool) -> iced::widget::Text<'a, Theme, iced::Renderer> {
+    icon_text(icon, RAIL_ICON_SIZE)
+        .width(RAIL_BUTTON_SIZE)
+        .height(RAIL_BUTTON_SIZE)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .style(move |theme: &Theme| iced::widget::text::Style {
+            color: Some(rail_color(theme, is_active)),
+        })
+}
+
+fn rail_plus<'a>(is_active: bool) -> iced::widget::Text<'a, Theme, iced::Renderer> {
+    text("+")
+        .size(20)
+        .width(RAIL_BUTTON_SIZE)
+        .height(RAIL_BUTTON_SIZE)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .style(move |theme: &Theme| iced::widget::text::Style {
+            color: Some(rail_color(theme, is_active)),
+        })
+}
+
+fn rail_button_style(
+    theme: &Theme,
+    status: iced::widget::button::Status,
+    is_active: bool,
+) -> iced::widget::button::Style {
+    let tokens = UiTokens::from_theme(theme);
+
+    let (background, border_color, text_color): (Option<iced::Background>, Color, Color) =
+        match status {
+            iced::widget::button::Status::Disabled if is_active => (
+                Some(tokens.accent_subtle.scale_alpha(0.55).into()),
+                tokens.accent.scale_alpha(0.65),
+                tokens.text_disabled,
+            ),
+            iced::widget::button::Status::Disabled => {
+                (None, Color::TRANSPARENT, tokens.text_disabled)
+            }
+            iced::widget::button::Status::Pressed => (
+                Some(tokens.accent_pressed.scale_alpha(0.35).into()),
+                tokens.accent,
+                tokens.text_primary,
+            ),
+            iced::widget::button::Status::Hovered if is_active => (
+                Some(tokens.accent_subtle.into()),
+                tokens.accent,
+                tokens.accent,
+            ),
+            iced::widget::button::Status::Hovered => (
+                Some(tokens.accent_subtle.scale_alpha(0.7).into()),
+                tokens.border_default,
+                tokens.text_primary,
+            ),
+            iced::widget::button::Status::Active if is_active => (
+                Some(tokens.accent_subtle.into()),
+                tokens.accent,
+                tokens.accent,
+            ),
+            iced::widget::button::Status::Active => (None, Color::TRANSPARENT, tokens.text_primary),
+        };
+
+    iced::widget::button::Style {
+        text_color,
+        background,
+        border: Border {
+            radius: radius::MD.into(),
+            width: 1.0,
+            color: border_color,
+        },
+        ..Default::default()
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -149,11 +236,30 @@ impl Sidebar {
             column![]
         };
 
+        let nav_rail = container(nav_buttons)
+            .width(Length::Fixed(sizing::NAV_RAIL_WIDTH))
+            .height(Length::Fill)
+            .padding(spacing::XS)
+            .style(|theme: &Theme| {
+                let tokens = UiTokens::from_theme(theme);
+                iced::widget::container::Style {
+                    text_color: Some(tokens.text_primary),
+                    background: Some(tokens.panel_bg.into()),
+                    border: Border {
+                        width: 1.0,
+                        color: tokens.border_subtle,
+                        radius: radius::MD.into(),
+                    },
+                    ..Default::default()
+                }
+            });
+
         match state.position {
-            sidebar::Position::Left => row![nav_buttons, tickers_table],
-            sidebar::Position::Right => row![tickers_table, nav_buttons],
+            sidebar::Position::Left => row![nav_rail, tickers_table],
+            sidebar::Position::Right => row![tickers_table, nav_rail],
         }
-        .spacing(if is_table_open { 8 } else { 4 })
+        .spacing(if is_table_open { spacing::SM } else { 0.0 })
+        .height(Length::Fill)
         .into()
     }
 
@@ -175,15 +281,11 @@ impl Sidebar {
                 || self.is_menu_active(sidebar::Menu::ThemeEditor);
 
             button_with_tooltip(
-                icon_text(Icon::Cog, 14)
-                    .width(26)
-                    .height(26)
-                    .align_x(Alignment::Center)
-                    .align_y(Alignment::Center),
+                rail_icon(Icon::Cog, is_active),
                 Message::ToggleSidebarMenu(Some(sidebar::Menu::Settings)),
                 Some("Settings"),
                 tooltip_position,
-                move |theme, status| crate::style::button::toolbar(theme, status, is_active),
+                move |theme, status| rail_button_style(theme, status, is_active),
             )
         };
 
@@ -191,47 +293,32 @@ impl Sidebar {
             let is_active = self.is_menu_active(sidebar::Menu::Layout);
 
             button_with_tooltip(
-                icon_text(Icon::Layout, 14)
-                    .width(26)
-                    .height(26)
-                    .align_x(Alignment::Center)
-                    .align_y(Alignment::Center),
+                rail_icon(Icon::Layout, is_active),
                 Message::ToggleSidebarMenu(Some(sidebar::Menu::Layout)),
-                Some("Dashboard layouts"),
+                Some("Workspace layouts"),
                 tooltip_position,
-                move |theme, status| crate::style::button::toolbar(theme, status, is_active),
+                move |theme, status| rail_button_style(theme, status, is_active),
             )
         };
 
         let ticker_search_button = {
             button_with_tooltip(
-                icon_text(Icon::Search, 14)
-                    .width(26)
-                    .height(26)
-                    .align_x(Alignment::Center)
-                    .align_y(Alignment::Center),
+                rail_icon(Icon::Search, is_table_open),
                 Message::TickersTable(super::tickers_table::Message::ToggleTable),
-                Some("Markets"),
+                Some("Markets (Ctrl+K)"),
                 tooltip_position,
-                move |theme, status| crate::style::button::toolbar(theme, status, is_table_open),
+                move |theme, status| rail_button_style(theme, status, is_table_open),
             )
         };
 
         let add_view_button = {
             let is_active = self.is_menu_active(sidebar::Menu::AddView);
             button_with_tooltip(
-                text("+")
-                    .size(24)
-                    .width(26)
-                    .height(26)
-                    .align_x(Alignment::Center)
-                    .align_y(Alignment::Center),
+                rail_plus(is_active),
                 Message::ToggleSidebarMenu(Some(sidebar::Menu::AddView)),
-                Some("Add view"),
+                Some("Add view (Ctrl+Shift+A)"),
                 tooltip_position,
-                move |theme, status| {
-                    crate::style::button::toolbar_primary(theme, status, is_active)
-                },
+                move |theme, status| rail_button_style(theme, status, is_active),
             )
         };
 
@@ -245,15 +332,11 @@ impl Sidebar {
             };
 
             button_with_tooltip(
-                icon_text(icon, 14)
-                    .width(26)
-                    .height(26)
-                    .align_x(Alignment::Center)
-                    .align_y(Alignment::Center),
+                rail_icon(icon, is_active),
                 Message::ToggleSidebarMenu(Some(sidebar::Menu::Audio)),
                 Some("Audio"),
                 tooltip_position,
-                move |theme, status| crate::style::button::toolbar(theme, status, is_active),
+                move |theme, status| rail_button_style(theme, status, is_active),
             )
         };
 
@@ -264,34 +347,32 @@ impl Sidebar {
                 crate::market_service::ConnectivityPhase::Connecting => "Connecting",
                 crate::market_service::ConnectivityPhase::Offline => "Offline",
             };
-            let label: iced::widget::Text<'_, iced::Theme, iced::Renderer> = text("●")
+            let label: iced::widget::Text<'_, Theme, iced::Renderer> = text("●")
                 .size(14)
-                .width(26)
-                .height(26)
+                .width(RAIL_BUTTON_SIZE)
+                .height(RAIL_BUTTON_SIZE)
                 .align_x(Alignment::Center)
                 .align_y(Alignment::Center)
-                .style(move |theme: &iced::Theme| iced::widget::text::Style {
+                .style(move |theme: &Theme| iced::widget::text::Style {
                     color: Some(match connectivity {
                         crate::market_service::ConnectivityPhase::Online => {
-                            theme.palette().success.base.color
+                            UiTokens::from_theme(theme).positive
                         }
                         crate::market_service::ConnectivityPhase::Connecting => {
-                            theme.palette().warning.base.color
+                            UiTokens::from_theme(theme).highlight
                         }
                         crate::market_service::ConnectivityPhase::Offline => {
-                            theme.palette().danger.base.color
+                            UiTokens::from_theme(theme).negative
                         }
                     }),
                 });
             let btn = button(label)
                 .on_press(Message::ToggleSidebarMenu(Some(sidebar::Menu::Network)))
-                .style(move |theme, status| {
-                    crate::style::button::toolbar(theme, status, is_active)
-                });
+                .style(move |theme, status| rail_button_style(theme, status, is_active));
             let details = if expected_count > 0 {
-                format!("Connection status: {state} ({connected_count}/{expected_count})")
+                format!("Network: {state} ({connected_count}/{expected_count})")
             } else {
-                format!("Connection status: {state}")
+                format!("Network: {state}")
             };
             tooltip(
                 btn,
@@ -312,8 +393,10 @@ impl Sidebar {
             connection_btn,
             settings_modal_button,
         ]
-        .width(40)
-        .spacing(4)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .spacing(spacing::XS)
     }
 
     pub fn hide_tickers_table(&mut self) -> bool {

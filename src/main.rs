@@ -1066,62 +1066,83 @@ impl Flowsurface {
                     .into()
             };
 
-            let header_title = {
-                #[cfg(target_os = "macos")]
-                {
-                    iced::widget::center(
-                        text("FLOWDEPTH")
-                            .font(iced::Font {
-                                weight: iced::font::Weight::Bold,
-                                ..Default::default()
-                            })
-                            .size(crate::style::text_size::TITLE)
-                            .style(style::title_text),
+            let health = dashboard.health_summary(self.window.main_window.id);
+            let active_market = health.active_market;
+            let ticker_stats = active_market.and_then(|(ticker_info, _)| {
+                self.workspace
+                    .sidebar
+                    .tickers_table
+                    .ticker_stats(&ticker_info.ticker)
+            });
+            let layout_name = self
+                .workspace
+                .layout_manager
+                .active_layout_id()
+                .map_or("Workspace", |id| id.name.as_str());
+
+            let header = screen::shell::header_view(screen::shell::HeaderContext {
+                layout_name,
+                active_market,
+                ticker_stats,
+                connectivity_phase: self.market.market_connectivity.phase(),
+                connected_streams: self.market.market_connectivity.connected_count(),
+                expected_streams: self.market.market_connectivity.expected_count(),
+            });
+
+            let workspace_row = match sidebar_pos {
+                sidebar::Position::Left => row![sidebar_view, dashboard_view],
+                sidebar::Position::Right => row![dashboard_view, sidebar_view],
+            }
+            .spacing(4)
+            .padding(8);
+
+            // In embedded mode, keep the docked debug terminal inside the
+            // workspace area so shell chrome stays at the top and bottom.
+            let workspace_area: Element<'_, Message> =
+                if self.modals.debug_terminal.is_embedded_visible() {
+                    let debug_panel = container(
+                        self.modals
+                            .debug_terminal
+                            .view()
+                            .map(Message::DebugTerminal),
                     )
-                    .height(20)
-                    .align_y(Alignment::Center)
-                    .padding(padding::top(4))
-                }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    column![]
-                }
-            };
+                    .height(Length::FillPortion(2))
+                    .width(Length::Fill);
+                    column![
+                        container(workspace_row)
+                            .width(Length::Fill)
+                            .height(Length::FillPortion(5)),
+                        iced::widget::rule::horizontal(2).style(style::split_ruler),
+                        debug_panel,
+                    ]
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
+                } else {
+                    container(workspace_row)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .into()
+                };
 
-            let base = column![
-                header_title,
-                match sidebar_pos {
-                    sidebar::Position::Left => row![sidebar_view, dashboard_view,],
-                    sidebar::Position::Right => row![dashboard_view, sidebar_view],
-                }
-                .spacing(4)
-                .padding(8),
-            ];
+            let status_bar = screen::shell::status_bar_view(screen::shell::StatusBarContext {
+                health,
+                connectivity_phase: self.market.market_connectivity.phase(),
+                connected_streams: self.market.market_connectivity.connected_count(),
+                expected_streams: self.market.market_connectivity.expected_count(),
+                offline_reason: self.market.market_connectivity.last_reason(),
+                timezone: self.settings.settings.timezone,
+                debug_terminal_enabled: self.modals.debug_terminal.enabled(),
+            });
 
-            // In embedded mode, show debug terminal as a docked bottom panel
-            let base_with_debug = if self.modals.debug_terminal.is_embedded_visible() {
-                let debug_panel = container(
-                    self.modals
-                        .debug_terminal
-                        .view()
-                        .map(Message::DebugTerminal),
-                )
-                .height(Length::FillPortion(2))
-                .width(Length::Fill);
-                column![
-                    container(base).height(Length::FillPortion(5)),
-                    iced::widget::rule::horizontal(2).style(style::split_ruler),
-                    debug_panel,
-                ]
-                .into()
-            } else {
-                base.into()
-            };
+            let base = column![header, workspace_area, status_bar]
+                .width(Length::Fill)
+                .height(Length::Fill);
 
             if let Some(menu) = self.workspace.sidebar.active_menu() {
-                self.view_with_modal(base_with_debug, dashboard, menu)
+                self.view_with_modal(base.into(), dashboard, menu)
             } else {
-                base_with_debug
+                base.into()
             }
         } else {
             container(

@@ -46,6 +46,21 @@ impl StartupLoadStatus {
     }
 }
 
+/// Real-time data-health snapshot for the application shell.
+///
+/// Every field is derived from live pane state, stream resolution state, or
+/// the backfill tracker. Unmeasured metrics are never synthesized.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct DashboardHealthSummary {
+    pub pane_count: usize,
+    pub loading_panes: usize,
+    pub reconnecting_panes: usize,
+    pub stale_panes: usize,
+    pub blocked_panes: usize,
+    pub pending_backfills: usize,
+    pub active_market: Option<(TickerInfo, Option<LinkGroup>)>,
+}
+
 pub(super) struct LoadLayoutOutcome {
     pub task: Task<Message>,
     pub reindex_streams: bool,
@@ -468,6 +483,67 @@ pub(super) fn startup_load_status(
     }
 
     status
+}
+
+pub(super) fn health_summary(
+    panes: &pane_grid::State<pane::State>,
+    popout: &HashMap<window::Id, (pane_grid::State<pane::State>, WindowSpec)>,
+    main_window: window::Id,
+    focus: Option<(window::Id, pane_grid::Pane)>,
+    pending_backfills: usize,
+) -> DashboardHealthSummary {
+    let mut summary = DashboardHealthSummary {
+        pending_backfills,
+        ..Default::default()
+    };
+
+    for (_, _, pane_state) in iter_all_panes(panes, popout, main_window) {
+        summary.pane_count += 1;
+
+        match &pane_state.status {
+            pane::Status::Loading {
+                source: pane::LoadingSource::Historical,
+                ..
+            } => summary.loading_panes += 1,
+            pane::Status::Loading {
+                source: pane::LoadingSource::Reconnect,
+                ..
+            } => summary.reconnecting_panes += 1,
+            pane::Status::Stale(_) => summary.stale_panes += 1,
+            pane::Status::Ready => {}
+        }
+
+        if matches!(pane_state.streams, ResolvedStream::Blocked { .. }) {
+            summary.blocked_panes += 1;
+        }
+    }
+
+    let focused = focus.and_then(|(window, pane)| {
+        get_pane(panes, popout, main_window, window, pane).and_then(|state| {
+            state
+                .stream_pair()
+                .map(|ticker_info| (ticker_info, state.link_group))
+        })
+    });
+
+    let first_linked = iter_all_panes(panes, popout, main_window).find_map(|(_, _, state)| {
+        if state.link_group.is_some() {
+            state
+                .stream_pair()
+                .map(|ticker_info| (ticker_info, state.link_group))
+        } else {
+            None
+        }
+    });
+
+    let first_market = iter_all_panes(panes, popout, main_window).find_map(|(_, _, state)| {
+        state
+            .stream_pair()
+            .map(|ticker_info| (ticker_info, state.link_group))
+    });
+
+    summary.active_market = focused.or(first_linked).or(first_market);
+    summary
 }
 
 pub(super) fn compute_market_policy(
