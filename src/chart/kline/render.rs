@@ -101,6 +101,15 @@ impl KlineChart {
             let region = chart.visible_region(frame.size());
             let (earliest, latest) = chart.interval_range(&region);
 
+            draw_chart_grid(
+                frame,
+                palette,
+                region,
+                chart.cell_width,
+                chart.cell_height,
+                chart.scaling,
+            );
+
             match &self.kind {
                 KlineChartKind::Footprint { .. } => {
                     self.draw_footprint_chart(frame, palette, region, earliest, latest);
@@ -605,6 +614,99 @@ fn draw_footprint_kline(
     );
 }
 
+const MIN_CANDLE_BODY_HEIGHT: f32 = 1.0;
+const CANDLE_WICK_WIDTH_RATIO: f32 = 0.16;
+const CANDLE_WICK_MIN_WIDTH: f32 = 1.0;
+const CANDLE_WICK_MAX_WIDTH: f32 = 2.0;
+const CANDLE_WICK_ALPHA: f32 = 0.78;
+const CANDLE_BORDER_WIDTH_RATIO: f32 = 0.08;
+const CANDLE_BORDER_MIN_WIDTH: f32 = 0.5;
+const CANDLE_BORDER_MAX_WIDTH: f32 = 1.0;
+
+const GRID_MIN_SPACING_PX: f32 = 28.0;
+const GRID_LINE_ALPHA_DARK: f32 = 0.30;
+const GRID_LINE_ALPHA_LIGHT: f32 = 0.50;
+
+fn grid_step(cell_size: f32, scaling: f32, min_px: f32) -> f32 {
+    if cell_size <= 0.0 || scaling <= 0.0 || min_px <= 0.0 {
+        return 0.0;
+    }
+
+    let min_step = min_px / scaling;
+    cell_size * (min_step / cell_size).ceil().max(1.0)
+}
+
+fn draw_chart_grid(
+    frame: &mut canvas::Frame,
+    palette: &Palette,
+    region: Rectangle,
+    cell_width: f32,
+    cell_height: f32,
+    scaling: f32,
+) {
+    let col_step = grid_step(cell_width, scaling, GRID_MIN_SPACING_PX);
+    let row_step = grid_step(cell_height, scaling, GRID_MIN_SPACING_PX);
+    if col_step <= 0.0 || row_step <= 0.0 {
+        return;
+    }
+
+    let hairline = 1.0 / scaling;
+    let grid_color = palette
+        .background
+        .strong
+        .color
+        .scale_alpha(if palette.is_dark {
+            GRID_LINE_ALPHA_DARK
+        } else {
+            GRID_LINE_ALPHA_LIGHT
+        });
+    let left = region.x;
+    let right = region.x + region.width;
+    let top = region.y;
+    let bottom = region.y + region.height;
+
+    let mut x = (left / col_step).ceil() * col_step;
+    while x <= right {
+        frame.fill_rectangle(
+            Point::new(x, top),
+            Size::new(hairline, region.height),
+            grid_color,
+        );
+        x += col_step;
+    }
+
+    let mut y = (top / row_step).ceil() * row_step;
+    while y <= bottom {
+        frame.fill_rectangle(
+            Point::new(left, y),
+            Size::new(region.width, hairline),
+            grid_color,
+        );
+        y += row_step;
+    }
+}
+
+fn candle_body_span(y_open: f32, y_close: f32) -> (f32, f32) {
+    let body_height = (y_open - y_close).abs();
+    if body_height < MIN_CANDLE_BODY_HEIGHT {
+        let center = (y_open + y_close) / 2.0;
+        (
+            center - MIN_CANDLE_BODY_HEIGHT / 2.0,
+            MIN_CANDLE_BODY_HEIGHT,
+        )
+    } else {
+        (y_open.min(y_close), body_height)
+    }
+}
+
+fn candle_border_color(body_color: Color, palette: &Palette) -> Color {
+    if palette.is_dark {
+        mix_color(Color::WHITE, body_color, 0.22)
+    } else {
+        mix_color(Color::BLACK, body_color, 0.18)
+    }
+}
+
 fn draw_candle_dp(
     frame: &mut canvas::Frame,
     price_to_y: impl Fn(Price) -> f32,
@@ -623,21 +725,60 @@ fn draw_candle_dp(
     } else {
         palette.danger.base.color
     };
+    let half_width = candle_width / 2.0;
+
+    let wick_width = (candle_width * CANDLE_WICK_WIDTH_RATIO)
+        .clamp(CANDLE_WICK_MIN_WIDTH, CANDLE_WICK_MAX_WIDTH);
     frame.fill_rectangle(
-        Point::new(x_position - (candle_width / 2.0), y_open.min(y_close)),
-        Size::new(candle_width, (y_open - y_close).abs()),
+        Point::new(x_position - wick_width / 2.0, y_high),
+        Size::new(wick_width, (y_high - y_low).abs()),
+        body_color.scale_alpha(CANDLE_WICK_ALPHA),
+    );
+
+    let (body_top, body_height) = candle_body_span(y_open, y_close);
+    let border_color = candle_border_color(body_color, palette);
+
+    if (y_open - y_close).abs() < MIN_CANDLE_BODY_HEIGHT {
+        frame.fill_rectangle(
+            Point::new(x_position - half_width, body_top),
+            Size::new(candle_width, body_height),
+            border_color,
+        );
+        return;
+    }
+
+    frame.fill_rectangle(
+        Point::new(x_position - half_width, body_top),
+        Size::new(candle_width, body_height),
         body_color,
     );
 
-    let wick_color = if kline.close >= kline.open {
-        palette.success.base.color
-    } else {
-        palette.danger.base.color
-    };
+    let border_width = (candle_width * CANDLE_BORDER_WIDTH_RATIO)
+        .clamp(CANDLE_BORDER_MIN_WIDTH, CANDLE_BORDER_MAX_WIDTH);
     frame.fill_rectangle(
-        Point::new(x_position - (candle_width / 8.0), y_high),
-        Size::new(candle_width / 4.0, (y_high - y_low).abs()),
-        wick_color,
+        Point::new(x_position - half_width, body_top),
+        Size::new(candle_width, border_width),
+        border_color,
+    );
+    if body_height > border_width {
+        frame.fill_rectangle(
+            Point::new(
+                x_position - half_width,
+                body_top + body_height - border_width,
+            ),
+            Size::new(candle_width, border_width),
+            border_color,
+        );
+    }
+    frame.fill_rectangle(
+        Point::new(x_position - half_width, body_top),
+        Size::new(border_width, body_height),
+        border_color,
+    );
+    frame.fill_rectangle(
+        Point::new(x_position + half_width - border_width, body_top),
+        Size::new(border_width, body_height),
+        border_color,
     );
 }
 
@@ -719,12 +860,13 @@ fn draw_all_npocs(
     };
 
     let (filled_color, naked_color) = (
-        layout.pal.background.strong.color,
-        if layout.pal.is_dark {
-            layout.pal.warning.weak.color.scale_alpha(0.5)
-        } else {
-            layout.pal.warning.strong.color
-        },
+        layout
+            .pal
+            .warning
+            .base
+            .color
+            .scale_alpha(if layout.pal.is_dark { 0.42 } else { 0.58 }),
+        layout.pal.warning.strong.color,
     );
 
     let line_height = layout.cell_h.min(1.0);
@@ -909,7 +1051,7 @@ impl<Y: Fn(Price) -> f32> ClusterCellContext<'_, '_, '_, Y> {
             layout.gaps,
             self.imbalance.is_some(),
         );
-        let bar_alpha = if self.show_text { 0.25 } else { 1.0 };
+        let bar_alpha = footprint_bar_alpha(self.show_text);
 
         for (price, group) in &footprint.trades {
             let buy_qty = group.buy_qty.to_f64();
@@ -1038,7 +1180,7 @@ impl<Y: Fn(Price) -> f32> ClusterCellContext<'_, '_, '_, Y> {
         let table_width = area.width();
         let half_width = table_width / 2.0;
         let cell_border = 1.0;
-        let grid_color = layout.pal.background.weakest.text.scale_alpha(0.32);
+        let grid_color = layout.pal.background.weakest.text.scale_alpha(0.22);
         for (price, group) in &footprint.trades {
             let buy_qty = group.buy_qty.to_f64();
             let sell_qty = group.sell_qty.to_f64();
@@ -1140,6 +1282,25 @@ impl<Y: Fn(Price) -> f32> ClusterCellContext<'_, '_, '_, Y> {
                 grid_color,
             );
 
+            if footprint
+                .poc
+                .as_ref()
+                .is_some_and(|poc| poc.price == *price)
+            {
+                let poc_outline = layout.pal.warning.base.color.scale_alpha(0.85);
+                let outline_height = layout.cell_h.min(1.0).max(0.5);
+                frame.fill_rectangle(
+                    Point::new(area.table_left, row_top),
+                    Size::new(table_width, outline_height),
+                    poc_outline,
+                );
+                frame.fill_rectangle(
+                    Point::new(area.table_left, row_top + layout.cell_h - outline_height),
+                    Size::new(table_width, outline_height),
+                    poc_outline,
+                );
+            }
+
             if self.show_text {
                 draw_cluster_text(
                     frame,
@@ -1174,7 +1335,7 @@ impl<Y: Fn(Price) -> f32> ClusterCellContext<'_, '_, '_, Y> {
             layout.gaps,
         );
 
-        let bar_alpha = if self.show_text { 0.25 } else { 1.0 };
+        let bar_alpha = footprint_bar_alpha(self.show_text);
 
         let imb_marker_reserve = if self.imbalance.is_some() {
             ((area.imb_marker_width - 1.0) / 2.0).max(1.0)
@@ -1330,6 +1491,7 @@ fn draw_clusters(
             x_position,
             kline,
             footprint,
+            imbalance.is_some(),
             table_layout.as_ref(),
         );
     }
@@ -1343,6 +1505,7 @@ fn draw_footprint_summary(
     x_position: f32,
     kline: &Kline,
     footprint: &KlineTrades,
+    has_imbalance: bool,
     table_layout: Option<&TableLayout>,
 ) {
     let Some(summary) = FootprintSummary::from_trades(footprint) else {
@@ -1356,7 +1519,18 @@ fn draw_footprint_summary(
             let tl = table_layout.expect("TableLayout must be set for Table cluster");
             (tl.table_left + tl.table_right) / 2.0
         }
-        _ => x_position,
+        ClusterKind::VolumeProfile | ClusterKind::DeltaProfile => {
+            let content = CellContentArea::new(x_position, layout);
+            let area = ProfileArea::new(
+                content.left,
+                content.right,
+                layout.candle_w,
+                layout.gaps,
+                has_imbalance,
+            );
+            area.bars_left + area.bars_width / 2.0
+        }
+        ClusterKind::BidAsk => x_position,
     };
 
     let lowest_trade_price = footprint.trades.keys().min();
@@ -1384,7 +1558,7 @@ fn draw_footprint_summary(
 
     draw_cluster_text(
         frame,
-        &format!("Δ: {}", abbr_large_numbers(summary.delta.to_f64())),
+        &format_footprint_delta(summary.delta.to_f64()),
         Point::new(
             summary_x,
             summary_y + summary_layout.text_size + summary_layout.line_gap,
@@ -1567,61 +1741,174 @@ fn draw_crosshair_tooltip(
     };
 
     if let Some(kline) = kline_opt {
-        let change_pct = ((kline.close - kline.open) / kline.open * 100.0) as f32;
-        let change_color = if change_pct >= 0.0 {
+        let precision = ticker_info.min_ticksize;
+        let decimals = (-precision.power).max(0) as usize;
+        let open = kline.open.to_f64();
+        let close = kline.close.to_f64();
+        let change = close - open;
+        let change_pct = if open != 0.0 {
+            change / open * 100.0
+        } else {
+            0.0
+        };
+        let change_color = if change >= 0.0 {
             palette.success.base.color
         } else {
             palette.danger.base.color
         };
+        let label_color = palette.background.base.text;
+        let value_color = palette.background.base.text;
 
-        let base_color = palette.background.base.text;
-        let precision = ticker_info.min_ticksize;
+        let open_text = kline.open.to_string(precision);
+        let high_text = kline.high.to_string(precision);
+        let low_text = kline.low.to_string(precision);
+        let close_text = kline.close.to_string(precision);
+        let volume_text = abbr_large_numbers(kline.volume.total().to_f64());
+        let delta_text = format_signed_change(change, change_pct, decimals);
 
-        let segments = [
-            ("O", base_color, false),
-            (&kline.open.to_string(precision), change_color, true),
-            ("H", base_color, false),
-            (&kline.high.to_string(precision), change_color, true),
-            ("L", base_color, false),
-            (&kline.low.to_string(precision), change_color, true),
-            ("C", base_color, false),
-            (&kline.close.to_string(precision), change_color, true),
-            (&format!("{change_pct:+.2}%"), change_color, true),
+        let segments: [(&str, Color); 11] = [
+            ("O", label_color),
+            (open_text.as_str(), value_color),
+            ("H", label_color),
+            (high_text.as_str(), value_color),
+            ("L", label_color),
+            (low_text.as_str(), value_color),
+            ("C", label_color),
+            (close_text.as_str(), value_color),
+            ("V", label_color),
+            (volume_text.as_str(), value_color),
+            (delta_text.as_str(), change_color),
         ];
 
-        let total_width: f32 = segments
-            .iter()
-            .map(|(s, _, _)| s.len() as f32 * (TEXT_SIZE * 0.8))
-            .sum();
+        const CARD_X: f32 = 8.0;
+        const CARD_Y: f32 = 8.0;
+        const PADDING_X: f32 = 8.0;
+        const PADDING_Y: f32 = 5.0;
+        const LABEL_VALUE_GAP: f32 = 3.0;
+        const PAIR_GAP: f32 = 8.0;
 
-        let position = Point::new(8.0, 8.0);
+        let text_size = TEXT_SIZE;
+        let char_width = mono_char_width(text_size);
+        let mut content_width = 0.0;
+        for (index, (text, _)) in segments.iter().enumerate() {
+            content_width += mono_text_width(text, char_width);
+            if index + 1 < segments.len() {
+                content_width += if index % 2 == 0 {
+                    LABEL_VALUE_GAP
+                } else {
+                    PAIR_GAP
+                };
+            }
+        }
 
-        let tooltip_rect = Rectangle {
-            x: position.x,
-            y: position.y,
-            width: total_width,
-            height: 16.0,
-        };
-
-        frame.fill_rectangle(
-            tooltip_rect.position(),
-            tooltip_rect.size(),
-            palette.background.weakest.color.scale_alpha(0.9),
+        let card_rect = Rectangle::new(
+            Point::new(CARD_X, CARD_Y),
+            Size::new(content_width + PADDING_X * 2.0, text_size + PADDING_Y * 2.0),
         );
+        draw_tooltip_card(frame, card_rect, palette);
 
-        let mut x = position.x;
-        for (text, seg_color, is_value) in segments {
+        let mut x = card_rect.x + PADDING_X;
+        for (index, (text, seg_color)) in segments.iter().enumerate() {
             frame.fill_text(canvas::Text {
-                content: text.to_string(),
-                position: Point::new(x, position.y),
-                size: iced::Pixels(crate::style::text_size::BODY),
-                color: seg_color,
+                content: (*text).to_string(),
+                position: Point::new(x, card_rect.y + PADDING_Y),
+                size: iced::Pixels(text_size),
+                color: *seg_color,
                 font: style::AZERET_MONO,
                 ..canvas::Text::default()
             });
-            x += text.len() as f32 * 8.0;
-            x += if is_value { 6.0 } else { 2.0 };
+            x += mono_text_width(text, char_width);
+            if index + 1 < segments.len() {
+                x += if index % 2 == 0 {
+                    LABEL_VALUE_GAP
+                } else {
+                    PAIR_GAP
+                };
+            }
         }
+    }
+}
+
+fn mono_char_width(text_size: f32) -> f32 {
+    text_size * 0.62
+}
+
+fn mono_text_width(text: &str, char_width: f32) -> f32 {
+    text.len() as f32 * char_width
+}
+
+fn draw_tooltip_card(frame: &mut canvas::Frame, rect: Rectangle, palette: &Palette) {
+    const BORDER_WIDTH: f32 = 1.0;
+
+    frame.fill_rectangle(
+        rect.position(),
+        rect.size(),
+        palette.background.base.color.scale_alpha(0.92),
+    );
+    let border_color = palette
+        .background
+        .strong
+        .color
+        .scale_alpha(if palette.is_dark { 0.9 } else { 0.75 });
+    frame.fill_rectangle(
+        rect.position(),
+        Size::new(rect.width, BORDER_WIDTH),
+        border_color,
+    );
+    frame.fill_rectangle(
+        Point::new(rect.x, rect.y + rect.height - BORDER_WIDTH),
+        Size::new(rect.width, BORDER_WIDTH),
+        border_color,
+    );
+    frame.fill_rectangle(
+        rect.position(),
+        Size::new(BORDER_WIDTH, rect.height),
+        border_color,
+    );
+    frame.fill_rectangle(
+        Point::new(rect.x + rect.width - BORDER_WIDTH, rect.y),
+        Size::new(BORDER_WIDTH, rect.height),
+        border_color,
+    );
+}
+
+fn format_footprint_delta(delta: f64) -> String {
+    let sign = if delta < 0.0 { "-" } else { "+" };
+    format!("Δ: {sign}{}", abbr_large_numbers(delta.abs()))
+}
+
+fn format_signed_change(change: f64, change_pct: f64, precision: usize) -> String {
+    format!(
+        "Δ {change:+.precision$} ({change_pct:+.2}%)",
+        precision = precision
+    )
+}
+
+const FOOTPRINT_CELL_MIN_ALPHA: f32 = 0.03;
+const FOOTPRINT_CELL_MAX_ALPHA: f32 = 0.52;
+const FOOTPRINT_CELL_CURVE: f32 = 1.35;
+
+fn footprint_cell_alpha(intensity: f32) -> f32 {
+    let intensity = intensity.clamp(0.0, 1.0);
+    FOOTPRINT_CELL_MIN_ALPHA
+        + intensity.powf(FOOTPRINT_CELL_CURVE)
+            * (FOOTPRINT_CELL_MAX_ALPHA - FOOTPRINT_CELL_MIN_ALPHA)
+}
+
+fn footprint_bar_alpha(show_text: bool) -> f32 {
+    if show_text { 0.20 } else { 0.55 }
+}
+
+fn resolve_cell_text_color(cell_color: Color, default_color: Color, palette: &Palette) -> Color {
+    let cell_background = composite_color(cell_color, palette.background.base.color);
+    let inverted_color = palette.background.base.color;
+
+    if contrast_ratio(cell_background, inverted_color)
+        > contrast_ratio(cell_background, default_color)
+    {
+        inverted_color
+    } else {
+        default_color
     }
 }
 
@@ -1633,14 +1920,12 @@ enum ImbalanceSide {
 
 impl ImbalanceSide {
     fn volume_bg_color(self, qty: f64, max_qty: f64, palette: &Palette) -> Color {
-        const MIN_ALPHA: f32 = 0.04;
-
         let intensity = if max_qty > 0.0 {
             (qty / max_qty).clamp(0.0, 1.0) as f32
         } else {
             0.0
         };
-        let alpha = MIN_ALPHA + intensity * (1.0 - MIN_ALPHA);
+        let alpha = footprint_cell_alpha(intensity);
 
         match self {
             ImbalanceSide::Buy => palette.success.base.color.scale_alpha(alpha),
@@ -1656,16 +1941,7 @@ impl ImbalanceSide {
         palette: &Palette,
     ) -> Color {
         let cell_color = self.volume_bg_color(qty, max_qty, palette);
-        let cell_background = composite_color(cell_color, palette.background.base.color);
-        let inverted_color = palette.background.base.color;
-
-        if contrast_ratio(cell_background, inverted_color)
-            > contrast_ratio(cell_background, default_color)
-        {
-            inverted_color
-        } else {
-            default_color
-        }
+        resolve_cell_text_color(cell_color, default_color, palette)
     }
 
     fn marker_bg_color(self, palette: &Palette, alpha: f32) -> Color {
@@ -2014,4 +2290,99 @@ pub(super) fn price_padding_from_pixels(cell_height: f32, tick_size: f32) -> f32
     }
 
     (OUTER_BOUND_PADDING_PX / cell_height) * tick_size
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        FOOTPRINT_CELL_MAX_ALPHA, FOOTPRINT_CELL_MIN_ALPHA, ImbalanceSide, MIN_CANDLE_BODY_HEIGHT,
+        candle_body_span, candle_border_color, footprint_bar_alpha, footprint_cell_alpha,
+        format_footprint_delta, format_signed_change, grid_step, resolve_cell_text_color,
+    };
+    use data::config::theme::{composite_color, contrast_ratio, relative_luminance};
+    use iced::{Color, Theme};
+
+    #[test]
+    fn candle_body_span_keeps_doji_visible() {
+        let (top, height) = candle_body_span(100.0, 100.0);
+        assert_eq!(height, MIN_CANDLE_BODY_HEIGHT);
+        assert_eq!(top, 100.0 - MIN_CANDLE_BODY_HEIGHT / 2.0);
+
+        let (top, height) = candle_body_span(120.0, 100.0);
+        assert_eq!(top, 100.0);
+        assert_eq!(height, 20.0);
+    }
+
+    #[test]
+    fn candle_border_is_brighter_on_dark_theme_and_darker_on_light() {
+        let body = Color::from_rgb(0.18, 0.62, 0.45);
+        let dark_border = candle_border_color(body, &Theme::Dark.palette());
+        let light_border = candle_border_color(body, &Theme::Light.palette());
+
+        assert!(relative_luminance(dark_border) > relative_luminance(body));
+        assert!(relative_luminance(light_border) < relative_luminance(body));
+        assert_ne!(dark_border, body);
+    }
+
+    #[test]
+    fn footprint_cell_alpha_softens_mid_tones_and_bounds_fill() {
+        let min = footprint_cell_alpha(0.0);
+        let mid = footprint_cell_alpha(0.5);
+        let high = footprint_cell_alpha(1.0);
+
+        assert_eq!(min, FOOTPRINT_CELL_MIN_ALPHA);
+        assert_eq!(high, FOOTPRINT_CELL_MAX_ALPHA);
+        assert!(min < mid && mid < high);
+        assert!(FOOTPRINT_CELL_MAX_ALPHA <= 0.55);
+        assert!(mid < high * 0.6);
+        assert!(footprint_bar_alpha(true) < footprint_bar_alpha(false));
+        assert!(footprint_bar_alpha(false) < 1.0);
+    }
+
+    #[test]
+    fn footprint_cell_text_color_keeps_best_contrast() {
+        let palette = Theme::Dark.palette();
+        let default_color = palette.background.weakest.text;
+        let fill = palette
+            .success
+            .base
+            .color
+            .scale_alpha(footprint_cell_alpha(1.0));
+        let background = composite_color(fill, palette.background.base.color);
+        let chosen = resolve_cell_text_color(fill, default_color, &palette);
+
+        assert_eq!(
+            chosen,
+            ImbalanceSide::Buy.volume_text_color(100.0, 100.0, default_color, &palette)
+        );
+        assert!(contrast_ratio(chosen, background) >= contrast_ratio(default_color, background));
+        assert_eq!(
+            chosen,
+            if contrast_ratio(background, palette.background.base.color)
+                > contrast_ratio(background, default_color)
+            {
+                palette.background.base.color
+            } else {
+                default_color
+            }
+        );
+    }
+
+    #[test]
+    fn signed_delta_and_change_strings_include_explicit_signs() {
+        assert_eq!(format_footprint_delta(1500.0), "Δ: +1.50k");
+        assert_eq!(format_footprint_delta(-1500.0), "Δ: -1.50k");
+        assert_eq!(format_footprint_delta(0.0), "Δ: +0");
+        assert_eq!(format_signed_change(1.5, 1.5, 2), "Δ +1.50 (+1.50%)");
+        assert_eq!(format_signed_change(-0.25, -0.5, 2), "Δ -0.25 (-0.50%)");
+    }
+
+    #[test]
+    fn grid_step_keeps_hairlines_spaced_on_screen() {
+        assert_eq!(grid_step(10.0, 1.0, 28.0), 30.0);
+        let step = grid_step(10.0, 2.0, 28.0);
+        assert_eq!(step, 20.0);
+        assert!(step * 2.0 >= 28.0);
+        assert_eq!(grid_step(0.0, 1.0, 28.0), 0.0);
+    }
 }

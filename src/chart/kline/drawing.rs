@@ -1980,6 +1980,88 @@ fn resize_geometry(
     }
 }
 
+fn toolbar_container_style(theme: &Theme) -> container::Style {
+    let tokens = crate::style::UiTokens::from_theme(theme);
+
+    container::Style {
+        text_color: Some(tokens.text_primary),
+        background: Some(tokens.overlay_bg.into()),
+        border: iced::Border {
+            width: 1.0,
+            color: tokens.border_default,
+            radius: crate::style::radius::MD.into(),
+        },
+        ..Default::default()
+    }
+}
+
+fn toolbar_button_style(theme: &Theme, status: button::Status, is_active: bool) -> button::Style {
+    let tokens = crate::style::UiTokens::from_theme(theme);
+
+    let (text_color, border_color, background) = if is_active {
+        match status {
+            button::Status::Disabled => (
+                tokens.text_disabled,
+                tokens.border_subtle,
+                Some(tokens.input_bg),
+            ),
+            button::Status::Hovered => (
+                tokens.accent_hover,
+                tokens.accent_hover,
+                Some(tokens.selection_bg),
+            ),
+            button::Status::Pressed => (
+                tokens.text_on_accent,
+                tokens.accent_pressed,
+                Some(tokens.accent_pressed),
+            ),
+            button::Status::Active => (tokens.accent, tokens.accent, Some(tokens.selection_bg)),
+        }
+    } else {
+        match status {
+            button::Status::Disabled => (
+                tokens.text_disabled,
+                tokens.border_subtle,
+                Some(tokens.input_bg),
+            ),
+            button::Status::Hovered => (
+                tokens.text_primary,
+                tokens.accent_hover,
+                Some(tokens.accent_subtle),
+            ),
+            button::Status::Pressed => (
+                tokens.text_primary,
+                tokens.accent,
+                Some(tokens.accent_pressed.scale_alpha(0.35)),
+            ),
+            button::Status::Active => (tokens.text_secondary, Color::TRANSPARENT, None),
+        }
+    };
+
+    button::Style {
+        text_color,
+        background: background.map(|color| color.into()),
+        border: iced::Border {
+            radius: crate::style::radius::SM.into(),
+            width: 1.0,
+            color: border_color,
+        },
+        ..Default::default()
+    }
+}
+
+fn toolbar_icon_style(theme: &Theme, emphasized: bool) -> svg::Style {
+    let tokens = crate::style::UiTokens::from_theme(theme);
+
+    svg::Style {
+        color: Some(if emphasized {
+            tokens.accent
+        } else {
+            tokens.text_secondary
+        }),
+    }
+}
+
 fn toolbar(
     active: DrawingTool,
     visible: bool,
@@ -2028,9 +2110,7 @@ fn toolbar(
             )))
             .width(16)
             .height(16)
-            .style(|theme: &Theme, _| svg::Style {
-                color: Some(theme.palette().background.base.text),
-            }),
+            .style(|theme: &Theme, _| toolbar_icon_style(theme, false)),
         )
         .width(28)
         .height(20)
@@ -2048,17 +2128,13 @@ fn toolbar(
                 )))
                 .width(16)
                 .height(16)
-                .style(|theme: &Theme, _| svg::Style {
-                    color: Some(theme.palette().background.base.text),
-                }),
+                .style(move |theme: &Theme, _| toolbar_icon_style(theme, drawing_list_open)),
             )
             .width(28)
             .height(28)
             .padding(5)
             .on_press(Message::Drawing(DrawingMessage::ToggleDrawingList))
-            .style(move |theme, status| {
-                crate::style::button::transparent(theme, status, drawing_list_open)
-            }),
+            .style(move |theme, status| toolbar_button_style(theme, status, drawing_list_open)),
         );
     }
     items = items.push(
@@ -2066,15 +2142,13 @@ fn toolbar(
             svg(svg::Handle::from_memory(arrow))
                 .width(16)
                 .height(16)
-                .style(|theme: &Theme, _| svg::Style {
-                    color: Some(theme.palette().background.base.text),
-                }),
+                .style(|theme: &Theme, _| toolbar_icon_style(theme, false)),
         )
         .width(28)
         .height(28)
         .padding(5)
         .on_press(Message::Drawing(DrawingMessage::ToggleToolbar))
-        .style(|theme, status| crate::style::button::transparent(theme, status, false)),
+        .style(|theme, status| toolbar_button_style(theme, status, false)),
     );
     if !open {
         return container(
@@ -2083,7 +2157,7 @@ fn toolbar(
             )),
         )
         .padding(3)
-        .style(crate::style::chart_modal)
+        .style(toolbar_container_style)
         .into();
     }
     for (tool, asset, _label) in tools {
@@ -2110,15 +2184,13 @@ fn toolbar(
                 svg(svg::Handle::from_memory(bytes))
                     .width(16)
                     .height(16)
-                    .style(|theme: &Theme, _| svg::Style {
-                        color: Some(theme.palette().background.base.text),
-                    }),
+                    .style(move |theme: &Theme, _| toolbar_icon_style(theme, selected)),
             )
             .width(28)
             .height(28)
             .padding(5)
             .on_press(Message::Drawing(DrawingMessage::ToolSelected(tool)))
-            .style(move |theme, status| crate::style::button::transparent(theme, status, selected)),
+            .style(move |theme, status| toolbar_button_style(theme, status, selected)),
         );
     }
     let eye = if visible {
@@ -2131,15 +2203,13 @@ fn toolbar(
             svg(svg::Handle::from_memory(eye))
                 .width(16)
                 .height(16)
-                .style(|theme: &Theme, _| svg::Style {
-                    color: Some(theme.palette().background.base.text),
-                }),
+                .style(move |theme: &Theme, _| toolbar_icon_style(theme, visible)),
         )
         .width(28)
         .height(28)
         .padding(5)
         .on_press(Message::Drawing(DrawingMessage::ToggleDrawingsVisibility))
-        .style(move |theme, status| crate::style::button::transparent(theme, status, visible)),
+        .style(move |theme, status| toolbar_button_style(theme, status, visible)),
     );
     items = items.push(
         button(
@@ -2148,15 +2218,13 @@ fn toolbar(
             )))
             .width(16)
             .height(16)
-            .style(|theme: &Theme, _| svg::Style {
-                color: Some(theme.palette().background.base.text),
-            }),
+            .style(|theme: &Theme, _| toolbar_icon_style(theme, false)),
         )
         .width(28)
         .height(28)
         .padding(5)
         .on_press(Message::Drawing(DrawingMessage::ClearAllDrawings))
-        .style(|theme, status| crate::style::button::transparent(theme, status, false)),
+        .style(|theme, status| toolbar_button_style(theme, status, false)),
     );
     container(
         scrollable(container(items).padding(iced::padding::right(10))).height(Length::Fixed(
@@ -2164,7 +2232,7 @@ fn toolbar(
         )),
     )
     .padding(3)
-    .style(crate::style::chart_modal)
+    .style(toolbar_container_style)
     .into()
 }
 

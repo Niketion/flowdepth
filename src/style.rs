@@ -817,6 +817,20 @@ pub fn split_ruler(theme: &Theme) -> iced::widget::rule::Style {
     }
 }
 
+// subtle hairline separators between chart plot and axes
+pub fn chart_axis_separator(theme: &Theme) -> iced::widget::rule::Style {
+    let tokens = UiTokens::from_theme(theme);
+
+    iced::widget::rule::Style {
+        color: tokens
+            .border_subtle
+            .scale_alpha(if tokens.is_dark { 0.7 } else { 0.85 }),
+        radius: iced::border::Radius::default(),
+        fill_mode: iced::widget::rule::FillMode::Full,
+        snap: true,
+    }
+}
+
 // crosshair dashed line for charts
 pub fn dashed_line(theme: &'_ Theme) -> Stroke<'_> {
     let tokens = UiTokens::from_theme(theme);

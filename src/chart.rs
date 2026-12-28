@@ -636,7 +636,7 @@ pub fn view<'a, T: Chart>(
             container(plot)
                 .width(Length::FillPortion(10))
                 .height(Length::FillPortion(120)),
-            rule::vertical(1).style(style::split_ruler),
+            rule::vertical(1).style(style::chart_axis_separator),
             container(
                 mouse_area(axis_labels_y)
                     .on_double_click(Message::DoubleClick(AxisScaleClicked::Y))
@@ -664,7 +664,7 @@ pub fn view<'a, T: Chart>(
 
     column![
         content,
-        rule::horizontal(1).style(style::split_ruler),
+        rule::horizontal(1).style(style::chart_axis_separator),
         row![
             container(
                 mouse_area(axis_labels_x)
@@ -1013,14 +1013,14 @@ impl ViewState {
                 ),
             };
 
-            frame.fill_rectangle(
+            let card_rect = Rectangle::new(
                 Point::new(bg_x, bg_y),
                 Size::new(
                     text_width + rect_padding * 2.0,
                     text_height + rect_padding * 2.0,
                 ),
-                palette.background.weakest.color.scale_alpha(0.9),
             );
+            draw_popover_card(frame, card_rect, palette);
 
             frame.fill_text(iced::widget::canvas::Text {
                 content: label_text,
@@ -1107,12 +1107,12 @@ impl ViewState {
                 Stroke {
                     width: 1.0,
                     line_dash: LineDash {
-                        segments: &[2.0, 2.0],
-                        offset: 4,
+                        segments: &[3.0, 3.0],
+                        offset: 3,
                     },
                     ..Default::default()
                 },
-                line_color.scale_alpha(0.5),
+                line_color.scale_alpha(if palette.is_dark { 0.55 } else { 0.65 }),
             );
 
             frame.stroke(
@@ -1183,6 +1183,41 @@ impl ViewState {
             }
         }
     }
+}
+
+fn draw_popover_card(frame: &mut Frame, rect: Rectangle, palette: &Palette) {
+    const BORDER_WIDTH: f32 = 1.0;
+
+    frame.fill_rectangle(
+        rect.position(),
+        rect.size(),
+        palette.background.base.color.scale_alpha(0.92),
+    );
+    let border_color = palette
+        .background
+        .strong
+        .color
+        .scale_alpha(if palette.is_dark { 0.9 } else { 0.75 });
+    frame.fill_rectangle(
+        rect.position(),
+        Size::new(rect.width, BORDER_WIDTH),
+        border_color,
+    );
+    frame.fill_rectangle(
+        Point::new(rect.x, rect.y + rect.height - BORDER_WIDTH),
+        Size::new(rect.width, BORDER_WIDTH),
+        border_color,
+    );
+    frame.fill_rectangle(
+        rect.position(),
+        Size::new(BORDER_WIDTH, rect.height),
+        border_color,
+    );
+    frame.fill_rectangle(
+        Point::new(rect.x + rect.width - BORDER_WIDTH, rect.y),
+        Size::new(BORDER_WIDTH, rect.height),
+        border_color,
+    );
 }
 
 fn request_fetch(

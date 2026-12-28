@@ -1,11 +1,11 @@
-use super::{AxisLabel, AxisOverlayLabel, LabelContent, calc_label_rect};
+use super::{AxisLabel, AxisOverlayLabel, LabelContent, calc_label_rect, readable_text_on};
 pub use data::chart::ticks::y::PriceAxis;
 use data::chart::ticks::{Y_LABEL_DENSITY, y::YTickLabel, y_labels_that_fit};
 use exchange::unit::Price;
 
 use super::{Basis, Interaction, Message};
 use iced::{
-    Color, Event, Rectangle, Renderer, Size, Theme, mouse,
+    Event, Rectangle, Renderer, Size, Theme, mouse,
     widget::canvas::{self, Cache, Geometry},
 };
 
@@ -202,6 +202,9 @@ impl canvas::Program<Message> for AxisLabelsY<'_> {
 
             // Last price (priority 2)
             if let Some(label) = self.last_price {
+                let (price, color) = label.get_with_color(palette);
+                let price_text_color = readable_text_on(color, palette.primary.strong.text);
+
                 let candle_close_label = match self.basis {
                     Basis::Time(timeframe) => {
                         let interval = timeframe.to_milliseconds();
@@ -224,12 +227,8 @@ impl canvas::Program<Message> for AxisLabelsY<'_> {
 
                             Some(LabelContent {
                                 content: time_format,
-                                background_color: Some(palette.background.strong.color),
-                                text_color: if palette.is_dark {
-                                    Color::BLACK.scale_alpha(0.8)
-                                } else {
-                                    Color::WHITE.scale_alpha(0.8)
-                                },
+                                background_color: Some(color),
+                                text_color: price_text_color,
                                 text_size: crate::style::text_size::SMALL,
                             })
                         } else {
@@ -239,22 +238,10 @@ impl canvas::Program<Message> for AxisLabelsY<'_> {
                     Basis::Tick(_) => None,
                 };
 
-                let (price, color) = label.get_with_color(palette);
-
                 let price_label = LabelContent {
                     content: price.to_string(self.axis.precision),
                     background_color: Some(color),
-                    text_color: {
-                        if candle_close_label.is_some() {
-                            if palette.is_dark {
-                                Color::BLACK
-                            } else {
-                                Color::WHITE
-                            }
-                        } else {
-                            palette.primary.strong.text
-                        }
-                    },
+                    text_color: price_text_color,
                     text_size: crate::style::text_size::BODY,
                 };
 
@@ -275,10 +262,11 @@ impl canvas::Program<Message> for AxisLabelsY<'_> {
                     .round_to_step(self.axis.row_step);
                 let y_position = bounds.height - ratio_of(rounded_price) as f32 * bounds.height;
 
+                let crosshair_background = palette.secondary.base.color;
                 let label = LabelContent {
                     content: rounded_price.to_string(self.axis.precision),
-                    background_color: Some(palette.secondary.base.color),
-                    text_color: palette.secondary.base.text,
+                    background_color: Some(crosshair_background),
+                    text_color: readable_text_on(crosshair_background, palette.secondary.base.text),
                     text_size: crate::style::text_size::BODY,
                 };
 

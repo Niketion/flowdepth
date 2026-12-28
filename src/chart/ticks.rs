@@ -5,6 +5,7 @@ use crate::{chart::TEXT_SIZE, style::AZERET_MONO};
 
 use super::{Basis, Interaction, Message};
 use data::chart::ticks::x::TimeTickTier;
+use data::config::theme::contrast_ratio;
 use iced::{
     Alignment, Color, Point, Rectangle, Size,
     theme::Palette,
@@ -55,14 +56,20 @@ impl AxisLabel {
             height: axis_bounds.height - 8.0,
         };
 
+        let (background_color, text_color) = if is_crosshair {
+            let background_color = palette.secondary.base.color;
+            (
+                Some(background_color),
+                readable_text_on(background_color, palette.secondary.base.text),
+            )
+        } else {
+            (None, x_label_text_color(palette, tier, false))
+        };
+
         let label = LabelContent {
             content: text_content,
-            background_color: if is_crosshair {
-                Some(palette.secondary.base.color)
-            } else {
-                None
-            },
-            text_color: x_label_text_color(palette, tier, is_crosshair),
+            background_color,
+            text_color,
             text_size: TEXT_SIZE,
         };
 
@@ -240,6 +247,22 @@ pub struct AxisOverlayLabel {
     pub color: Color,
 }
 
+/// Picks the preferred text color when it stays readable on `background`;
+/// otherwise falls back to whichever of black or white has more contrast.
+fn readable_text_on(background: Color, preferred: Color) -> Color {
+    const MIN_CONTRAST: f32 = 4.5;
+
+    if contrast_ratio(preferred, background) >= MIN_CONTRAST {
+        return preferred;
+    }
+
+    if contrast_ratio(Color::BLACK, background) >= contrast_ratio(Color::WHITE, background) {
+        Color::BLACK
+    } else {
+        Color::WHITE
+    }
+}
+
 /// Text color for an X-axis tick label.
 ///
 /// `Main` labels use the standard readable text color; `Secondary` (coarse
@@ -251,7 +274,30 @@ fn x_label_text_color(palette: &Palette, tier: TimeTickTier, is_crosshair: bool)
     } else {
         match tier {
             TimeTickTier::Secondary => palette.background.strongest.text,
-            TimeTickTier::Main => palette.background.base.text,
+            TimeTickTier::Main => palette
+                .background
+                .base
+                .text
+                .scale_alpha(if palette.is_dark { 0.88 } else { 0.92 }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::readable_text_on;
+    use data::config::theme::contrast_ratio;
+    use iced::Color;
+
+    #[test]
+    fn axis_pill_text_keeps_high_contrast() {
+        let dark = Color::from_rgb(0.08, 0.09, 0.11);
+        let light = Color::from_rgb(0.92, 0.93, 0.95);
+
+        let on_dark = readable_text_on(dark, Color::from_rgb(0.1, 0.1, 0.1));
+        let on_light = readable_text_on(light, Color::from_rgb(0.95, 0.95, 0.95));
+
+        assert!(contrast_ratio(on_dark, dark) >= 4.5);
+        assert!(contrast_ratio(on_light, light) >= 4.5);
     }
 }
