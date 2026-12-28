@@ -635,6 +635,87 @@ pub(crate) fn handle_dashboard_message(
     Task::none()
 }
 
+fn preset_ticker(
+    workspace: &WorkspaceState,
+    main_window: window::Id,
+) -> Option<exchange::TickerInfo> {
+    let dashboard = workspace.active_dashboard();
+    let focused = dashboard.focus.and_then(|(window, pane)| {
+        if window == main_window {
+            dashboard.panes.get(pane)
+        } else {
+            dashboard
+                .popout
+                .get(&window)
+                .and_then(|(panes, _)| panes.get(pane))
+        }
+    });
+
+    focused
+        .into_iter()
+        .chain(dashboard.panes.iter().map(|(_, state)| state))
+        .chain(
+            dashboard
+                .popout
+                .values()
+                .flat_map(|(panes, _)| panes.iter().map(|(_, state)| state)),
+        )
+        .find_map(|state| {
+            state.stream_pair().or_else(|| {
+                waiting_ticker(&state.streams)
+                    .and_then(|ticker| workspace.sidebar.ticker_info(&ticker))
+            })
+        })
+}
+
+fn waiting_ticker(streams: &data::stream::ResolvedStream) -> Option<exchange::Ticker> {
+    match streams {
+        data::stream::ResolvedStream::Waiting { streams, .. }
+        | data::stream::ResolvedStream::Blocked { streams, .. } => {
+            streams.first().map(data::stream::PersistStreamKind::ticker)
+        }
+        data::stream::ResolvedStream::PartiallyReady { configured, .. } => configured
+            .first()
+            .map(data::stream::PersistStreamKind::ticker),
+        data::stream::ResolvedStream::Ready(_) => None,
+    }
+}
+
+fn switch_active_layout(
+    window_state: &WindowState,
+    workspace: &mut WorkspaceState,
+    layout: uuid::Uuid,
+) -> Task<Message> {
+    let active_popout_keys = workspace
+        .active_dashboard()
+        .popout
+        .keys()
+        .copied()
+        .collect::<Vec<_>>();
+
+    let window_tasks = Task::batch(
+        active_popout_keys
+            .iter()
+            .map(|&popout_id| window::close::<window::Id>(popout_id))
+            .collect::<Vec<_>>(),
+    )
+    .discard();
+
+    let old_layout_id = workspace
+        .layout_manager
+        .active_layout_id()
+        .as_ref()
+        .map(|layout| layout.unique);
+
+    window::collect_window_specs(active_popout_keys, dashboard::Message::SavePopoutSpecs)
+        .map(move |msg| Message::Dashboard {
+            layout_id: old_layout_id,
+            event: msg,
+        })
+        .chain(window_tasks)
+        .chain(workspace.load_layout(window_state, layout, window_state.main_window.id))
+}
+
 pub(crate) fn handle_layouts(
     window_state: &WindowState,
     workspace: &mut WorkspaceState,
@@ -645,41 +726,24 @@ pub(crate) fn handle_layouts(
 
     match action {
         Some(modal::layout_manager::Action::Select(layout)) => {
-            let active_popout_keys = workspace
-                .active_dashboard()
-                .popout
-                .keys()
-                .copied()
-                .collect::<Vec<_>>();
-
-            let window_tasks = Task::batch(
-                active_popout_keys
-                    .iter()
-                    .map(|&popout_id| window::close::<window::Id>(popout_id))
-                    .collect::<Vec<_>>(),
-            )
-            .discard();
-
-            let old_layout_id = workspace
+            return switch_active_layout(window_state, workspace, layout);
+        }
+        Some(modal::layout_manager::Action::CreateFromPreset(preset)) => {
+            let ticker = preset_ticker(workspace, window_state.main_window.id);
+            let id = uuid::Uuid::new_v4();
+            let name = workspace
                 .layout_manager
-                .active_layout_id()
-                .as_ref()
-                .map(|layout| layout.unique);
-
-            return window::collect_window_specs(
-                active_popout_keys,
-                dashboard::Message::SavePopoutSpecs,
-            )
-            .map(move |msg| Message::Dashboard {
-                layout_id: old_layout_id,
-                event: msg,
-            })
-            .chain(window_tasks)
-            .chain(workspace.load_layout(
-                window_state,
-                layout,
-                window_state.main_window.id,
-            ));
+                .ensure_unique_name(preset.short_name(), id);
+            let dashboard = preset.build_dashboard(ticker);
+            workspace.layout_manager.insert_layout(
+                LayoutId {
+                    unique: id,
+                    name: name.clone(),
+                },
+                layout::dashboard_from_data(dashboard, id),
+            );
+            notifications.push(Toast::info(format!("Created workspace preset {name}")));
+            return switch_active_layout(window_state, workspace, id);
         }
         Some(modal::layout_manager::Action::Clone(id)) => {
             let manager = &mut workspace.layout_manager;

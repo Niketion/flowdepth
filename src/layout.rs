@@ -11,6 +11,8 @@ use std::path::PathBuf;
 use std::vec;
 use uuid::Uuid;
 
+pub mod presets;
+
 pub struct Layout {
     pub id: LayoutId,
     pub dashboard: Dashboard,

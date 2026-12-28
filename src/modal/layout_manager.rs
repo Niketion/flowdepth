@@ -1,8 +1,9 @@
+use crate::layout::presets::WorkspacePreset;
 use crate::layout::{Layout, LayoutId};
 use crate::modal::pane::mini_tickers_list::{self, MiniPanel, RowSelection};
 use crate::screen::dashboard::Dashboard;
 use crate::screen::dashboard::tickers_table::TickersTable;
-use crate::style::{Icon, icon_text};
+use crate::style::{Icon, UiTokens, icon_text};
 use crate::widget::column_drag::{self, DragEvent};
 use crate::widget::dragger_row;
 use crate::{style, tooltip};
@@ -29,6 +30,7 @@ pub enum Message {
     SetLayoutName(Uuid, String),
     Renaming(String),
     AddLayout,
+    CreateFromPreset(WorkspacePreset),
     ToggleAddMenu,
     SaveCurrentAsNew,
     ToggleMarketPicker,
@@ -57,6 +59,7 @@ pub enum Action {
     },
     Export(Uuid),
     Import,
+    CreateFromPreset(WorkspacePreset),
 }
 
 pub struct LayoutManager {
@@ -214,6 +217,13 @@ impl LayoutManager {
                 self.overwrite_target = None;
 
                 return Some(Action::Select(new_layout.unique));
+            }
+            Message::CreateFromPreset(preset) => {
+                self.add_menu_open = false;
+                self.overwrite_target = None;
+                self.market_picker = None;
+                self.edit_mode = Editing::None;
+                return Some(Action::CreateFromPreset(preset));
             }
             Message::ToggleAddMenu => {
                 self.add_menu_open = !self.add_menu_open;
@@ -433,9 +443,20 @@ impl LayoutManager {
                 column![]
             };
 
+            let mut preset_buttons = column![].spacing(style::spacing::XS);
+            for preset in WorkspacePreset::ALL {
+                preset_buttons = preset_buttons.push(preset_button(preset));
+            }
+            let workspace_presets = column![
+                text("Workspace presets").size(crate::style::text_size::SECTION),
+                preset_buttons,
+            ]
+            .spacing(style::spacing::XS);
+
             content = content.push(
                 container(
                     column![
+                        workspace_presets,
                         text("Templates").size(crate::style::text_size::SECTION),
                         active_actions,
                         button(row![text("+"), text("Create empty template")].spacing(8))
@@ -527,15 +548,25 @@ impl LayoutManager {
 
             let styled_container = container(layout_row.align_y(iced::Alignment::Center))
                 .style(move |theme| {
-                    let palette = theme.palette();
+                    let tokens = UiTokens::from_theme(theme);
                     let color = if is_active {
-                        palette.background.weak.color
+                        tokens.selection_bg
                     } else {
-                        palette.background.weakest.color
+                        tokens.panel_bg
                     };
 
                     iced::widget::container::Style {
                         background: Some(color.into()),
+                        border: iced::Border {
+                            width: 1.0,
+                            radius: style::radius::XS.into(),
+                            color: if is_active {
+                                tokens.accent
+                            } else {
+                                tokens.border_subtle
+                            },
+                        },
+                        text_color: Some(tokens.text_primary),
                         ..Default::default()
                     }
                 })
@@ -574,6 +605,40 @@ impl LayoutManager {
         )
         .into()
     }
+}
+
+fn preset_button<'a>(preset: WorkspacePreset) -> button::Button<'a, Message> {
+    button(
+        column![
+            text(preset.name()).size(crate::style::text_size::BODY),
+            text(preset.summary())
+                .size(crate::style::text_size::SMALL)
+                .style(style::muted_text),
+        ]
+        .spacing(style::spacing::XXS)
+        .align_x(iced::Alignment::Start),
+    )
+    .width(iced::Length::Fill)
+    .style(|theme, status| {
+        let tokens = UiTokens::from_theme(theme);
+        let (background, border) = match status {
+            button::Status::Pressed => (tokens.accent_subtle, tokens.accent_pressed),
+            button::Status::Hovered => (tokens.elevated_bg, tokens.accent),
+            button::Status::Active => (tokens.panel_bg, tokens.border_subtle),
+            button::Status::Disabled => (tokens.input_bg, tokens.border_subtle),
+        };
+        button::Style {
+            text_color: tokens.text_primary,
+            background: Some(background.into()),
+            border: iced::Border {
+                width: 1.0,
+                radius: style::radius::MD.into(),
+                color: border,
+            },
+            ..Default::default()
+        }
+    })
+    .on_press(Message::CreateFromPreset(preset))
 }
 
 fn create_delete_button<'a>(layout: &LayoutId) -> Element<'a, Message> {
@@ -666,7 +731,7 @@ fn template_svg(bytes: &'static [u8]) -> svg::Svg<'static> {
         .width(14)
         .height(14)
         .style(|theme: &Theme, _| svg::Style {
-            color: Some(theme.palette().background.base.text),
+            color: Some(UiTokens::from_theme(theme).text_primary),
         })
 }
 
@@ -743,5 +808,44 @@ mod market_layout_tests {
             assert!(!manager.layouts.iter().any(|layout| layout.id.name == name));
             manager.insert_layout(LayoutId { unique: id, name }, Dashboard::empty(id));
         }
+    }
+
+    #[test]
+    fn preset_creation_keeps_existing_layouts_and_generates_unique_names() {
+        let mut manager = LayoutManager::new();
+        let original = manager.layouts[0].id.clone();
+        let mut names = vec![original.name.clone()];
+        manager.update(Message::ToggleAddMenu);
+
+        for preset in WorkspacePreset::ALL {
+            for _ in 0..2 {
+                let action = manager.update(Message::CreateFromPreset(preset));
+                let Some(Action::CreateFromPreset(selected)) = action else {
+                    panic!("preset must produce a creation action");
+                };
+                assert_eq!(selected, preset);
+                assert!(!manager.add_menu_open);
+                let id = Uuid::new_v4();
+                let name = manager.ensure_unique_name(preset.short_name(), id);
+                assert!(name.chars().count() <= 20);
+                assert!(!names.contains(&name));
+                manager.insert_layout(
+                    LayoutId {
+                        unique: id,
+                        name: name.clone(),
+                    },
+                    Dashboard::empty(id),
+                );
+                names.push(name);
+            }
+        }
+
+        assert_eq!(manager.layouts.len(), 1 + WorkspacePreset::ALL.len() * 2);
+        assert_eq!(manager.layouts[0].id.unique, original.unique);
+        assert_eq!(manager.layouts[0].id.name, original.name);
+        let mut unique_names = names.clone();
+        unique_names.sort();
+        unique_names.dedup();
+        assert_eq!(unique_names.len(), names.len());
     }
 }
