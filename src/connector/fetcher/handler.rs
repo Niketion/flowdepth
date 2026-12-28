@@ -725,3 +725,207 @@ impl RequestHandler {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use exchange::Timeframe;
+
+    #[test]
+    fn request_kind_lookup_does_not_confuse_oi_with_trades() {
+        let mut handler = RequestHandler::default();
+        let trade_id = handler
+            .add_request(FetchRange::Trades(UnixMs::new(1_000), UnixMs::new(2_000)))
+            .unwrap()
+            .unwrap();
+        let oi_id = handler
+            .add_request(FetchRange::OpenInterest {
+                from: UnixMs::new(1_000),
+                to: UnixMs::new(2_000),
+                timeframe: Timeframe::M5,
+            })
+            .unwrap()
+            .unwrap();
+
+        assert!(handler.is_trade_request(trade_id));
+        assert!(!handler.is_trade_request(oi_id));
+    }
+
+    #[test]
+    fn test_generation_id_increments_on_supersede() {
+        let mut handler = RequestHandler::default();
+        assert_eq!(handler.generation_id(), 0);
+
+        // Add a pending request
+        let req_id = handler
+            .add_request(FetchRange::Trades(UnixMs::new(1000), UnixMs::new(2000)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(handler.generation_id(), 0);
+
+        // Supersede should increment generation
+        let superseded = handler.supersede_all_pending("settings_changed");
+        assert_eq!(superseded.len(), 1);
+        assert_eq!(superseded[0], req_id);
+        assert_eq!(handler.generation_id(), 1);
+
+        // Second supersede increments again
+        handler.supersede_all_pending("settings_changed");
+        assert_eq!(handler.generation_id(), 2);
+    }
+
+    #[test]
+    fn test_mark_completed_does_not_overwrite_superseded() {
+        let mut handler = RequestHandler::default();
+
+        let req_id = handler
+            .add_request(FetchRange::Trades(UnixMs::new(1000), UnixMs::new(2000)))
+            .unwrap()
+            .unwrap();
+
+        // Supersede the request
+        handler.supersede_all_pending("settings_changed");
+
+        // Try to mark as completed - should not overwrite Superseded
+        handler.mark_completed(req_id);
+
+        // Verify it's still Superseded, not Completed
+        assert!(handler.is_stale_generation(req_id));
+    }
+
+    #[test]
+    fn test_mark_failed_does_not_overwrite_superseded() {
+        let mut handler = RequestHandler::default();
+
+        let req_id = handler
+            .add_request(FetchRange::Trades(UnixMs::new(1000), UnixMs::new(2000)))
+            .unwrap()
+            .unwrap();
+
+        // Supersede the request
+        handler.supersede_all_pending("settings_changed");
+
+        // Try to mark as failed - should not overwrite Superseded
+        handler.mark_failed(req_id, "some error".to_string());
+
+        // Verify it's still stale (Superseded)
+        assert!(handler.is_stale_generation(req_id));
+    }
+
+    #[test]
+    fn test_stale_generation_detection() {
+        let mut handler = RequestHandler::default();
+
+        // Add request in generation 0
+        let req_id = handler
+            .add_request(FetchRange::Trades(UnixMs::new(1000), UnixMs::new(2000)))
+            .unwrap()
+            .unwrap();
+
+        // Request is in current generation
+        assert!(!handler.is_stale_generation(req_id));
+        assert_eq!(handler.request_generation(req_id), Some(0));
+
+        // Supersede increments generation to 1
+        handler.supersede_all_pending("settings_changed");
+        assert_eq!(handler.generation_id(), 1);
+
+        // Request from generation 0 is now stale
+        assert!(handler.is_stale_generation(req_id));
+        assert_eq!(handler.request_generation(req_id), Some(0));
+    }
+
+    #[test]
+    fn test_supersede_only_affects_pending() {
+        let mut handler = RequestHandler::default();
+
+        // Add two requests
+        let req1 = handler
+            .add_request(FetchRange::Trades(UnixMs::new(1000), UnixMs::new(2000)))
+            .unwrap()
+            .unwrap();
+        let req2 = handler
+            .add_request(FetchRange::Trades(UnixMs::new(3000), UnixMs::new(4000)))
+            .unwrap()
+            .unwrap();
+
+        // Complete one request
+        handler.mark_completed(req1);
+
+        // Supersede should only affect pending requests
+        let superseded = handler.supersede_all_pending("settings_changed");
+        assert_eq!(superseded.len(), 1);
+        assert_eq!(superseded[0], req2);
+
+        // req1 should be Completed, not Superseded
+        assert!(!handler.is_stale_generation(req1));
+        // req2 should be Superseded (stale)
+        assert!(handler.is_stale_generation(req2));
+    }
+
+    #[test]
+    fn test_timeout_watchdog() {
+        let mut handler = RequestHandler::default();
+
+        // Add a request
+        let _req_id = handler
+            .add_request(FetchRange::Trades(UnixMs::new(1000), UnixMs::new(2000)))
+            .unwrap()
+            .unwrap();
+
+        // Simulate time passing beyond timeout
+        let future_time = chrono::Utc::now().timestamp_millis() as u64
+            + RequestHandler::PENDING_TIMEOUT_MS
+            + 1000;
+        handler.cleanup_stale_at(future_time);
+
+        // Request should now be Failed with timeout
+        // Note: cleanup_stale_at doesn't remove immediately, just changes status
+        // It will be removed on next cleanup after FAILED_RETENTION_MS
+    }
+
+    #[test]
+    fn test_new_request_after_supersede() {
+        let mut handler = RequestHandler::default();
+
+        // Add request in generation 0
+        let req1 = handler
+            .add_request(FetchRange::Trades(UnixMs::new(1000), UnixMs::new(2000)))
+            .unwrap()
+            .unwrap();
+
+        // Supersede
+        handler.supersede_all_pending("settings_changed");
+        assert!(handler.is_stale_generation(req1));
+
+        // Add new request with same range - reactivates the old request
+        let req2 = handler
+            .add_request(FetchRange::Trades(UnixMs::new(1000), UnixMs::new(2000)))
+            .unwrap()
+            .unwrap();
+
+        // req2 reuses req1 ID and reactivates it with new generation
+        assert_eq!(req1, req2);
+        assert!(!handler.is_stale_generation(req1));
+        assert_eq!(handler.request_generation(req1), Some(1));
+
+        // A different range gets a new ID in generation 1
+        let req3 = handler
+            .add_request(FetchRange::Trades(UnixMs::new(3000), UnixMs::new(4000)))
+            .unwrap()
+            .unwrap();
+        assert_ne!(req1, req3);
+        assert!(!handler.is_stale_generation(req3));
+        assert_eq!(handler.request_generation(req3), Some(1));
+    }
+
+    #[test]
+    fn test_not_found_request_is_stale() {
+        let handler = RequestHandler::default();
+        let random_id = Uuid::new_v4();
+
+        // Unknown request should be treated as stale
+        assert!(handler.is_stale_generation(random_id));
+        assert_eq!(handler.request_generation(random_id), None);
+    }
+}
