@@ -1478,6 +1478,7 @@ dependencies = [
  "flowsurface-cache",
  "flowsurface-data",
  "flowsurface-exchange",
+ "flowsurface-gex",
  "flowsurface-indicator-engine",
  "gif",
  "iced",
@@ -1567,6 +1568,21 @@ dependencies = [
  "url",
  "webpki-roots",
  "zip",
+]
+
+[[package]]
+name = "flowsurface-gex"
+version = "0.8.10"
+dependencies = [
+ "flowsurface-cache",
+ "flowsurface-data",
+ "flowsurface-exchange",
+ "log",
+ "rustc-hash 2.1.2",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

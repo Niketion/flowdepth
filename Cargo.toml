@@ -16,7 +16,7 @@ repository = "https://github.com/Niketion/flowdepth"
 homepage = "https://github.com/Niketion/flowdepth"
 
 [workspace]
-members = [ "cache", "data", "exchange", "indicator-engine"]
+members = ["cache", "data", "exchange", "gex", "indicator-engine"]
 
 [workspace.dependencies]
 iced_core = { git = "https://github.com/iced-rs/iced.git", rev = "2b275718d19a5cf306537e1d2417a1f5e9d94ef4", features = ["serde"] }
@@ -35,6 +35,7 @@ rand = "0.10.1"
 uuid = { version = "1.23.1", features = ["v4"] }
 indicator_engine = { version = "0.8.10", path = "indicator-engine", package = "flowsurface-indicator-engine" }
 cache = { version = "0.8.10", path = "cache", package = "flowsurface-cache" }
+gex = { version = "0.8.10", path = "gex", package = "flowsurface-gex" }
 
 data = { version = "0.8.10", path = "data", package = "flowsurface-data" }
 exchange = { version = "0.8.10", path = "exchange", package = "flowsurface-exchange" }
@@ -93,6 +94,7 @@ quick-xml = "0.39.4"
 data.workspace = true
 indicator_engine.workspace = true
 cache.workspace = true
+gex.workspace = true
 
 [dev-dependencies]
 cache = { workspace = true, features = ["test-support"] }

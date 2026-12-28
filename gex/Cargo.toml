@@ -1,0 +1,22 @@
+[package]
+name = "flowsurface-gex"
+description = "GEX data coordination, fetch orchestration, and snapshot persistence for Flowsurface"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+homepage.workspace = true
+license = "GPL-3.0-or-later"
+
+[dependencies]
+cache.workspace = true
+data.workspace = true
+exchange.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+rustc-hash.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+cache = { workspace = true, features = ["test-support"] }
+uuid.workspace = true

@@ -12,9 +12,9 @@ use super::cache_load::{
     retry_temporary_cache_loads,
 };
 use super::failure::{self, FailureState};
-use crate::connector::gex::fetch::{GexProxyFetchCompletion, PROXY_REFRESH_MS};
-use crate::connector::gex::persistence::{normalize_proxy_points, proxy_cache_key};
-use crate::connector::persistent_cache::{
+use crate::fetch::{GexProxyFetchCompletion, PROXY_REFRESH_MS};
+use crate::persistence::{normalize_proxy_points, proxy_cache_key};
+use cache::{
     CacheReadError, CacheRecord, current_cache_epoch, estimate_proxy_points_bytes,
     try_enqueue_market_cache_write,
 };

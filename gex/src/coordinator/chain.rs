@@ -15,14 +15,12 @@ use super::cache_load::{
     retry_temporary_cache_loads,
 };
 use super::failure::{self, FailureState};
-use crate::connector::gex::fetch::{
+use crate::fetch::{
     EXPIRED_THRESHOLD_MS, FRESH_THRESHOLD_MS, GexFetchKind, GexFetchResult, INSTRUMENT_TTL_MS,
     MARKET_SNAPSHOT_TTL_MS, OptionsChainKey,
 };
-use crate::connector::gex::persistence::{
-    DerivedGexSeriesKey, legacy_series_cache_key, series_cache_key,
-};
-use crate::connector::persistent_cache::{
+use crate::persistence::{DerivedGexSeriesKey, legacy_series_cache_key, series_cache_key};
+use cache::{
     CacheReadError, GexHistoryCacheRead, current_cache_epoch, estimate_gex_snapshot_bytes,
     try_enqueue_market_cache_write,
 };

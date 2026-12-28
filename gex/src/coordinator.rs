@@ -22,7 +22,7 @@ mod quantwheel;
 pub(super) use cache_load::{
     CACHE_LOAD_MAX_ATTEMPTS, CACHE_LOAD_RETRY_BASE_MS, CACHE_LOAD_RETRY_MAX_MS, CacheLoadState,
 };
-pub(crate) use cache_load::{GexCacheLoadRequest, GexCacheLoadResult, execute_cache_load};
+pub use cache_load::{GexCacheLoadRequest, GexCacheLoadResult, execute_cache_load};
 use chain::ChainState;
 #[cfg(test)]
 use chain::{CachedRawSnapshot, HistoricalGexSnapshot};
@@ -44,7 +44,7 @@ use super::persistence::{
     CACHE_FILENAME, PERSISTENT_SAVE_DEBOUNCE_MS, PendingGexInvalidation, PendingGexSave,
     drain_gex_writer, load_persistent_snapshots, next_persistence_epoch, next_persistence_owner,
 };
-use crate::connector::persistent_cache::current_cache_epoch;
+use cache::current_cache_epoch;
 
 #[derive(Debug)]
 pub struct GexDataCoordinator {
@@ -114,7 +114,7 @@ impl GexDataCoordinator {
         self.persist_heatmap = true;
     }
 
-    pub(crate) fn persistence_epoch(&self) -> u64 {
+    pub fn persistence_epoch(&self) -> u64 {
         self.persistence_epoch
     }
 
@@ -498,7 +498,7 @@ impl GexDataCoordinator {
             .append_history(key, revision, value, now, self.persist_heatmap);
     }
 
-    pub(crate) fn take_cache_load_requests(&mut self, now: UnixMs) -> Vec<GexCacheLoadRequest> {
+    pub fn take_cache_load_requests(&mut self, now: UnixMs) -> Vec<GexCacheLoadRequest> {
         if self.persist_heatmap {
             let epoch = self.persistence_epoch;
             let cache_epoch = current_cache_epoch();
@@ -512,7 +512,7 @@ impl GexDataCoordinator {
         std::mem::take(&mut self.pending_cache_loads)
     }
 
-    pub(crate) fn complete_cache_load(&mut self, result: GexCacheLoadResult, now: UnixMs) {
+    pub fn complete_cache_load(&mut self, result: GexCacheLoadResult, now: UnixMs) {
         let (epoch, cache_epoch) = result.epochs();
         if epoch != self.persistence_epoch || cache_epoch != current_cache_epoch() {
             log::debug!(
@@ -558,7 +558,7 @@ impl GexDataCoordinator {
         self.chain.last_error(underlying)
     }
 
-    pub(crate) fn begin_persistent_invalidation(&mut self) -> PendingGexInvalidation {
+    pub fn begin_persistent_invalidation(&mut self) -> PendingGexInvalidation {
         self.persistence_epoch = next_persistence_epoch();
         self.chain.clear_for_invalidation();
         self.pending_cache_loads.clear();

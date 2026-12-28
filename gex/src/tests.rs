@@ -3,7 +3,7 @@ use super::coordinator::{
 };
 use super::persistence::load_persistent_snapshots;
 use super::*;
-use crate::connector::persistent_cache::{
+use cache::{
     CacheInvalidKind, CacheReadError, CacheRecord, CacheStorageError, GexHistoryCacheRead,
 };
 use data::chart::gex::{
@@ -1259,9 +1259,7 @@ fn derive_backoff_and_errors_are_independent_from_deribit() {
 
 #[test]
 fn async_cache_loads_are_epoch_gated_across_persistent_invalidation() {
-    let _epoch_guard = crate::connector::persistent_cache::CACHE_EPOCH_TEST_LOCK
-        .lock()
-        .unwrap();
+    let _epoch_guard = cache::CACHE_EPOCH_TEST_LOCK.lock().unwrap();
     let _writer_guard = writer_test_guard();
     let now = UnixMs::new(1_800_200_000_000);
     let mut value = coordinator();
@@ -1455,7 +1453,7 @@ fn cache_load_states_distinguish_not_requested_loading_loaded_empty_and_failure(
     );
     let _ = value.proxy_history(OptionsUnderlying::Btc, now);
     let epoch = value.persistence_epoch();
-    let cache_epoch = crate::connector::persistent_cache::current_cache_epoch();
+    let cache_epoch = cache::current_cache_epoch();
     assert_eq!(
         value.proxy_load_state(OptionsUnderlying::Btc),
         CacheLoadState::Loading {
@@ -1662,7 +1660,7 @@ fn cache_load_states_distinguish_not_requested_loading_loaded_empty_and_failure(
     );
     let _ = value.history(OptionsUnderlying::Btc, &config, 60, now);
     let epoch = value.persistence_epoch();
-    let cache_epoch = crate::connector::persistent_cache::current_cache_epoch();
+    let cache_epoch = cache::current_cache_epoch();
     assert_eq!(
         value.history_load_state(key_btc),
         CacheLoadState::Loading {
@@ -2239,9 +2237,7 @@ fn storage_cache_read_failures_map_to_temporary_failure_and_retry() {
 
 #[test]
 fn stale_cache_load_results_and_failures_are_ignored_after_mid_load_invalidation() {
-    let _epoch_guard = crate::connector::persistent_cache::CACHE_EPOCH_TEST_LOCK
-        .lock()
-        .unwrap();
+    let _epoch_guard = cache::CACHE_EPOCH_TEST_LOCK.lock().unwrap();
     let _writer_guard = writer_test_guard();
     let now = UnixMs::new(1_800_800_000_000);
     let mut value = coordinator();

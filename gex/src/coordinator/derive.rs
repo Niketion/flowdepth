@@ -17,13 +17,13 @@ use super::cache_load::{
     retry_temporary_cache_loads,
 };
 use super::failure::{self, FailureState};
-use crate::connector::gex::fetch::{
+use crate::fetch::{
     DERIVE_FETCH_OVERLAP_MS, DERIVE_INITIAL_BACKFILL_MS, DERIVE_INSTRUMENT_REFRESH_MS,
     DERIVE_RETENTION_MS, DERIVE_TRADE_REFRESH_MS, DeriveInstrumentsFetchResult,
     DeriveTradeFetchRequest, DeriveTradesFetchResult,
 };
-use crate::connector::gex::persistence::derive_cache_key;
-use crate::connector::persistent_cache::{
+use crate::persistence::derive_cache_key;
+use cache::{
     CacheReadError, CacheRecord, current_cache_epoch, estimate_derive_trades_bytes,
     try_enqueue_market_cache_write,
 };

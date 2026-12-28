@@ -12,7 +12,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::{collections::VecDeque, sync::Arc};
 
 use super::failure::{self, FailureState};
-use crate::connector::gex::fetch::{QUANTWHEEL_REFRESH_MS, QuantWheelFetchCompletion};
+use crate::fetch::{QUANTWHEEL_REFRESH_MS, QuantWheelFetchCompletion};
 
 #[derive(Debug, Clone)]
 struct CachedQuantWheelSnapshot {

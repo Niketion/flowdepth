@@ -5,13 +5,11 @@ use exchange::{
 use rustc_hash::FxHashMap;
 use std::hash::Hash;
 
-use crate::connector::gex::persistence::{
+use crate::persistence::{
     DerivedGexSeriesKey, derive_cache_key, legacy_series_cache_key, proxy_cache_key,
     series_cache_key,
 };
-use crate::connector::persistent_cache::{
-    CacheReadError, CacheRecord, GexHistoryCacheRead, run_market_cache_blocking_result,
-};
+use cache::{CacheReadError, CacheRecord, GexHistoryCacheRead, run_market_cache_blocking_result};
 
 pub(crate) const CACHE_LOAD_RETRY_BASE_MS: u64 = 1_000;
 pub(crate) const CACHE_LOAD_RETRY_MAX_MS: u64 = 30_000;
@@ -37,7 +35,7 @@ pub(crate) enum CacheLoadState {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) enum GexCacheLoadRequest {
+pub enum GexCacheLoadRequest {
     ProxyHistory {
         underlying: OptionsUnderlying,
         epoch: u64,
@@ -58,7 +56,7 @@ pub(crate) enum GexCacheLoadRequest {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) enum GexCacheLoadResult {
+pub enum GexCacheLoadResult {
     ProxyHistory {
         underlying: OptionsUnderlying,
         epoch: u64,
@@ -95,7 +93,7 @@ impl GexCacheLoadResult {
     }
 }
 
-pub(crate) async fn execute_cache_load(request: GexCacheLoadRequest) -> GexCacheLoadResult {
+pub async fn execute_cache_load(request: GexCacheLoadRequest) -> GexCacheLoadResult {
     match request {
         GexCacheLoadRequest::ProxyHistory {
             underlying,
