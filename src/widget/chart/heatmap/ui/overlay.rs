@@ -1,11 +1,13 @@
-use crate::style;
+use super::readable_text_on;
+use crate::style::{self, UiTokens};
 use crate::widget::chart::heatmap::Message;
 use crate::widget::chart::heatmap::scene::Scene;
-use crate::widget::chart::heatmap::scene::depth_grid::GridRing;
+use crate::widget::chart::heatmap::scene::depth_grid::{GridRing, HeatmapPalette};
 use crate::widget::chart::heatmap::scene::pipeline::circle::CircleInstance;
 use crate::widget::chart::heatmap::ui;
 use crate::widget::chart::heatmap::view;
 
+use data::chart::heatmap::HeatmapColorScheme;
 use data::config::timezone::TimeLabelKind;
 use data::orderflow::iceberg::{IcebergEvent, IcebergSide};
 use data::util::abbr_large_numbers;
@@ -34,6 +36,14 @@ const PAUSED_CTRL_TEXT: &str = "Paused";
 const PAUSED_CTRL_ICON_GAP_PX: f32 = 6.0;
 const PAUSED_CTRL_LABEL_TEXT_SIZE: f32 = style::text_size::SMALL;
 const PAUSED_CTRL_BG_PAD_X: f32 = 6.0;
+
+const LEGEND_MARGIN_PX: f32 = 8.0;
+const LEGEND_PAD_PX: f32 = 6.0;
+const LEGEND_SWATCH_PX: f32 = 8.0;
+const LEGEND_GAP_PX: f32 = 4.0;
+const LEGEND_ROW_H_PX: f32 = 14.0;
+const LEGEND_TEXT_SIZE: f32 = style::text_size::TINY;
+const LEGEND_CHAR_W_RATIO: f32 = 0.62;
 
 #[derive(Debug, Default)]
 pub enum Interaction {
@@ -165,6 +175,7 @@ pub struct OverlayCanvas<'a> {
     pub aggr_time_ms: u64,
     pub y_anchor: Option<Price>,
     pub timezone: data::UserTimezone,
+    pub color_scheme: HeatmapColorScheme,
 }
 
 impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
@@ -213,7 +224,7 @@ impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
         let scale_labels = self
             .scale_labels_cache
             .draw(renderer, bounds.size(), |frame| {
-                let palette = theme.palette();
+                let tokens = UiTokens::from_theme(theme);
 
                 if self.show_icebergs {
                     for event in self.iceberg_events {
@@ -227,8 +238,8 @@ impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
                         }
                         let size = (4.0 + f32::from(event.score) / 20.0).min(9.0);
                         let mut color = match event.side {
-                            IcebergSide::PossibleBuy => palette.success.strong.color,
-                            IcebergSide::PossibleSell => palette.danger.strong.color,
+                            IcebergSide::PossibleBuy => tokens.positive,
+                            IcebergSide::PossibleSell => tokens.negative,
                         };
                         color.a *= match event.data_quality {
                             exchange::orderflow::OrderFlowDataQuality::Healthy => 0.95,
@@ -272,7 +283,7 @@ impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
                         content: abbr_large_numbers(f64::from(qty)),
                         position: Point::new(x_pos, strip_top_y),
                         size: iced::Pixels(OVERLAY_SCALE_LABEL_TEXT_SIZE),
-                        color: palette.background.base.text.scale_alpha(0.85),
+                        color: tokens.text_primary,
                         font: style::AZERET_MONO,
                         align_x: Alignment::End.into(),
                         align_y: Alignment::Center.into(),
@@ -306,7 +317,7 @@ impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
                                 content: abbr_large_numbers(f64::from(qty)),
                                 position: Point::new(tx, ty),
                                 size: iced::Pixels(OVERLAY_SCALE_LABEL_TEXT_SIZE),
-                                color: palette.background.base.text.scale_alpha(0.85),
+                                color: tokens.text_primary,
                                 font: style::AZERET_MONO,
                                 align_x: Alignment::End.into(),
                                 align_y: Alignment::Start.into(),
@@ -347,7 +358,7 @@ impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
                                 content: abbr_large_numbers(f64::from(qty)),
                                 position: Point::new(tx, ty),
                                 size: iced::Pixels(OVERLAY_SCALE_LABEL_TEXT_SIZE),
-                                color: palette.background.base.text.scale_alpha(0.85),
+                                color: tokens.text_primary,
                                 font: style::AZERET_MONO,
                                 align_x: Alignment::Start.into(),
                                 align_y: Alignment::Start.into(),
@@ -356,6 +367,8 @@ impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
                         }
                     }
                 }
+
+                self.draw_intensity_legend(frame, bounds, theme);
             });
 
         let Some(pos) = cursor.position_over(bounds) else {
@@ -472,8 +485,8 @@ impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
                 self.draw_full_crosshair(frame, theme, bounds, x, y);
             }
 
-            let palette = theme.palette();
-            let bg = palette.background.weakest.color.scale_alpha(0.90);
+            let tokens = UiTokens::from_theme(theme);
+            let bg = tokens.overlay_bg.scale_alpha(0.94);
             let mut layout = TooltipLayout::from_cursor(bounds, local_x, local_y);
 
             if self.is_paused {
@@ -481,6 +494,7 @@ impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
             }
 
             frame.fill_rectangle(layout.rect.position(), layout.rect.size(), bg);
+            draw_card_border(frame, layout.rect, tokens.border_default);
 
             let denom = self.scene.params.depth_denom().max(1.0);
             let mut high_density_spots = Vec::new();
@@ -579,11 +593,7 @@ impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
 
                         frame.fill_rectangle(cell_pos, cell_size, final_bg_color);
 
-                        let text_color = if t > 0.65 {
-                            iced::Color::BLACK
-                        } else {
-                            palette.background.base.text.scale_alpha(0.95)
-                        };
+                        let text_color = readable_text_on(final_bg_color, tokens.text_primary);
 
                         frame.fill_text(canvas::Text {
                             content: abbr_large_numbers(qty as f64),
@@ -601,15 +611,15 @@ impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
                         let price_str = price.to_string(self.label_precision);
 
                         let text_color = if is_bid_level {
-                            palette.success.strong.color
+                            tokens.positive
                         } else {
-                            palette.danger.strong.color
+                            tokens.negative
                         };
 
                         frame.fill_rectangle(
                             cell_pos,
                             cell_size,
-                            palette.background.weakest.color.scale_alpha(0.3),
+                            tokens.overlay_bg.scale_alpha(0.35),
                         );
 
                         frame.fill_text(canvas::Text {
@@ -714,7 +724,7 @@ impl<'a> OverlayCanvas<'a> {
         cursor: Point,
         circle: &CircleInstance,
     ) {
-        let palette = theme.palette();
+        let tokens = UiTokens::from_theme(theme);
         let width = 270.0_f32.min((bounds.width - 16.0).max(160.0));
         let height = 116.0;
         let x = if cursor.x + width + 12.0 <= bounds.width {
@@ -727,7 +737,12 @@ impl<'a> OverlayCanvas<'a> {
         frame.fill_rectangle(
             Point::new(x, y),
             iced::Size::new(width, height),
-            palette.background.weakest.color.scale_alpha(0.97),
+            tokens.overlay_bg.scale_alpha(0.96),
+        );
+        draw_card_border(
+            frame,
+            Rectangle::new(Point::new(x, y), iced::Size::new(width, height)),
+            tokens.border_default,
         );
 
         let price = Price::from_units(circle.price_units);
@@ -745,9 +760,9 @@ impl<'a> OverlayCanvas<'a> {
             "Aggressive buy"
         };
         let side_color = if circle.is_sell != 0 {
-            palette.danger.strong.color
+            tokens.negative
         } else {
-            palette.success.strong.color
+            tokens.positive
         };
         let lines = [
             side.to_string(),
@@ -767,7 +782,7 @@ impl<'a> OverlayCanvas<'a> {
                 color: if index == 0 {
                     side_color
                 } else {
-                    palette.background.base.text
+                    tokens.text_primary
                 },
                 font: style::AZERET_MONO,
                 ..canvas::Text::default()
@@ -809,7 +824,7 @@ impl<'a> OverlayCanvas<'a> {
         cursor: Point,
         event: &IcebergEvent,
     ) {
-        let palette = theme.palette();
+        let tokens = UiTokens::from_theme(theme);
         let width = 350.0;
         let height = 218.0;
         let x = if cursor.x + width + 12.0 > bounds.width {
@@ -822,7 +837,12 @@ impl<'a> OverlayCanvas<'a> {
         frame.fill_rectangle(
             Point::new(x, y),
             iced::Size::new(width, height),
-            palette.background.weakest.color.scale_alpha(0.96),
+            tokens.overlay_bg.scale_alpha(0.96),
+        );
+        draw_card_border(
+            frame,
+            Rectangle::new(Point::new(x, y), iced::Size::new(width, height)),
+            tokens.border_default,
         );
         let title = match event.side {
             IcebergSide::PossibleBuy => "Possible Buy Iceberg Binance",
@@ -874,7 +894,7 @@ impl<'a> OverlayCanvas<'a> {
                 content: line,
                 position: Point::new(x + 10.0, y + 10.0 + index as f32 * 16.5),
                 size: iced::Pixels(if index == 0 { 12.0 } else { 10.5 }),
-                color: palette.background.base.text,
+                color: tokens.text_primary,
                 font: style::AZERET_MONO,
                 ..canvas::Text::default()
             });
@@ -903,7 +923,7 @@ impl<'a> OverlayCanvas<'a> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) {
-        let palette = theme.palette();
+        let tokens = UiTokens::from_theme(theme);
         let control_rect = self.paused_control_local_rect(bounds);
 
         let icon_size = ui::pause_icon_size(bounds);
@@ -919,16 +939,20 @@ impl<'a> OverlayCanvas<'a> {
             .map(|p| self.paused_control_contains(bounds, p))
             .unwrap_or(false);
 
-        let alpha = if hovered { 0.72 } else { 0.50 };
-        let bg_alpha = if hovered { 0.66 } else { 0.54 };
+        let bg_alpha = if hovered { 0.95 } else { 0.85 };
 
         frame.fill_rectangle(
             control_rect.position(),
             control_rect.size(),
-            if palette.is_dark {
-                palette.background.weak.color.scale_alpha(bg_alpha)
+            tokens.overlay_bg.scale_alpha(bg_alpha),
+        );
+        draw_card_border(
+            frame,
+            control_rect,
+            if hovered {
+                tokens.accent
             } else {
-                palette.background.strong.color.scale_alpha(bg_alpha)
+                tokens.border_default
             },
         );
 
@@ -945,7 +969,7 @@ impl<'a> OverlayCanvas<'a> {
         b.line_to(Point::new(left, bottom));
         b.close();
 
-        frame.fill(&b.build(), palette.primary.strong.color.scale_alpha(alpha));
+        frame.fill(&b.build(), tokens.accent);
 
         frame.fill_text(canvas::Text {
             content: PAUSED_CTRL_TEXT.to_owned(),
@@ -954,12 +978,108 @@ impl<'a> OverlayCanvas<'a> {
                 control_rect.y + (control_rect.height * 0.5),
             ),
             size: iced::Pixels(PAUSED_CTRL_LABEL_TEXT_SIZE),
-            color: palette.background.base.text.scale_alpha(0.82),
+            color: readable_text_on(tokens.overlay_bg, tokens.text_primary),
             font: style::AZERET_MONO,
             align_x: Alignment::End.into(),
             align_y: Alignment::Center.into(),
             ..canvas::Text::default()
         });
+    }
+
+    fn draw_intensity_legend(&self, frame: &mut canvas::Frame, bounds: Rectangle, theme: &Theme) {
+        if bounds.width < 180.0 || bounds.height < 56.0 || self.depth_grid.tex_w() == 0 {
+            return;
+        }
+
+        let tokens = UiTokens::from_theme(theme);
+        let palette = HeatmapPalette::from_theme_and_scheme(theme, self.color_scheme);
+        let bid_color = linear_to_srgb_color(palette.bid_rgb);
+        let ask_color = linear_to_srgb_color(palette.ask_rgb);
+
+        let denom = self.scene.params.depth_denom();
+        let max_label = if denom.is_finite() && denom > 0.0 {
+            Some(format!("Max {}", abbr_large_numbers(f64::from(denom))))
+        } else {
+            None
+        };
+
+        let text_w = |s: &str| s.chars().count() as f32 * LEGEND_TEXT_SIZE * LEGEND_CHAR_W_RATIO;
+        let entries = [("Bid", bid_color), ("Ask", ask_color)];
+        let mut content_w = 0.0;
+        for (idx, (label, _)) in entries.iter().enumerate() {
+            if idx > 0 {
+                content_w += LEGEND_GAP_PX * 2.0;
+            }
+            content_w += LEGEND_SWATCH_PX + LEGEND_GAP_PX + text_w(label);
+        }
+        if let Some(max_label) = max_label.as_deref() {
+            content_w += LEGEND_GAP_PX * 2.0 + text_w(max_label);
+        }
+
+        let card_w = content_w + LEGEND_PAD_PX * 2.0;
+        let card_h = LEGEND_ROW_H_PX + LEGEND_PAD_PX * 2.0;
+        if card_w > bounds.width - LEGEND_MARGIN_PX * 2.0
+            || card_h > bounds.height - LEGEND_MARGIN_PX * 2.0
+        {
+            return;
+        }
+
+        let card = Rectangle::new(
+            Point::new(LEGEND_MARGIN_PX, LEGEND_MARGIN_PX),
+            iced::Size::new(card_w, card_h),
+        );
+        frame.fill_rectangle(
+            card.position(),
+            card.size(),
+            tokens.overlay_bg.scale_alpha(0.90),
+        );
+        draw_card_border(frame, card, tokens.border_subtle);
+
+        let center_y = card.y + card.height * 0.5;
+        let mut x = card.x + LEGEND_PAD_PX;
+        for (idx, (label, swatch)) in entries.iter().enumerate() {
+            if idx > 0 {
+                x += LEGEND_GAP_PX * 2.0;
+            }
+            let swatch_rect = Rectangle::new(
+                Point::new(x, center_y - LEGEND_SWATCH_PX * 0.5),
+                iced::Size::new(LEGEND_SWATCH_PX, LEGEND_SWATCH_PX),
+            );
+            frame.fill_rectangle(swatch_rect.position(), swatch_rect.size(), *swatch);
+            frame.stroke(
+                &Path::rectangle(swatch_rect.position(), swatch_rect.size()),
+                canvas::Stroke {
+                    style: canvas::Style::Solid(tokens.border_subtle),
+                    width: 1.0,
+                    ..canvas::Stroke::default()
+                },
+            );
+            x += LEGEND_SWATCH_PX + LEGEND_GAP_PX;
+            frame.fill_text(canvas::Text {
+                content: (*label).to_owned(),
+                position: Point::new(x, center_y),
+                size: iced::Pixels(LEGEND_TEXT_SIZE),
+                color: tokens.text_primary,
+                font: style::AZERET_MONO,
+                align_x: Alignment::Start.into(),
+                align_y: Alignment::Center.into(),
+                ..canvas::Text::default()
+            });
+            x += text_w(label);
+        }
+        if let Some(max_label) = max_label.as_deref() {
+            x += LEGEND_GAP_PX * 2.0;
+            frame.fill_text(canvas::Text {
+                content: max_label.to_owned(),
+                position: Point::new(x, center_y),
+                size: iced::Pixels(LEGEND_TEXT_SIZE),
+                color: tokens.text_secondary,
+                font: style::AZERET_MONO,
+                align_x: Alignment::Start.into(),
+                align_y: Alignment::Center.into(),
+                ..canvas::Text::default()
+            });
+        }
     }
 
     fn draw_full_crosshair(
@@ -1044,16 +1164,10 @@ impl<'a> OverlayCanvas<'a> {
             return;
         }
 
-        let palette = theme.palette();
+        let tokens = UiTokens::from_theme(theme);
 
         let stroke = canvas::Stroke {
-            style: canvas::Style::Solid(
-                palette
-                    .secondary
-                    .strong
-                    .color
-                    .scale_alpha(HIGHLIGHT_BORDER_ALPHA),
-            ),
+            style: canvas::Style::Solid(tokens.border_strong.scale_alpha(HIGHLIGHT_BORDER_ALPHA)),
             width: HIGHLIGHT_BORDER_WIDTH_PX,
             ..canvas::Stroke::default()
         };
@@ -1169,6 +1283,37 @@ impl<'a> OverlayCanvas<'a> {
             height: rect_h,
         })
     }
+}
+
+fn draw_card_border(frame: &mut canvas::Frame, rect: Rectangle, color: iced::Color) {
+    if rect.width < 2.0 || rect.height < 2.0 {
+        return;
+    }
+
+    let stroke = canvas::Stroke {
+        style: canvas::Style::Solid(color),
+        width: 1.0,
+        ..canvas::Stroke::default()
+    };
+    frame.stroke(
+        &Path::rectangle(
+            Point::new(rect.x + 0.5, rect.y + 0.5),
+            iced::Size::new((rect.width - 1.0).max(0.0), (rect.height - 1.0).max(0.0)),
+        ),
+        stroke,
+    );
+}
+
+fn linear_to_srgb_color(rgb: [f32; 3]) -> iced::Color {
+    let channel = |u: f32| {
+        let u = u.clamp(0.0, 1.0);
+        if u <= 0.003_130_8 {
+            u * 12.92
+        } else {
+            1.055 * u.powf(1.0 / 2.4) - 0.055
+        }
+    };
+    iced::Color::from_rgb(channel(rgb[0]), channel(rgb[1]), channel(rgb[2]))
 }
 
 fn viridis_color(t: f32) -> iced::Color {

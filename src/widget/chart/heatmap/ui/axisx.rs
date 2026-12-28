@@ -1,4 +1,5 @@
-use super::{AxisInteraction, Message};
+use super::{AxisInteraction, Message, readable_text_on};
+use crate::style::UiTokens;
 use crate::widget::chart::heatmap::{
     scene::camera::Camera,
     ui::{AXIS_TEXT_SIZE, AxisZoomAnchor},
@@ -154,7 +155,7 @@ impl<'a> canvas::Program<Message> for AxisXLabelCanvas<'a> {
         if self.aggr_time == 0 || !self.column_world.is_finite() || self.column_world <= 0.0 {
             return vec![];
         }
-        let palette = theme.palette();
+        let tokens = UiTokens::from_theme(theme);
 
         let labels = self.cache.draw(renderer, bounds.size(), |frame| {
             let vw = bounds.width;
@@ -208,7 +209,7 @@ impl<'a> canvas::Program<Message> for AxisXLabelCanvas<'a> {
                 latest_bucket,
             );
 
-            let text_color = palette.background.base.text;
+            let text_color = tokens.text_secondary;
 
             let world_to_screen_x =
                 |world_x: f64| -> f32 { self.camera.world_to_screen_x(world_x as f32, vw) };
@@ -324,23 +325,32 @@ impl<'a> canvas::Program<Message> for AxisXLabelCanvas<'a> {
                 && cursor_label.x_px <= (vw + draw_margin_px)
                 && !cursor_label.text.is_empty()
             {
-                let mut bg = palette.secondary.base.color;
-                bg = iced::Color { a: 1.0, ..bg };
-                frame.fill_rectangle(
-                    iced::Point::new(
-                        cursor_label.x_px - 0.5 * cursor_label.width,
-                        y - 0.5 * cursor_label.height,
+                let bg = tokens.overlay_bg;
+                let pill = iced::Rectangle {
+                    x: cursor_label.x_px - 0.5 * cursor_label.width,
+                    y: y - 0.5 * cursor_label.height,
+                    width: cursor_label.width,
+                    height: cursor_label.height,
+                };
+                frame.fill_rectangle(pill.position(), pill.size(), bg);
+                frame.stroke(
+                    &canvas::Path::rectangle(
+                        iced::Point::new(pill.x + 0.5, pill.y + 0.5),
+                        iced::Size {
+                            width: (pill.width - 1.0).max(0.0),
+                            height: (pill.height - 1.0).max(0.0),
+                        },
                     ),
-                    iced::Size {
-                        width: cursor_label.width,
-                        height: cursor_label.height,
+                    canvas::Stroke {
+                        style: canvas::Style::Solid(tokens.border_subtle),
+                        width: 1.0,
+                        ..canvas::Stroke::default()
                     },
-                    bg,
                 );
                 frame.fill_text(canvas::Text {
                     content: cursor_label.text,
                     position: iced::Point::new(cursor_label.x_px, y),
-                    color: palette.secondary.base.text,
+                    color: readable_text_on(bg, tokens.text_primary),
                     size: AXIS_TEXT_SIZE.into(),
                     font: crate::style::AZERET_MONO,
                     align_x: iced::Alignment::Center.into(),

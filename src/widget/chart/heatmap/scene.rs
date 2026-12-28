@@ -248,7 +248,12 @@ impl Scene {
         is_full
     }
 
-    pub fn sync_palette(&mut self, palette: Option<&depth_grid::HeatmapPalette>) {
+    pub fn sync_palette(
+        &mut self,
+        palette: Option<&depth_grid::HeatmapPalette>,
+        color_scheme: data::chart::heatmap::HeatmapColorScheme,
+    ) {
+        self.params.set_color_scheme(color_scheme);
         if let Some(p) = palette {
             self.params.set_palette_rgb(p.bid_rgb, p.ask_rgb);
         }

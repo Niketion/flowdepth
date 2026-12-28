@@ -584,9 +584,30 @@ pub fn heatmap_shader_cfg_view<'a>(
 
     let (bubble_mode_controls, bubble_slider) = trade_bubble_controls(cfg, pane);
 
+    let color_scheme_pick_list = pick_list(
+        heatmap::HeatmapColorScheme::ALL,
+        Some(cfg.color_scheme),
+        move |color_scheme| {
+            Message::VisualConfigChanged(
+                pane,
+                VisualConfig::Heatmap(heatmap::Config {
+                    color_scheme,
+                    ..cfg
+                }),
+                false,
+            )
+        },
+    );
+
     let size_filters_column = column![
         text("Size filters").size(crate::style::text_size::SECTION),
         column![trade_size_slider, order_size_slider].spacing(8),
+    ]
+    .spacing(8);
+
+    let appearance_column = column![
+        text("Appearance").size(crate::style::text_size::SECTION),
+        column![text("Color scheme"), color_scheme_pick_list].spacing(4),
     ]
     .spacing(8);
 
@@ -624,6 +645,7 @@ pub fn heatmap_shader_cfg_view<'a>(
 
     let content = split_column![
         size_filters_column,
+        appearance_column,
         trade_viz_column,
         orderflow_column,
         column![text("Studies").size(crate::style::text_size::SECTION), study_cfg].spacing(8),

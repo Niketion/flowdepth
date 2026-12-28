@@ -1,4 +1,5 @@
-use super::{AxisInteraction, Message};
+use super::{AxisInteraction, Message, readable_text_on};
+use crate::style::UiTokens;
 use crate::widget::chart::heatmap::{scene::camera::Camera, ui::AXIS_TEXT_SIZE};
 use data::chart::ticks::y::{PriceAxis, TickValue};
 use exchange::unit::{MinTicksize, Price, PriceStep};
@@ -151,7 +152,7 @@ impl canvas::Program<Message> for AxisYLabelCanvas<'_> {
             return vec![];
         };
 
-        let palette = theme.palette();
+        let tokens = UiTokens::from_theme(theme);
 
         let tick_labels = self.cache.draw(renderer, bounds.size(), |frame| {
             let row_h = self.row_h;
@@ -259,7 +260,7 @@ impl canvas::Program<Message> for AxisYLabelCanvas<'_> {
             }
 
             // --- Render labels with overlap filtering ---
-            let text_color = palette.background.base.text;
+            let text_color = tokens.text_secondary;
 
             // Compute clip ranges for cursor and base labels
             let cursor_clip_range = cursor_label_snapped
@@ -297,51 +298,52 @@ impl canvas::Program<Message> for AxisYLabelCanvas<'_> {
             let overlaps_cursor = cursor_clip_range
                 .map(|c| ranges_overlap(base_clip_range, c))
                 .unwrap_or(false);
-            if base_y_in_view && !overlaps_cursor {
-                let mut bg = palette.secondary.strong.color;
-                bg = iced::Color { a: 1.0, ..bg };
-
-                frame.fill_rectangle(
-                    iced::Point::new(0.0, y_px_base - 0.5 * size_cursor_label.height),
-                    size_cursor_label,
-                    bg,
-                );
-
-                if let LabelKind::Base { label, .. } = &base_label {
-                    frame.fill_text(canvas::Text {
-                        content: label.clone(),
-                        position: iced::Point::new(x, y_px_base),
-                        color: palette.primary.strong.text,
-                        size: AXIS_TEXT_SIZE.into(),
-                        font: crate::style::AZERET_MONO,
-                        align_x: iced::Alignment::Center.into(),
-                        align_y: iced::Alignment::Center.into(),
-                        ..Default::default()
-                    });
+            let draw_axis_pill = |frame: &mut canvas::Frame, top_y: f32, label: &str| {
+                let pill = iced::Rectangle {
+                    x: 0.0,
+                    y: top_y,
+                    width: bounds.width,
+                    height: size_cursor_label.height,
+                };
+                frame.fill_rectangle(pill.position(), pill.size(), tokens.overlay_bg);
+                if pill.width >= 2.0 && pill.height >= 2.0 {
+                    frame.stroke(
+                        &canvas::Path::rectangle(
+                            iced::Point::new(pill.x + 0.5, pill.y + 0.5),
+                            iced::Size {
+                                width: (pill.width - 1.0).max(0.0),
+                                height: (pill.height - 1.0).max(0.0),
+                            },
+                        ),
+                        canvas::Stroke {
+                            style: canvas::Style::Solid(tokens.border_subtle),
+                            width: 1.0,
+                            ..canvas::Stroke::default()
+                        },
+                    );
                 }
-            }
-
-            // Draw cursor label (highest priority)
-            if let Some(LabelKind::Cursor { y_px, label }) = cursor_label_snapped {
-                let mut bg = palette.secondary.base.color;
-                bg = iced::Color { a: 1.0, ..bg };
-
-                frame.fill_rectangle(
-                    iced::Point::new(0.0, y_px - 0.5 * size_cursor_label.height),
-                    size_cursor_label,
-                    bg,
-                );
-
                 frame.fill_text(canvas::Text {
-                    content: label,
-                    position: iced::Point::new(x, y_px),
-                    color: palette.secondary.base.text,
+                    content: label.to_owned(),
+                    position: iced::Point::new(x, top_y + 0.5 * pill.height),
+                    color: readable_text_on(tokens.overlay_bg, tokens.text_primary),
                     size: AXIS_TEXT_SIZE.into(),
                     font: crate::style::AZERET_MONO,
                     align_x: iced::Alignment::Center.into(),
                     align_y: iced::Alignment::Center.into(),
                     ..Default::default()
                 });
+            };
+
+            if base_y_in_view && !overlaps_cursor {
+                let top_y = y_px_base - 0.5 * size_cursor_label.height;
+                if let LabelKind::Base { label, .. } = &base_label {
+                    draw_axis_pill(frame, top_y, label);
+                }
+            }
+
+            // Draw cursor label (highest priority)
+            if let Some(LabelKind::Cursor { y_px, label }) = cursor_label_snapped {
+                draw_axis_pill(frame, y_px - 0.5 * size_cursor_label.height, &label);
             }
         });
 

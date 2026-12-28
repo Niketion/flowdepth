@@ -79,6 +79,7 @@ pub struct HeatmapShader {
     scene: Scene,
     viewport: Option<iced::Rectangle>,
     palette: Option<HeatmapPalette>,
+    theme: Option<iced_core::Theme>,
     instances: InstanceBuilder,
     canvas_caches: CanvasCaches,
     canvas_invalidation: CanvasInvalidation,
@@ -134,6 +135,7 @@ impl HeatmapShader {
             scene: Scene::new(),
             viewport: None,
             palette: None,
+            theme: None,
             qty_scale,
             depth_history,
             step,
@@ -382,6 +384,7 @@ impl HeatmapShader {
             aggr_time_ms: self.depth_history.aggr_time_ms(),
             y_anchor: self.depth_grid.y_anchor_price(),
             timezone,
+            color_scheme: self.config.color_scheme,
         };
 
         let chart = HeatmapShaderWidget::new(&self.scene, x_axis, y_axis, overlay)
@@ -391,11 +394,14 @@ impl HeatmapShader {
     }
 
     pub fn update_theme(&mut self, theme: &iced_core::Theme) {
-        let palette = HeatmapPalette::from_theme(theme);
+        self.theme = Some(theme.clone());
+        let palette = HeatmapPalette::from_theme_and_scheme(theme, self.config.color_scheme);
         self.palette = Some(palette);
 
-        self.scene.sync_palette(self.palette.as_ref());
+        self.scene
+            .sync_palette(self.palette.as_ref(), self.config.color_scheme);
         self.canvas_invalidation.mark_all();
+        self.try_rebuild_instances();
     }
 
     pub fn tick_size(&self) -> PriceStep {
@@ -618,15 +624,27 @@ impl HeatmapShader {
 
         let order_filter_changed =
             prev.order_size_filter.to_bits() != self.config.order_size_filter.to_bits();
+        let palette_changed = prev.color_scheme != self.config.color_scheme;
         let trade_visual_changed = prev.trade_size_filter.to_bits()
             != self.config.trade_size_filter.to_bits()
             || prev.trade_bubbles != self.config.trade_bubbles
             || prev.trade_bubbles_3d != self.config.trade_bubbles_3d;
 
+        if palette_changed {
+            if let Some(theme) = self.theme.as_ref() {
+                let palette =
+                    HeatmapPalette::from_theme_and_scheme(theme, self.config.color_scheme);
+                self.palette = Some(palette);
+                self.scene
+                    .sync_palette(self.palette.as_ref(), self.config.color_scheme);
+            }
+            self.canvas_invalidation.mark_all();
+        }
+
         self.canvas_invalidation.mark_overlay_tooltip();
         self.canvas_invalidation.mark_overlay_scale_labels();
 
-        if trade_visual_changed || order_filter_changed {
+        if trade_visual_changed || order_filter_changed || palette_changed {
             self.try_rebuild_instances();
         }
 

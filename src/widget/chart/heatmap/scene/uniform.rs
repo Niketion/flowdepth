@@ -12,7 +12,7 @@ const PROFILE_FADE_ALPHA_MAX: f32 = 1.0;
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub struct ParamsUniform {
-    /// (max_depth_denom, alpha_min, alpha_max, *pad*)
+    /// (max_depth_denom, alpha_min, alpha_max, color_scheme_code)
     depth: [f32; 4],
     /// (r, g, b, *pad*)
     bid_rgb: [f32; 4],
@@ -93,6 +93,16 @@ impl ParamsUniform {
     pub fn set_palette_rgb(&mut self, bid_rgb: [f32; 3], ask_rgb: [f32; 3]) {
         self.bid_rgb = [bid_rgb[0], bid_rgb[1], bid_rgb[2], 0.0];
         self.ask_rgb = [ask_rgb[0], ask_rgb[1], ask_rgb[2], 0.0];
+    }
+
+    pub fn set_color_scheme(&mut self, scheme: data::chart::heatmap::HeatmapColorScheme) {
+        use data::chart::heatmap::HeatmapColorScheme;
+
+        self.depth[3] = match scheme {
+            HeatmapColorScheme::ThemeSemantic => 0.0,
+            HeatmapColorScheme::AmberThermal => 1.0,
+            HeatmapColorScheme::OceanContrast => 2.0,
+        };
     }
 
     pub fn set_depth_denom(&mut self, denom: f32) {

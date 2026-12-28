@@ -70,6 +70,29 @@ impl Default for TradeBubbleConfig {
     }
 }
 
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub enum HeatmapColorScheme {
+    #[default]
+    ThemeSemantic,
+    AmberThermal,
+    OceanContrast,
+}
+
+impl HeatmapColorScheme {
+    pub const ALL: [Self; 3] = [Self::ThemeSemantic, Self::AmberThermal, Self::OceanContrast];
+}
+
+impl std::fmt::Display for HeatmapColorScheme {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let label = match self {
+            Self::ThemeSemantic => "Theme Semantic",
+            Self::AmberThermal => "Amber Thermal",
+            Self::OceanContrast => "Ocean Contrast",
+        };
+        f.write_str(label)
+    }
+}
+
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct Config {
     pub trade_size_filter: f32,
@@ -78,6 +101,7 @@ pub struct Config {
     pub trade_bubbles_3d: bool,
     pub coalescing: Option<CoalesceKind>,
     pub iceberg_detector: crate::orderflow::iceberg::IcebergDetectorConfig,
+    pub color_scheme: HeatmapColorScheme,
 }
 
 impl Default for Config {
@@ -89,6 +113,7 @@ impl Default for Config {
             trade_bubbles_3d: false,
             coalescing: Some(CoalesceKind::Average(0.15)),
             iceberg_detector: crate::orderflow::iceberg::IcebergDetectorConfig::default(),
+            color_scheme: HeatmapColorScheme::ThemeSemantic,
         }
     }
 }
@@ -107,6 +132,7 @@ impl Serialize for Config {
             trade_bubbles_3d: bool,
             coalescing: Option<CoalesceKind>,
             iceberg_detector: crate::orderflow::iceberg::IcebergDetectorConfig,
+            color_scheme: HeatmapColorScheme,
         }
 
         // Keep the legacy scale field so an older build still restores volume-scaled
@@ -124,6 +150,7 @@ impl Serialize for Config {
             trade_bubbles_3d: self.trade_bubbles_3d,
             coalescing: self.coalescing,
             iceberg_detector: self.iceberg_detector,
+            color_scheme: self.color_scheme,
         }
         .serialize(serializer)
     }
@@ -153,6 +180,8 @@ impl<'de> Deserialize<'de> for Config {
             coalescing: Option<CoalesceKind>,
             #[serde(default)]
             iceberg_detector: crate::orderflow::iceberg::IcebergDetectorConfig,
+            #[serde(default)]
+            color_scheme: HeatmapColorScheme,
         }
 
         let wire = ConfigWire::deserialize(deserializer)?;
@@ -181,6 +210,7 @@ impl<'de> Deserialize<'de> for Config {
             trade_bubbles_3d: wire.trade_bubbles_3d,
             coalescing: wire.coalescing,
             iceberg_detector: wire.iceberg_detector,
+            color_scheme: wire.color_scheme,
         })
     }
 }
@@ -1192,7 +1222,7 @@ mod depth_tests {
 mod config_tests {
     use super::Config;
 
-    use super::{TradeBubbleConfig, TradeBubbleMode};
+    use super::{HeatmapColorScheme, TradeBubbleConfig, TradeBubbleMode};
 
     #[test]
     fn trade_bubbles_3d_is_backward_compatible_and_persistent() {
@@ -1250,5 +1280,33 @@ mod config_tests {
         assert!(encoded["trade_size_scale"].is_null());
         let decoded: Config = serde_json::from_value(encoded).unwrap();
         assert_eq!(decoded.trade_bubbles, fixed.trade_bubbles);
+    }
+
+    #[test]
+    fn legacy_config_without_color_scheme_defaults_to_theme_semantic() {
+        let legacy: Config = serde_json::from_str(
+            r#"{"trade_size_filter":0.0,"order_size_filter":0.0,"trade_size_scale":100,"coalescing":null}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.color_scheme, HeatmapColorScheme::ThemeSemantic);
+        assert_eq!(
+            Config::default().color_scheme,
+            HeatmapColorScheme::ThemeSemantic
+        );
+    }
+
+    #[test]
+    fn all_color_schemes_round_trip() {
+        for scheme in HeatmapColorScheme::ALL {
+            let configured = Config {
+                color_scheme: scheme,
+                ..Config::default()
+            };
+            let encoded = serde_json::to_value(configured).unwrap();
+            assert_eq!(encoded["color_scheme"], serde_json::json!(scheme));
+            let decoded: Config = serde_json::from_value(encoded).unwrap();
+            assert_eq!(decoded.color_scheme, scheme);
+            assert_eq!(decoded, configured);
+        }
     }
 }

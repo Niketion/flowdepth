@@ -150,6 +150,22 @@ impl CanvasInvalidation {
     }
 }
 
+fn readable_text_on(background: iced::Color, preferred: iced::Color) -> iced::Color {
+    const MIN_CONTRAST: f32 = 4.5;
+
+    if data::config::theme::contrast_ratio(preferred, background) >= MIN_CONTRAST {
+        return preferred;
+    }
+
+    if data::config::theme::contrast_ratio(iced::Color::BLACK, background)
+        >= data::config::theme::contrast_ratio(iced::Color::WHITE, background)
+    {
+        iced::Color::BLACK
+    } else {
+        iced::Color::WHITE
+    }
+}
+
 fn step_center_pos_from_world_y(world_y: f32, row_h: f32) -> f32 {
     (-(world_y) / row_h) - 0.5
 }

@@ -981,30 +981,59 @@ pub struct HeatmapPalette {
 }
 
 impl HeatmapPalette {
-    pub fn from_theme(theme: &iced_core::Theme) -> Self {
-        let palette = theme.palette();
+    pub fn from_theme_and_scheme(
+        theme: &iced_core::Theme,
+        scheme: data::chart::heatmap::HeatmapColorScheme,
+    ) -> Self {
+        use data::chart::heatmap::HeatmapColorScheme;
 
-        let bid = palette.success.strong.color;
-        let bid_linear = Self::srgb_to_linear([bid.r, bid.g, bid.b]);
-
-        let ask = palette.danger.strong.color;
-        let ask_linear = Self::srgb_to_linear([ask.r, ask.g, ask.b]);
-
-        let buy = palette.success.base.color;
-        let buy_linear = Self::srgb_to_linear([buy.r, buy.g, buy.b]);
-        let sell = palette.danger.base.color;
-        let sell_linear = Self::srgb_to_linear([sell.r, sell.g, sell.b]);
-
-        let secondary = palette.secondary.base.color;
-        let secondary_linear = Self::srgb_to_linear([secondary.r, secondary.g, secondary.b]);
-
-        Self {
-            bid_rgb: bid_linear,
-            ask_rgb: ask_linear,
-            buy_rgb: buy_linear,
-            sell_rgb: sell_linear,
-            secondary_rgb: secondary_linear,
+        match scheme {
+            HeatmapColorScheme::ThemeSemantic => {
+                let tokens = crate::style::UiTokens::from_theme(theme);
+                Self {
+                    bid_rgb: Self::color_to_linear(tokens.positive),
+                    ask_rgb: Self::color_to_linear(tokens.negative),
+                    buy_rgb: Self::color_to_linear(tokens.positive),
+                    sell_rgb: Self::color_to_linear(tokens.negative),
+                    secondary_rgb: Self::color_to_linear(tokens.neutral),
+                }
+            }
+            HeatmapColorScheme::AmberThermal => Self::from_srgb_ramps(
+                [0.94, 0.52, 0.13],
+                [0.96, 0.80, 0.36],
+                [0.22, 0.86, 0.94],
+                [0.98, 0.42, 0.56],
+                [0.72, 0.62, 0.46],
+            ),
+            HeatmapColorScheme::OceanContrast => Self::from_srgb_ramps(
+                [0.04, 0.62, 0.68],
+                [0.95, 0.36, 0.56],
+                [0.30, 0.90, 0.95],
+                [1.00, 0.48, 0.64],
+                [0.42, 0.62, 0.70],
+            ),
         }
+    }
+
+    fn from_srgb_ramps(
+        bid: [f32; 3],
+        ask: [f32; 3],
+        buy: [f32; 3],
+        sell: [f32; 3],
+        secondary: [f32; 3],
+    ) -> Self {
+        Self {
+            bid_rgb: Self::srgb_to_linear(bid),
+            ask_rgb: Self::srgb_to_linear(ask),
+            buy_rgb: Self::srgb_to_linear(buy),
+            sell_rgb: Self::srgb_to_linear(sell),
+            secondary_rgb: Self::srgb_to_linear(secondary),
+        }
+    }
+
+    #[inline]
+    fn color_to_linear(color: iced_core::Color) -> [f32; 3] {
+        Self::srgb_to_linear([color.r, color.g, color.b])
     }
 
     #[inline]
@@ -1030,6 +1059,41 @@ impl HeatmapPalette {
 mod upload_tests {
     use super::*;
     use crate::widget::chart::heatmap::scene::{HeatmapUpload, Scene};
+
+    #[test]
+    fn palettes_are_distinct_and_bounded_for_all_color_schemes() {
+        use data::chart::heatmap::HeatmapColorScheme;
+
+        for theme in [iced_core::Theme::Dark, iced_core::Theme::Light] {
+            let palettes: Vec<HeatmapPalette> = HeatmapColorScheme::ALL
+                .into_iter()
+                .map(|scheme| HeatmapPalette::from_theme_and_scheme(&theme, scheme))
+                .collect();
+
+            for palette in &palettes {
+                for rgb in [
+                    palette.bid_rgb,
+                    palette.ask_rgb,
+                    palette.buy_rgb,
+                    palette.sell_rgb,
+                    palette.secondary_rgb,
+                ] {
+                    for channel in rgb {
+                        assert!(channel.is_finite());
+                        assert!((0.0..=1.0).contains(&channel));
+                    }
+                }
+                assert_ne!(palette.bid_rgb, palette.ask_rgb);
+                assert_ne!(palette.buy_rgb, palette.sell_rgb);
+            }
+
+            for i in 0..palettes.len() {
+                for j in (i + 1)..palettes.len() {
+                    assert_ne!(palettes[i], palettes[j]);
+                }
+            }
+        }
+    }
 
     #[test]
     fn skipped_draw_keeps_the_full_upload_and_subsequent_dirty_columns() {

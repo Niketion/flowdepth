@@ -83,19 +83,37 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     let a = alpha_min + t * (alpha_max - alpha_min);
+    let scheme = u32(round(params.depth.w));
 
-    // Viridis approximation
-    let c0 = vec3<f32>(0.2777273272234177, 0.005407344544966578, 0.3340998053353061);
-    let c1 = vec3<f32>(0.1050930431085774, 1.404613529898575, 1.384590162594685);
-    let c2 = vec3<f32>(-0.3308618287255563, 0.214847559468213, 0.09509516302823659);
-    let c3 = vec3<f32>(-4.634230498983486, -5.799100973351585, -19.33244095627987);
-    let c4 = vec3<f32>(6.228269936347081, 14.17993336680509, 56.69055260068105);
-    let c5 = vec3<f32>(4.776384997670288, -13.74514537774601, -65.35303263337234);
-    let c6 = vec3<f32>(-5.435455855934631, 4.645852612178535, 26.3124352495832);
+    var color: vec3<f32>;
+    if (scheme == 1u) {
+        // AmberThermal: obsidian -> amber -> luminous gold, linear RGB.
+        let ember = vec3<f32>(0.035, 0.012, 0.004);
+        let amber = vec3<f32>(0.90, 0.32, 0.02);
+        let gold = vec3<f32>(1.0, 0.78, 0.24);
+        let warm = mix(ember, amber, smoothstep(0.0, 0.55, t));
+        color = mix(warm, gold, smoothstep(0.50, 1.0, t));
+    } else if (scheme == 2u) {
+        // OceanContrast: side-weighted bid/ask resting liquidity, boosted by intensity.
+        let bid_weight = bid_qty / max(total_qty, 1e-12);
+        let ask_weight = ask_qty / max(total_qty, 1e-12);
+        let side_color = params.bid_rgb.xyz * bid_weight + params.ask_rgb.xyz * ask_weight;
+        let boost = 0.40 + 0.85 * smoothstep(0.0, 1.0, t);
+        color = clamp(side_color * boost, vec3<f32>(0.0), vec3<f32>(1.0));
+    } else {
+        // ThemeSemantic: existing Viridis approximation.
+        let c0 = vec3<f32>(0.2777273272234177, 0.005407344544966578, 0.3340998053353061);
+        let c1 = vec3<f32>(0.1050930431085774, 1.404613529898575, 1.384590162594685);
+        let c2 = vec3<f32>(-0.3308618287255563, 0.214847559468213, 0.09509516302823659);
+        let c3 = vec3<f32>(-4.634230498983486, -5.799100973351585, -19.33244095627987);
+        let c4 = vec3<f32>(6.228269936347081, 14.17993336680509, 56.69055260068105);
+        let c5 = vec3<f32>(4.776384997670288, -13.74514537774601, -65.35303263337234);
+        let c6 = vec3<f32>(-5.435455855934631, 4.645852612178535, 26.3124352495832);
 
-    let color = c0 + t * (c1 + t * (c2 + t * (c3 + t * (c4 + t * (c5 + t * c6)))));
-    let clamped_color = clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
+        let viridis = c0 + t * (c1 + t * (c2 + t * (c3 + t * (c4 + t * (c5 + t * c6)))));
+        color = clamp(viridis, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
 
     let fade = fade_factor(world.x);
-    return vec4<f32>(clamped_color * a * fade, a * fade);
+    return vec4<f32>(color * a * fade, a * fade);
 }
