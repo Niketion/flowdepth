@@ -129,9 +129,10 @@ fn main() {
 }
 
 struct Flowsurface {
-    main_window: window::Window,
-    sidebar: dashboard::Sidebar,
-    layout_manager: LayoutManager,
+    window: app::state::WindowState,
+    #[cfg(target_os = "windows")]
+    docking: app::state::DockingState,
+    workspace: app::state::WorkspaceState,
     theme_editor: ThemeEditor,
     network_editor: NetworkEditor,
     network_config: data::Network,
@@ -140,11 +141,8 @@ struct Flowsurface {
     audio_stream: AudioStream,
     confirm_dialog: Option<screen::ConfirmDialog<Message>>,
     startup_warning: Option<StartupWarning>,
-    save_state_enabled: bool,
     settings: modal::settings::Settings,
-    theme: data::Theme,
     notifications: Notifications,
-    windowing_mode: WindowingMode,
     market_connectivity: market_service::MarketConnectivity,
     iceberg_detectors: connector::iceberg::IcebergDetectorRegistry,
     debug_terminal: debug_terminal::State,
@@ -153,18 +151,6 @@ struct Flowsurface {
     quantwheel_gex_client: Option<exchange::options::quantwheel::QuantWheelGexClient>,
     derive_options_client: Option<exchange::options::derive::DeriveOptionsClient>,
     gex_monitor_client: Option<exchange::options::gex_monitor::GexMonitorClient>,
-    startup_loading: StartupLoading,
-    startup_main_window_target: StartupMainWindowTarget,
-    closing_startup_window: Option<window::Id>,
-    #[cfg(target_os = "windows")]
-    closing_main_window: bool,
-    #[cfg(target_os = "windows")]
-    pending_docks: HashMap<window::Id, PendingDock>,
-    #[cfg(target_os = "windows")]
-    retry_docks:
-        HashMap<(uuid::Uuid, window::docking::peer::Remote), Arc<window::docking::peer::Offer>>,
-    #[cfg(target_os = "windows")]
-    dock_receipts: window::docking::peer::Receipts,
 }
 
 #[cfg(target_os = "windows")]
@@ -461,26 +447,37 @@ impl Flowsurface {
         }
 
         let mut state = Self {
-            main_window: window::Window::new(main_window_id),
-            layout_manager: saved_state.layout_manager,
+            window: app::state::WindowState {
+                main_window: window::Window::new(main_window_id),
+                windowing_mode,
+                startup_loading: StartupLoading::new(),
+                startup_main_window_target,
+                closing_startup_window: None,
+                #[cfg(target_os = "windows")]
+                closing_main_window: false,
+            },
+            #[cfg(target_os = "windows")]
+            docking: app::state::DockingState::default(),
+            workspace: app::state::WorkspaceState {
+                layout_manager: saved_state.layout_manager,
+                sidebar,
+                save_state_enabled,
+                theme: saved_state.theme,
+            },
             theme_editor: ThemeEditor::new(saved_state.custom_theme),
             audio_stream,
-            sidebar,
             data_sources,
             confirm_dialog: None,
             startup_warning,
-            save_state_enabled,
             settings: modal::settings::Settings {
                 timezone: saved_state.timezone,
                 ui_scale_factor: saved_state.scale_factor,
                 volume_size_unit: saved_state.volume_size_unit,
             },
-            theme: saved_state.theme,
             notifications: Notifications::new(),
             network_config: saved_state.network.clone(),
             running_network_config: saved_state.network.clone(),
             network_editor: NetworkEditor::new(&saved_state.network),
-            windowing_mode,
             market_connectivity: market_service::MarketConnectivity::new(),
             iceberg_detectors: connector::iceberg::IcebergDetectorRegistry::default(),
             debug_terminal: debug_terminal::State::new(saved_state.debug_terminal_enabled),
@@ -489,17 +486,6 @@ impl Flowsurface {
             quantwheel_gex_client,
             derive_options_client,
             gex_monitor_client,
-            startup_loading: StartupLoading::new(),
-            startup_main_window_target,
-            closing_startup_window: None,
-            #[cfg(target_os = "windows")]
-            closing_main_window: false,
-            #[cfg(target_os = "windows")]
-            pending_docks: HashMap::new(),
-            #[cfg(target_os = "windows")]
-            retry_docks: HashMap::new(),
-            #[cfg(target_os = "windows")]
-            dock_receipts: window::docking::peer::Receipts::default(),
         };
 
         if let Some(err) = audio_init_err {
@@ -534,16 +520,18 @@ impl Flowsurface {
             Some(StartupWarning::SavedStateCorrupt { .. }) | None => {}
         }
 
-        if state.layout_manager.layouts.is_empty() {
+        if state.workspace.layout_manager.layouts.is_empty() {
             log::error!("No layouts available after loading state; creating a default layout");
-            state.layout_manager = LayoutManager::new();
+            state.workspace.layout_manager = LayoutManager::new();
         }
 
         let active_layout_id = state
+            .workspace
             .layout_manager
             .active_layout_id()
             .or_else(|| {
                 state
+                    .workspace
                     .layout_manager
                     .layouts
                     .first()
@@ -552,7 +540,11 @@ impl Flowsurface {
             .map(|layout| layout.unique);
 
         let load_layout = active_layout_id
-            .map(|uid| state.load_layout(uid, main_window_id))
+            .map(|uid| {
+                state
+                    .workspace
+                    .load_layout(&state.window, uid, main_window_id)
+            })
             .unwrap_or_else(|| {
                 log::error!("No active layout could be selected at startup");
                 Task::none()
@@ -591,7 +583,7 @@ impl Flowsurface {
                 self.gex_coordinator.reconnect();
 
                 let data_sources = Arc::clone(&self.data_sources);
-                let main_window_id = self.main_window.id;
+                let main_window_id = self.window.main_window.id;
                 let reconnect_time = exchange::UnixMs::now();
                 self.active_dashboard_mut()
                     .execute_reconnect_backfill(&data_sources, main_window_id, reconnect_time)
@@ -632,37 +624,114 @@ impl Flowsurface {
             Message::DeriveTradesFetchCompleted(completion) => {
                 app::market_events::handle_derive_trades_fetch_completed(self, completion)
             }
-            Message::WindowEvent(event) => app::layout_window::handle_window_event(self, event),
+            Message::WindowEvent(event) => app::layout_window::handle_window_event(
+                &mut self.window,
+                #[cfg(target_os = "windows")]
+                &mut self.docking,
+                &mut self.workspace,
+                &mut self.debug_terminal,
+                event,
+            ),
             #[cfg(target_os = "windows")]
-            Message::DockPopout(drop) => app::layout_window::handle_dock_popout(self, drop),
+            Message::DockPopout(drop) => app::layout_window::handle_dock_popout(
+                &self.window,
+                &mut self.docking,
+                &mut self.workspace,
+                drop,
+            ),
             #[cfg(target_os = "windows")]
-            Message::DockPeerOffer(offer) => {
-                app::layout_window::handle_dock_peer_offer(self, offer)
-            }
+            Message::DockPeerOffer(offer) => app::layout_window::handle_dock_peer_offer(
+                &self.window,
+                &mut self.docking,
+                &mut self.workspace,
+                self.confirm_dialog.as_ref(),
+                offer,
+            ),
             #[cfg(target_os = "windows")]
-            Message::DockPeerResult(window, result) => {
-                app::layout_window::handle_dock_peer_result(self, window, result)
-            }
-            Message::ExitRequested(windows) => {
-                app::layout_window::handle_exit_requested(self, windows)
-            }
+            Message::DockPeerResult(window, result) => app::layout_window::handle_dock_peer_result(
+                &self.window,
+                &mut self.docking,
+                &mut self.workspace,
+                &mut self.notifications,
+                window,
+                result,
+            ),
+            Message::ExitRequested(windows) => app::layout_window::handle_exit_requested(
+                app::layout_window::SaveStateContext {
+                    workspace: &mut self.workspace,
+                    main_window: self.window.main_window.id,
+                    audio_stream: &self.audio_stream,
+                    theme_editor: &self.theme_editor,
+                    settings: &self.settings,
+                    network_config: &self.network_config,
+                    debug_terminal: &self.debug_terminal,
+                    gex_coordinator: &mut self.gex_coordinator,
+                },
+                windows,
+            ),
             Message::SaveStateRequested(windows) => {
-                app::layout_window::handle_save_state_requested(self, windows)
+                app::layout_window::handle_save_state_requested(
+                    app::layout_window::SaveStateContext {
+                        workspace: &mut self.workspace,
+                        main_window: self.window.main_window.id,
+                        audio_stream: &self.audio_stream,
+                        theme_editor: &self.theme_editor,
+                        settings: &self.settings,
+                        network_config: &self.network_config,
+                        debug_terminal: &self.debug_terminal,
+                        gex_coordinator: &mut self.gex_coordinator,
+                    },
+                    windows,
+                )
             }
             Message::RestartRequested(windows) => {
-                app::layout_window::handle_restart_requested(self, windows)
+                let outcome = app::layout_window::handle_restart_requested(
+                    app::layout_window::SaveStateContext {
+                        workspace: &mut self.workspace,
+                        main_window: self.window.main_window.id,
+                        audio_stream: &self.audio_stream,
+                        theme_editor: &self.theme_editor,
+                        settings: &self.settings,
+                        network_config: &self.network_config,
+                        debug_terminal: &self.debug_terminal,
+                        gex_coordinator: &mut self.gex_coordinator,
+                    },
+                    &mut self.confirm_dialog,
+                    windows,
+                );
+                match outcome {
+                    app::layout_window::RestartOutcome::Handled(task) => task,
+                    app::layout_window::RestartOutcome::Restart => self.restart(),
+                }
             }
-            Message::GoBack => app::layout_window::handle_go_back(self),
-            Message::ThemeSelected(theme) => app::layout_window::handle_theme_selected(self, theme),
+            Message::GoBack => app::layout_window::handle_go_back(
+                &mut self.workspace,
+                &mut self.confirm_dialog,
+                self.window.main_window.id,
+            ),
+            Message::ThemeSelected(theme) => app::layout_window::handle_theme_selected(
+                &mut self.workspace,
+                self.window.main_window.id,
+                theme,
+            ),
             Message::Dashboard { layout_id, event } => {
-                app::layout_window::handle_dashboard_message(self, layout_id, event)
+                app::layout_window::handle_dashboard_message(
+                    &self.window,
+                    #[cfg(target_os = "windows")]
+                    &self.docking,
+                    &mut self.workspace,
+                    &self.data_sources,
+                    &mut self.notifications,
+                    layout_id,
+                    event,
+                )
             }
             Message::RemoveNotification(index) => {
                 self.notifications.remove(index);
                 Task::none()
             }
             Message::StartupContinueWithDefault => {
-                self.save_state_enabled = true;
+                self.workspace.save_state_enabled = true;
                 self.startup_warning = None;
                 self.notifications.push(Toast::warn(
                     "Default layout is active. The next save will overwrite saved-state.json; the backup remains available.",
@@ -670,7 +739,7 @@ impl Flowsurface {
                 Task::none()
             }
             Message::StartupExitWithoutOverwrite => {
-                self.save_state_enabled = false;
+                self.workspace.save_state_enabled = false;
                 connector::persistent_cache::shutdown_market_cache_worker(
                     connector::persistent_cache::CACHE_WORKER_SHUTDOWN_TIMEOUT,
                 );
@@ -683,11 +752,11 @@ impl Flowsurface {
                 Task::none()
             }
             Message::SetMetadataCaching(enabled) => {
-                self.sidebar.set_cache_enabled(enabled);
+                self.workspace.sidebar.set_cache_enabled(enabled);
                 Task::none()
             }
             Message::RefreshMetadata => {
-                if let Some(task) = self.sidebar.force_refresh_metadata() {
+                if let Some(task) = self.workspace.sidebar.force_refresh_metadata() {
                     task.map(Message::Sidebar)
                 } else {
                     Task::none()
@@ -711,12 +780,19 @@ impl Flowsurface {
                 self.confirm_dialog = dialog;
                 Task::none()
             }
-            Message::Layouts(message) => app::layout_window::handle_layouts(self, message),
-            Message::TemplateImported(result) => {
-                app::layout_window::handle_template_imported(self, result)
-            }
+            Message::Layouts(message) => app::layout_window::handle_layouts(
+                &self.window,
+                &mut self.workspace,
+                &mut self.notifications,
+                message,
+            ),
+            Message::TemplateImported(result) => app::layout_window::handle_template_imported(
+                &mut self.workspace,
+                &mut self.notifications,
+                result,
+            ),
             Message::TemplateExported(result) => {
-                app::layout_window::handle_template_exported(self, result)
+                app::layout_window::handle_template_exported(&mut self.notifications, result)
             }
             Message::AudioStream(message) => app::modals::handle_audio_stream(self, message),
             Message::DataFolderRequested => app::modals::handle_data_folder_requested(self),
@@ -725,7 +801,13 @@ impl Flowsurface {
             Message::NetworkEditor(msg) => app::modals::handle_network_editor(self, msg),
             Message::Sidebar(message) => app::modals::handle_sidebar(self, message),
             Message::ApplyVolumeSizeUnit(pref) => {
-                app::layout_window::handle_apply_volume_size_unit(self, pref)
+                app::layout_window::handle_apply_volume_size_unit(
+                    &self.workspace,
+                    self.window.main_window.id,
+                    &mut self.settings,
+                    &mut self.confirm_dialog,
+                    pref,
+                )
             }
         }
     }
@@ -733,26 +815,26 @@ impl Flowsurface {
     fn startup_dependencies_ready(&self) -> bool {
         let mut dashboard = self
             .active_dashboard()
-            .startup_load_status(self.main_window.id);
+            .startup_load_status(self.window.main_window.id);
         if self.deribit_options_client.is_none() {
             dashboard.loading_gex = 0;
         }
 
-        !self.sidebar.is_metadata_loading()
+        !self.workspace.sidebar.is_metadata_loading()
             && dashboard.is_ready()
             && self.market_connectivity.is_online()
     }
 
     fn startup_view_state(&self) -> StartupViewState {
-        let (metadata_loaded, metadata_total) = self.sidebar.metadata_loading_progress();
+        let (metadata_loaded, metadata_total) = self.workspace.sidebar.metadata_loading_progress();
         let mut dashboard = self
             .active_dashboard()
-            .startup_load_status(self.main_window.id);
+            .startup_load_status(self.window.main_window.id);
         if self.deribit_options_client.is_none() {
             dashboard.loading_gex = 0;
         }
 
-        if self.sidebar.is_metadata_loading() {
+        if self.workspace.sidebar.is_metadata_loading() {
             let ratio = if metadata_total == 0 {
                 0.0
             } else {
@@ -880,12 +962,12 @@ impl Flowsurface {
     }
 
     fn view(&self, id: window::Id) -> Element<'_, Message> {
-        if self.closing_startup_window == Some(id) {
+        if self.window.closing_startup_window == Some(id) {
             return self.startup_loading_view();
         }
 
-        if self.startup_loading.is_active() {
-            if id == self.main_window.id {
+        if self.window.startup_loading.is_active() {
+            if id == self.window.main_window.id {
                 return self.startup_loading_view();
             }
 
@@ -902,12 +984,13 @@ impl Flowsurface {
         }
 
         let dashboard = self.active_dashboard();
-        let sidebar_pos = self.sidebar.position();
+        let sidebar_pos = self.workspace.sidebar.position();
 
-        let tickers_table = &self.sidebar.tickers_table;
+        let tickers_table = &self.workspace.sidebar.tickers_table;
 
-        let content = if id == self.main_window.id {
+        let content = if id == self.window.main_window.id {
             let sidebar_view = self
+                .workspace
                 .sidebar
                 .view(
                     self.audio_stream.volume(),
@@ -919,17 +1002,17 @@ impl Flowsurface {
 
             let dashboard_view = dashboard
                 .view(
-                    &self.main_window,
+                    &self.window.main_window,
                     tickers_table,
                     self.settings.timezone,
-                    self.windowing_mode.allows_native_popout(),
+                    self.window.windowing_mode.allows_native_popout(),
                 )
                 .map(move |msg| Message::Dashboard {
                     layout_id: None,
                     event: msg,
                 });
             #[cfg(target_os = "windows")]
-            let dashboard_view = if !self.windowing_mode.allows_native_popout() {
+            let dashboard_view = if !self.window.windowing_mode.allows_native_popout() {
                 dashboard_view
             } else {
                 let minimum = self
@@ -941,7 +1024,11 @@ impl Flowsurface {
                     .push(
                         iced::widget::canvas(window::docking::Measure {
                             id,
-                            layout: self.layout_manager.active_layout_id().map(|id| id.unique),
+                            layout: self
+                                .workspace
+                                .layout_manager
+                                .active_layout_id()
+                                .map(|id| id.unique),
                             minimum,
                             zoom: f64::from(self.scale_factor(id)),
                         })
@@ -998,7 +1085,7 @@ impl Flowsurface {
                 base.into()
             };
 
-            if let Some(menu) = self.sidebar.active_menu() {
+            if let Some(menu) = self.workspace.sidebar.active_menu() {
                 self.view_with_modal(base_with_debug, dashboard, menu)
             } else {
                 base_with_debug
@@ -1008,10 +1095,10 @@ impl Flowsurface {
                 dashboard
                     .view_window(
                         id,
-                        &self.main_window,
+                        &self.window.main_window,
                         tickers_table,
                         self.settings.timezone,
-                        self.windowing_mode.allows_native_popout(),
+                        self.window.windowing_mode.allows_native_popout(),
                     )
                     .map(move |msg| Message::Dashboard {
                         layout_id: None,
@@ -1154,7 +1241,7 @@ impl Flowsurface {
     }
 
     fn theme(&self, _window: window::Id) -> iced_core::Theme {
-        self.theme.clone().into()
+        self.workspace.theme.clone().into()
     }
 
     fn title(&self, _window: window::Id) -> String {
@@ -1162,7 +1249,7 @@ impl Flowsurface {
             return "Flowsurface Debug Terminal".to_string();
         }
 
-        if let Some(id) = self.layout_manager.active_layout_id() {
+        if let Some(id) = self.workspace.layout_manager.active_layout_id() {
             format!("Flowsurface [{}]", id.name)
         } else {
             "Flowsurface".to_string()
@@ -1175,20 +1262,24 @@ impl Flowsurface {
 
     fn subscription(&self) -> Subscription<Message> {
         let window_events = window::events().map(Message::WindowEvent);
-        let sidebar = self.sidebar.subscription().map(Message::Sidebar);
+        let sidebar = self.workspace.sidebar.subscription().map(Message::Sidebar);
 
         let exchange_streams = self
             .active_dashboard()
             .market_subscriptions(&self.data_sources.exchange, |ticker| {
-                self.sidebar.ticker_info(ticker)
+                self.workspace.sidebar.ticker_info(ticker)
             })
             .map(Message::MarketWsEvent);
 
-        let layout_id = self.layout_manager.active_layout_id().map(|id| id.unique);
+        let layout_id = self
+            .workspace
+            .layout_manager
+            .active_layout_id()
+            .map(|id| id.unique);
         let news = self
             .active_dashboard()
             .news_subscriptions(
-                self.main_window.id,
+                self.window.main_window.id,
                 self.running_network_config.proxy.as_ref(),
             )
             .with(layout_id)
@@ -1240,7 +1331,8 @@ impl Flowsurface {
             debug_terminal,
             hotkeys,
             #[cfg(target_os = "windows")]
-            if self.windowing_mode.allows_native_popout() && !self.closing_main_window {
+            if self.window.windowing_mode.allows_native_popout() && !self.window.closing_main_window
+            {
                 window::docking::peer::listen().map(Message::DockPeerOffer)
             } else {
                 Subscription::none()
@@ -1250,91 +1342,43 @@ impl Flowsurface {
 
     #[cfg(target_os = "windows")]
     fn dock_receiver_active(&self) -> bool {
-        self.windowing_mode.allows_native_popout()
-            && !self.closing_main_window
-            && !self.startup_loading.is_active()
-            && self.sidebar.active_menu().is_none()
-            && self.confirm_dialog.is_none()
-    }
-
-    fn debug_window_label(&self, id: window::Id) -> &'static str {
-        if id == self.main_window.id {
-            "main"
-        } else if self.debug_terminal.is_window(id) {
-            "debug_terminal"
-        } else if self.active_dashboard().popout.contains_key(&id) {
-            "popout"
-        } else {
-            "unknown"
-        }
+        app::layout_window::dock_receiver_active(
+            &self.window,
+            &self.workspace,
+            self.confirm_dialog.as_ref(),
+        )
     }
 
     fn active_dashboard(&self) -> &Dashboard {
-        let active_layout = self
-            .layout_manager
-            .active_layout_id()
-            .expect("No active layout");
-        self.layout_manager
-            .get(active_layout.unique)
-            .map(|layout| &layout.dashboard)
-            .expect("No active dashboard")
+        self.workspace.active_dashboard()
     }
 
     fn active_dashboard_mut(&mut self) -> &mut Dashboard {
-        let active_layout = self
-            .layout_manager
-            .active_layout_id()
-            .expect("No active layout");
-        self.layout_manager
-            .get_mut(active_layout.unique)
-            .map(|layout| &mut layout.dashboard)
-            .expect("No active dashboard")
+        self.workspace.active_dashboard_mut()
     }
 
     fn sync_gex_dashboard(&mut self, now: exchange::UnixMs) {
         let coordinator = &mut self.gex_coordinator;
-        for dashboard in self.layout_manager.iter_dashboards_mut() {
+        for dashboard in self.workspace.layout_manager.iter_dashboards_mut() {
             dashboard.sync_gex(coordinator, now);
         }
     }
 
-    fn load_layout(&mut self, layout_uid: uuid::Uuid, main_window: window::Id) -> Task<Message> {
-        if let Err(err) = self.layout_manager.set_active_layout(layout_uid) {
-            log::error!("Failed to set active layout: {}", err);
-            return Task::none();
-        }
-
-        self.layout_manager
-            .park_inactive_layouts(layout_uid, main_window);
-
-        let windowing_mode = self.windowing_mode;
-        let open_native_popouts = !self.startup_loading.is_active();
-        self.layout_manager
-            .get_mut(layout_uid)
-            .map(|layout| {
-                layout
-                    .dashboard
-                    .load_layout(main_window, windowing_mode, open_native_popouts)
-                    .map(move |msg| Message::Dashboard {
-                        layout_id: Some(layout_uid),
-                        event: msg,
-                    })
-            })
-            .unwrap_or_else(|| {
-                log::error!("Active layout missing after selection: {}", layout_uid);
-                Task::none()
-            })
-    }
-
     fn open_startup_popouts(&mut self) -> Task<Message> {
-        if !self.windowing_mode.allows_native_popout() {
+        if !self.window.windowing_mode.allows_native_popout() {
             return Task::none();
         }
-        let Some(layout_id) = self.layout_manager.active_layout_id().map(|id| id.unique) else {
+        let Some(layout_id) = self
+            .workspace
+            .layout_manager
+            .active_layout_id()
+            .map(|id| id.unique)
+        else {
             return Task::none();
         };
 
-        self.layout_manager
+        self.workspace
+            .layout_manager
             .get_mut(layout_id)
             .map(|layout| {
                 layout
@@ -1349,8 +1393,8 @@ impl Flowsurface {
     }
 
     fn open_main_dashboard_window(&mut self) -> Task<Message> {
-        let old_window = self.main_window.id;
-        let target = self.startup_main_window_target;
+        let old_window = self.window.main_window.id;
+        let target = self.window.startup_main_window_target;
         let config = window::Settings {
             size: target.size,
             position: target.position,
@@ -1358,8 +1402,8 @@ impl Flowsurface {
             ..window::settings()
         };
         let (new_window, open) = window::open(config);
-        self.closing_startup_window = Some(old_window);
-        self.main_window = window::Window::new(new_window);
+        self.window.closing_startup_window = Some(old_window);
+        self.window.main_window = window::Window::new(new_window);
 
         #[cfg(target_os = "windows")]
         let open = open.then(window::docking::register_main);
@@ -1374,14 +1418,14 @@ impl Flowsurface {
         dashboard: &'a Dashboard,
         menu: sidebar::Menu,
     ) -> Element<'a, Message> {
-        let sidebar_pos = self.sidebar.position();
+        let sidebar_pos = self.workspace.sidebar.position();
 
         match menu {
             sidebar::Menu::Settings => {
                 let settings_modal = self.settings.view(
-                    &self.theme.0,
+                    &self.workspace.theme.0,
                     self.theme_editor.custom_theme.as_ref(),
-                    &self.sidebar,
+                    &self.workspace.sidebar,
                     self.debug_terminal.enabled(),
                 );
                 let (align_x, padding) = match sidebar_pos {
@@ -1414,11 +1458,12 @@ impl Flowsurface {
             sidebar::Menu::Layout => {
                 let manage_layout_modal = {
                     container(
-                        self.layout_manager
-                            .view(&self.sidebar.tickers_table)
+                        self.workspace
+                            .layout_manager
+                            .view(&self.workspace.sidebar.tickers_table)
                             .map(Message::Layouts),
                     )
-                    .width(if self.layout_manager.is_selecting_market() {
+                    .width(if self.workspace.layout_manager.is_selecting_market() {
                         420
                     } else {
                         260
@@ -1476,7 +1521,7 @@ impl Flowsurface {
 
                 let trade_streams_list = dashboard
                     .streams
-                    .trade_streams(None, |ticker| self.sidebar.ticker_info(ticker));
+                    .trade_streams(None, |ticker| self.workspace.sidebar.ticker_info(ticker));
 
                 dashboard_modal(
                     base,
@@ -1498,7 +1543,7 @@ impl Flowsurface {
                 dashboard_modal(
                     base,
                     self.theme_editor
-                        .view(&self.theme.0)
+                        .view(&self.workspace.theme.0)
                         .map(Message::ThemeEditor),
                     Message::Sidebar(dashboard::sidebar::Message::ToggleSidebarMenu(None)),
                     padding,
@@ -1543,79 +1588,13 @@ impl Flowsurface {
         }
     }
 
-    fn save_state_to_disk(&mut self, windows: &HashMap<window::Id, WindowSpec>) {
-        self.active_dashboard_mut()
-            .popout
-            .iter_mut()
-            .for_each(|(id, (_, window_spec))| {
-                if let Some(new_window_spec) = windows.get(id) {
-                    *window_spec = *new_window_spec;
-                }
-            });
-
-        self.sidebar.sync_tickers_table_settings();
-
-        let mut ser_layouts = vec![];
-        for layout in &self.layout_manager.layouts {
-            if let Some(layout) = self.layout_manager.get(layout.id.unique) {
-                let serialized_dashboard = data::Dashboard::from(&layout.dashboard);
-                ser_layouts.push(data::Layout {
-                    name: layout.id.name.clone(),
-                    dashboard: serialized_dashboard,
-                });
-            }
-        }
-
-        let layouts = data::Layouts {
-            layouts: ser_layouts,
-            active_layout: self
-                .layout_manager
-                .active_layout_id()
-                .map(|layout| layout.name.to_string())
-                .clone(),
-        };
-
-        let main_window_spec = windows
-            .iter()
-            .find(|(id, _)| **id == self.main_window.id)
-            .map(|(_, spec)| *spec);
-
-        let audio_cfg = data::AudioStream::from(&self.audio_stream);
-
-        let state = data::State::from_parts(
-            layouts,
-            self.theme.clone(),
-            self.theme_editor.custom_theme.clone().map(data::Theme),
-            main_window_spec,
-            self.settings.timezone,
-            self.sidebar.state.clone(),
-            self.settings.ui_scale_factor,
-            audio_cfg,
-            self.network_config.for_persistence(),
-            self.settings.volume_size_unit,
-            self.debug_terminal.enabled(),
-            self.sidebar.cache_enabled(),
-        );
-
-        match data::save_saved_state_atomic(&state) {
-            Ok(()) => {
-                log::info!("Persisted state to {}", data::SAVED_STATE_PATH);
-            }
-            Err(e) => {
-                log::error!("SAVED_STATE SaveFailed | error={e}");
-            }
-        }
-
-        self.sidebar.persist_metadata_cache();
-    }
-
     fn restart(&mut self) -> Task<Message> {
-        let mut windows_to_close: Vec<window::Id> = if self.startup_loading.is_active() {
+        let mut windows_to_close: Vec<window::Id> = if self.window.startup_loading.is_active() {
             Vec::new()
         } else {
             self.active_dashboard().popout.keys().copied().collect()
         };
-        windows_to_close.push(self.main_window.id);
+        windows_to_close.push(self.window.main_window.id);
 
         let close_windows = Task::batch(
             windows_to_close

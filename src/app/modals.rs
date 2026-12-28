@@ -38,10 +38,11 @@ pub(crate) fn handle_invalidate_market_data_cache_completed(
 ) -> Task<Message> {
     match result {
         Ok(()) => {
-            app.layout_manager
+            app.workspace
+                .layout_manager
                 .iter_dashboards_mut()
                 .for_each(|dashboard| {
-                    dashboard.invalidate_market_data_cache(&app.main_window);
+                    dashboard.invalidate_market_data_cache(&app.window.main_window);
                 });
             app.notifications.push(Toast::info(
                 "Market-data cache cleared. Charts are rebuilding from newest to oldest."
@@ -60,7 +61,7 @@ pub(crate) fn handle_invalidate_market_data_cache_completed(
 
 pub(crate) fn handle_toggle_debug_terminal(app: &mut Flowsurface, enabled: bool) -> Task<Message> {
     app.debug_terminal
-        .toggle(enabled, app.windowing_mode)
+        .toggle(enabled, app.window.windowing_mode)
         .map(Message::DebugTerminal)
 }
 
@@ -123,16 +124,20 @@ pub(crate) fn handle_theme_editor(
     app: &mut Flowsurface,
     msg: modal::theme_editor::Message,
 ) -> Task<Message> {
-    let action = app.theme_editor.update(msg, &app.theme.clone().into());
+    let action = app
+        .theme_editor
+        .update(msg, &app.workspace.theme.clone().into());
 
     match action {
         Some(modal::theme_editor::Action::Exit) => {
-            app.sidebar.set_menu(Some(sidebar::Menu::Settings));
+            app.workspace
+                .sidebar
+                .set_menu(Some(sidebar::Menu::Settings));
         }
         Some(modal::theme_editor::Action::UpdateTheme(theme)) => {
-            app.theme = data::Theme(theme.clone());
+            app.workspace.theme = data::Theme(theme.clone());
 
-            let main_window = app.main_window.id;
+            let main_window = app.window.main_window.id;
             app.active_dashboard_mut()
                 .theme_updated(main_window, &theme);
         }
@@ -167,7 +172,7 @@ pub(crate) fn handle_network_editor(
                     .with_confirm_btn_text("Restart now".to_string())
                 });
 
-            let main_window = app.main_window.id;
+            let main_window = app.window.main_window.id;
             let dashboard = app.active_dashboard_mut();
 
             let mut active_windows = dashboard
@@ -206,7 +211,7 @@ pub(crate) fn handle_network_editor(
                     .with_confirm_btn_text("Restart now".to_string())
                 });
 
-            let main_window = app.main_window.id;
+            let main_window = app.window.main_window.id;
             let mut active_windows = app
                 .active_dashboard()
                 .popout
@@ -280,7 +285,9 @@ pub(crate) fn handle_network_editor(
             app.gex_coordinator.reconnect();
         }
         Some(network_editor::Action::Exit) => {
-            app.sidebar.set_menu(Some(sidebar::Menu::Settings));
+            app.workspace
+                .sidebar
+                .set_menu(Some(sidebar::Menu::Settings));
         }
         None => {}
     }
@@ -291,7 +298,7 @@ pub(crate) fn handle_sidebar(
     app: &mut Flowsurface,
     message: crate::screen::dashboard::sidebar::Message,
 ) -> Task<Message> {
-    let (task, action) = app.sidebar.update(message);
+    let (task, action) = app.workspace.sidebar.update(message);
 
     match action {
         Some(crate::screen::dashboard::sidebar::Action::MenuChanged(Some(
@@ -302,7 +309,7 @@ pub(crate) fn handle_sidebar(
         Some(crate::screen::dashboard::sidebar::Action::MenuChanged(_)) => {}
         Some(crate::screen::dashboard::sidebar::Action::AddViewSelected(kind)) => {
             let handles = app.data_sources.exchange.clone();
-            let main_window = app.main_window.id;
+            let main_window = app.window.main_window.id;
             return app
                 .active_dashboard_mut()
                 .add_view(&handles, main_window, kind)
@@ -312,7 +319,7 @@ pub(crate) fn handle_sidebar(
                 });
         }
         Some(crate::screen::dashboard::sidebar::Action::TickerSelected(ticker_info, content)) => {
-            let main_window_id = app.main_window.id;
+            let main_window_id = app.window.main_window.id;
             let handles = app.data_sources.exchange.clone();
 
             let task = {
@@ -341,8 +348,8 @@ pub(crate) fn handle_sidebar(
             app.notifications.push(Toast::error(err.to_string()));
         }
         Some(crate::screen::dashboard::sidebar::Action::MetadataUpdated) => {
-            let main_window = app.main_window.id;
-            for dashboard in app.layout_manager.iter_dashboards_mut() {
+            let main_window = app.window.main_window.id;
+            for dashboard in app.workspace.layout_manager.iter_dashboards_mut() {
                 dashboard.refresh_market_streams_after_metadata_update(main_window);
             }
         }

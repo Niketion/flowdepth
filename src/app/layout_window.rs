@@ -4,41 +4,156 @@ use std::collections::HashMap;
 #[cfg(target_os = "windows")]
 use std::sync::Arc;
 
+#[cfg(target_os = "windows")]
+use crate::app::state::DockingState;
+use crate::app::state::{WindowState, WorkspaceState};
 use crate::{
-    Flowsurface, LayoutId, Message, layout, modal, power_guard, screen::dashboard,
-    template_file_name, widget::toast::Toast, window,
+    LayoutId, Message, connector, debug_terminal, layout, modal,
+    notify::Notifications,
+    power_guard,
+    screen::{self, dashboard},
+    template_file_name,
+    widget::toast::Toast,
+    window,
 };
 use data::layout::WindowSpec;
 use iced::Task;
 
-pub(crate) fn handle_window_event(app: &mut Flowsurface, event: window::Event) -> Task<Message> {
+pub(crate) struct SaveStateContext<'a> {
+    pub(crate) workspace: &'a mut WorkspaceState,
+    pub(crate) main_window: window::Id,
+    pub(crate) audio_stream: &'a modal::audio::AudioStream,
+    pub(crate) theme_editor: &'a modal::ThemeEditor,
+    pub(crate) settings: &'a modal::settings::Settings,
+    pub(crate) network_config: &'a data::Network,
+    pub(crate) debug_terminal: &'a debug_terminal::State,
+    pub(crate) gex_coordinator: &'a mut connector::gex::GexDataCoordinator,
+}
+
+impl SaveStateContext<'_> {
+    fn save_state_to_disk(&mut self, windows: &HashMap<window::Id, WindowSpec>) {
+        self.workspace
+            .active_dashboard_mut()
+            .popout
+            .iter_mut()
+            .for_each(|(id, (_, window_spec))| {
+                if let Some(new_window_spec) = windows.get(id) {
+                    *window_spec = *new_window_spec;
+                }
+            });
+
+        self.workspace.sidebar.sync_tickers_table_settings();
+
+        let mut ser_layouts = vec![];
+        for layout in &self.workspace.layout_manager.layouts {
+            if let Some(layout) = self.workspace.layout_manager.get(layout.id.unique) {
+                let serialized_dashboard = data::Dashboard::from(&layout.dashboard);
+                ser_layouts.push(data::Layout {
+                    name: layout.id.name.clone(),
+                    dashboard: serialized_dashboard,
+                });
+            }
+        }
+
+        let layouts = data::Layouts {
+            layouts: ser_layouts,
+            active_layout: self
+                .workspace
+                .layout_manager
+                .active_layout_id()
+                .map(|layout| layout.name.to_string())
+                .clone(),
+        };
+
+        let main_window_spec = windows
+            .iter()
+            .find(|(id, _)| **id == self.main_window)
+            .map(|(_, spec)| *spec);
+
+        let audio_cfg = data::AudioStream::from(self.audio_stream);
+
+        let state = data::State::from_parts(
+            layouts,
+            self.workspace.theme.clone(),
+            self.theme_editor.custom_theme.clone().map(data::Theme),
+            main_window_spec,
+            self.settings.timezone,
+            self.workspace.sidebar.state.clone(),
+            self.settings.ui_scale_factor,
+            audio_cfg,
+            self.network_config.for_persistence(),
+            self.settings.volume_size_unit,
+            self.debug_terminal.enabled(),
+            self.workspace.sidebar.cache_enabled(),
+        );
+
+        match data::save_saved_state_atomic(&state) {
+            Ok(()) => {
+                log::info!("Persisted state to {}", data::SAVED_STATE_PATH);
+            }
+            Err(e) => {
+                log::error!("SAVED_STATE SaveFailed | error={e}");
+            }
+        }
+
+        self.workspace.sidebar.persist_metadata_cache();
+    }
+}
+
+fn debug_window_label(
+    window_state: &WindowState,
+    workspace: &WorkspaceState,
+    debug_terminal: &debug_terminal::State,
+    id: window::Id,
+) -> &'static str {
+    if id == window_state.main_window.id {
+        "main"
+    } else if debug_terminal.is_window(id) {
+        "debug_terminal"
+    } else if workspace.active_dashboard().popout.contains_key(&id) {
+        "popout"
+    } else {
+        "unknown"
+    }
+}
+
+pub(crate) fn handle_window_event(
+    window_state: &mut WindowState,
+    #[cfg(target_os = "windows")] docking: &mut DockingState,
+    workspace: &mut WorkspaceState,
+    debug_terminal: &mut debug_terminal::State,
+    event: window::Event,
+) -> Task<Message> {
     match event {
         #[cfg(target_os = "windows")]
         window::Event::Opened(id) => {
-            if app.windowing_mode.allows_native_popout()
-                && !app.closing_main_window
-                && let Some((popup, _)) = app.active_dashboard().popout.get(&id)
+            if window_state.windowing_mode.allows_native_popout()
+                && !window_state.closing_main_window
+                && let Some((popup, _)) = workspace.active_dashboard().popout.get(&id)
             {
                 return window::docking::watch(id, popup.len() == 1, Message::DockPopout);
             }
         }
         window::Event::CloseRequested(window) => {
-            if app.debug_terminal.on_window_closed(window) {
+            if debug_terminal.on_window_closed(window) {
                 return window::close(window);
             }
 
-            let main_window = app.main_window.id;
+            let main_window = window_state.main_window.id;
             #[cfg(target_os = "windows")]
             if window == main_window {
-                app.closing_main_window = true;
+                window_state.closing_main_window = true;
                 window::docking::forget_main();
             }
-            let startup_active = app.startup_loading.is_active();
+            let startup_active = window_state.startup_loading.is_active();
             if startup_active {
-                let windows = match app.startup_main_window_target.position {
+                let windows = match window_state.startup_main_window_target.position {
                     window::Position::Specific(position) => HashMap::from([(
                         main_window,
-                        WindowSpec::from((&position, &app.startup_main_window_target.size)),
+                        WindowSpec::from((
+                            &position,
+                            &window_state.startup_main_window_target.size,
+                        )),
                     )]),
                     window::Position::Centered
                     | window::Position::Default
@@ -48,11 +163,11 @@ pub(crate) fn handle_window_event(app: &mut Flowsurface, event: window::Event) -
             }
             #[cfg(target_os = "windows")]
             if window != main_window
-                && let Some(pane) = app.active_dashboard().docking_pane_id(window)
+                && let Some(pane) = workspace.active_dashboard().docking_pane_id(window)
             {
-                app.retry_docks.retain(|(id, _), _| *id != pane);
+                docking.retry_docks.retain(|(id, _), _| *id != pane);
             }
-            let dashboard = app.active_dashboard_mut();
+            let dashboard = workspace.active_dashboard_mut();
 
             if window != main_window {
                 dashboard.popout.remove(&window);
@@ -76,7 +191,7 @@ pub(crate) fn handle_window_event(app: &mut Flowsurface, event: window::Event) -
                 log::debug!(
                     "[window] Focused: id={:?} ({})",
                     id,
-                    app.debug_window_label(id)
+                    debug_window_label(window_state, workspace, debug_terminal, id)
                 );
             }
         }
@@ -85,7 +200,7 @@ pub(crate) fn handle_window_event(app: &mut Flowsurface, event: window::Event) -
                 log::debug!(
                     "[window] Unfocused: id={:?} ({})",
                     id,
-                    app.debug_window_label(id)
+                    debug_window_label(window_state, workspace, debug_terminal, id)
                 );
             }
         }
@@ -94,20 +209,35 @@ pub(crate) fn handle_window_event(app: &mut Flowsurface, event: window::Event) -
 }
 
 #[cfg(target_os = "windows")]
+pub(crate) fn dock_receiver_active(
+    window_state: &WindowState,
+    workspace: &WorkspaceState,
+    confirm_dialog: Option<&screen::ConfirmDialog<Message>>,
+) -> bool {
+    window_state.windowing_mode.allows_native_popout()
+        && !window_state.closing_main_window
+        && !window_state.startup_loading.is_active()
+        && workspace.sidebar.active_menu().is_none()
+        && confirm_dialog.is_none()
+}
+
+#[cfg(target_os = "windows")]
 pub(crate) fn handle_dock_popout(
-    app: &mut Flowsurface,
+    window_state: &WindowState,
+    docking: &mut DockingState,
+    workspace: &mut WorkspaceState,
     drop: window::docking::ConfirmedDrop,
 ) -> Task<Message> {
     use window::docking::Destination;
 
-    if app.closing_main_window
-        || !app.windowing_mode.allows_native_popout()
-        || app.pending_docks.contains_key(&drop.popup)
+    if window_state.closing_main_window
+        || !window_state.windowing_mode.allows_native_popout()
+        || docking.pending_docks.contains_key(&drop.popup)
     {
         return Task::none();
     }
     match drop.destination {
-        Destination::Local(main) if main == app.main_window.id => app
+        Destination::Local(main) if main == window_state.main_window.id => workspace
             .active_dashboard_mut()
             .dock_popout(main, drop.popup, drop.zone)
             .map(|event| Message::Dashboard {
@@ -118,25 +248,30 @@ pub(crate) fn handle_dock_popout(
         Destination::Peer(remote) => {
             use window::docking::peer::{Offer, send};
 
-            let Some(layout) = app.layout_manager.active_layout_id().map(|id| id.unique) else {
-                return Task::none();
-            };
-            let Some((pane_id, pane)) = app.active_dashboard().export_docking_pane(drop.popup)
+            let Some(layout) = workspace
+                .layout_manager
+                .active_layout_id()
+                .map(|id| id.unique)
             else {
                 return Task::none();
             };
-            if app
+            let Some((pane_id, pane)) =
+                workspace.active_dashboard().export_docking_pane(drop.popup)
+            else {
+                return Task::none();
+            };
+            if docking
                 .pending_docks
                 .values()
                 .any(|pending| pending.pane == pane_id)
             {
                 return Task::none();
             }
-            let offer = app
+            let offer = docking
                 .retry_docks
                 .remove(&(pane_id, remote))
                 .unwrap_or_else(|| Arc::new(Offer::new(remote, drop.zone, pane)));
-            app.pending_docks.insert(
+            docking.pending_docks.insert(
                 drop.popup,
                 crate::PendingDock {
                     layout,
@@ -154,7 +289,10 @@ pub(crate) fn handle_dock_popout(
 
 #[cfg(target_os = "windows")]
 pub(crate) fn handle_dock_peer_offer(
-    app: &mut Flowsurface,
+    window_state: &WindowState,
+    docking: &mut DockingState,
+    workspace: &mut WorkspaceState,
+    confirm_dialog: Option<&screen::ConfirmDialog<Message>>,
     incoming: window::docking::peer::Incoming,
 ) -> Task<Message> {
     use window::docking::peer::Receipt;
@@ -163,13 +301,16 @@ pub(crate) fn handle_dock_peer_offer(
         return Task::none();
     };
     let offer = Arc::unwrap_or_clone(incoming.offer);
-    let active_layout = app.layout_manager.active_layout_id().map(|id| id.unique);
-    let can_import = app.dock_receiver_active();
-    let main = app.main_window.id;
-    let receipt = app.dock_receipts.import(offer.id, || {
+    let active_layout = workspace
+        .layout_manager
+        .active_layout_id()
+        .map(|id| id.unique);
+    let can_import = dock_receiver_active(window_state, workspace, confirm_dialog);
+    let main = window_state.main_window.id;
+    let receipt = docking.dock_receipts.import(offer.id, || {
         let layout = active_layout
             .filter(|id| can_import && window::docking::peer::stamp(*id) == offer.layout)?;
-        let dashboard = app.layout_manager.mut_dashboard(layout)?;
+        let dashboard = workspace.layout_manager.mut_dashboard(layout)?;
         let minimum = dashboard.docking_minimum()?;
         if !window::docking::accepts_peer(offer.layout, offer.zone, minimum) {
             return None;
@@ -197,7 +338,10 @@ pub(crate) fn handle_dock_peer_offer(
 
 #[cfg(target_os = "windows")]
 pub(crate) fn handle_dock_peer_result(
-    app: &mut Flowsurface,
+    window_state: &WindowState,
+    docking: &mut DockingState,
+    workspace: &mut WorkspaceState,
+    notifications: &mut Notifications,
     window: window::Id,
     result: Result<bool, String>,
 ) -> Task<Message> {
@@ -206,27 +350,27 @@ pub(crate) fn handle_dock_peer_result(
         pane,
         remote,
         offer,
-    }) = app.pending_docks.remove(&window)
+    }) = docking.pending_docks.remove(&window)
     else {
         return Task::none();
     };
     if matches!(result, Ok(true)) {
-        let main = app.main_window.id;
-        if let Some(dashboard) = app.layout_manager.mut_dashboard(layout) {
+        let main = window_state.main_window.id;
+        if let Some(dashboard) = workspace.layout_manager.mut_dashboard(layout) {
             log::info!("WINDOW DockPeerAccepted | side=source");
             if let Some(task) = dashboard.close_exported_pane(main, pane, &offer.pane) {
-                app.retry_docks.retain(|(id, _), _| *id != pane);
+                docking.retry_docks.retain(|(id, _), _| *id != pane);
                 return task.map(move |event| Message::Dashboard {
                     layout_id: Some(layout),
                     event,
                 });
             }
-            app.notifications.push(Toast::warn(
+            notifications.push(Toast::warn(
                 "The pane was merged. The popout is still open because its configuration changed during the transfer.",
             ));
         }
     } else {
-        if !app
+        if !workspace
             .layout_manager
             .mut_dashboard(layout)
             .is_some_and(|dashboard| dashboard.has_docking_pane(pane))
@@ -234,13 +378,13 @@ pub(crate) fn handle_dock_peer_result(
             return Task::none();
         }
         if let Err(error) = result {
-            app.retry_docks.insert((pane, remote), offer);
+            docking.retry_docks.insert((pane, remote), offer);
             log::warn!("WINDOW DockPeerUnconfirmed | error={error}");
-            app.notifications.push(Toast::warn(
+            notifications.push(Toast::warn(
                 "Could not confirm the merge. The popout is still open. You can retry on the same window.",
             ));
         } else {
-            app.notifications.push(Toast::warn(
+            notifications.push(Toast::warn(
                 "The other window could not merge this pane. The popout is still open.",
             ));
         }
@@ -248,8 +392,8 @@ pub(crate) fn handle_dock_peer_result(
     Task::none()
 }
 
-fn flush_persistent_cache(app: &mut Flowsurface) {
-    if let Err(error) = app.gex_coordinator.flush_and_drain() {
+fn flush_persistent_cache(gex_coordinator: &mut connector::gex::GexDataCoordinator) {
+    if let Err(error) = gex_coordinator.flush_and_drain() {
         log::warn!("GEX pending save flush failed: {error}");
     }
 }
@@ -290,132 +434,142 @@ fn flush_persistent_cache_on_restart() {
 }
 
 pub(crate) fn handle_exit_requested(
-    app: &mut Flowsurface,
+    mut context: SaveStateContext<'_>,
     windows: HashMap<window::Id, WindowSpec>,
 ) -> Task<Message> {
-    if app.save_state_enabled {
-        app.save_state_to_disk(&windows);
+    if context.workspace.save_state_enabled {
+        context.save_state_to_disk(&windows);
     } else {
         log::warn!("SAVED_STATE SaveSkipped | reason=awaiting_corrupt_state_confirmation");
     }
-    flush_persistent_cache(app);
+    flush_persistent_cache(context.gex_coordinator);
     shutdown_persistent_cache_on_exit();
     power_guard::windows_power::cleanup();
     iced::exit()
 }
 
 pub(crate) fn handle_save_state_requested(
-    app: &mut Flowsurface,
+    mut context: SaveStateContext<'_>,
     windows: HashMap<window::Id, WindowSpec>,
 ) -> Task<Message> {
-    if app.save_state_enabled {
-        app.save_state_to_disk(&windows);
+    if context.workspace.save_state_enabled {
+        context.save_state_to_disk(&windows);
     } else {
         log::warn!("SAVED_STATE SaveSkipped | reason=awaiting_corrupt_state_confirmation");
     }
     Task::none()
 }
 
+pub(crate) enum RestartOutcome {
+    Handled(Task<Message>),
+    Restart,
+}
+
 pub(crate) fn handle_restart_requested(
-    app: &mut Flowsurface,
+    mut context: SaveStateContext<'_>,
+    confirm_dialog: &mut Option<screen::ConfirmDialog<Message>>,
     windows: Option<HashMap<window::Id, WindowSpec>>,
-) -> Task<Message> {
+) -> RestartOutcome {
     match windows {
         Some(windows) => {
-            if app.save_state_enabled {
-                app.save_state_to_disk(&windows);
+            if context.workspace.save_state_enabled {
+                context.save_state_to_disk(&windows);
             } else {
                 log::warn!("SAVED_STATE SaveSkipped | reason=awaiting_corrupt_state_confirmation");
             }
-            flush_persistent_cache(app);
+            flush_persistent_cache(context.gex_coordinator);
             flush_persistent_cache_on_restart();
-            app.restart()
+            RestartOutcome::Restart
         }
         None => {
-            app.confirm_dialog = None;
+            *confirm_dialog = None;
 
-            let mut active_windows = app
+            let mut active_windows = context
+                .workspace
                 .active_dashboard()
                 .popout
                 .keys()
                 .copied()
                 .collect::<Vec<window::Id>>();
-            active_windows.push(app.main_window.id);
+            active_windows.push(context.main_window);
 
-            window::collect_window_specs(active_windows, |windows| {
+            RestartOutcome::Handled(window::collect_window_specs(active_windows, |windows| {
                 Message::RestartRequested(Some(windows))
-            })
+            }))
         }
     }
 }
 
-pub(crate) fn handle_go_back(app: &mut Flowsurface) -> Task<Message> {
-    let main_window = app.main_window.id;
-
-    if app.confirm_dialog.is_some() {
-        app.confirm_dialog = None;
-    } else if app.sidebar.active_menu().is_some() {
-        app.sidebar.set_menu(None);
+pub(crate) fn handle_go_back(
+    workspace: &mut WorkspaceState,
+    confirm_dialog: &mut Option<screen::ConfirmDialog<Message>>,
+    main_window: window::Id,
+) -> Task<Message> {
+    if confirm_dialog.is_some() {
+        *confirm_dialog = None;
+    } else if workspace.sidebar.active_menu().is_some() {
+        workspace.sidebar.set_menu(None);
+    } else if workspace.active_dashboard_mut().go_back(main_window) {
+        return Task::none();
+    } else if workspace.active_dashboard().focus.is_some() {
+        workspace.active_dashboard_mut().focus = None;
     } else {
-        let dashboard = app.active_dashboard_mut();
-
-        if dashboard.go_back(main_window) {
-            return Task::none();
-        } else if dashboard.focus.is_some() {
-            dashboard.focus = None;
-        } else {
-            app.sidebar.hide_tickers_table();
-        }
+        workspace.sidebar.hide_tickers_table();
     }
     Task::none()
 }
 
 pub(crate) fn handle_theme_selected(
-    app: &mut Flowsurface,
+    workspace: &mut WorkspaceState,
+    main_window: window::Id,
     theme: iced_core::Theme,
 ) -> Task<Message> {
-    app.theme = data::Theme(theme.clone());
+    workspace.theme = data::Theme(theme.clone());
 
-    let main_window = app.main_window.id;
-    app.active_dashboard_mut()
+    workspace
+        .active_dashboard_mut()
         .theme_updated(main_window, &theme);
     Task::none()
 }
 
 pub(crate) fn handle_dashboard_message(
-    app: &mut Flowsurface,
+    window_state: &WindowState,
+    #[cfg(target_os = "windows")] docking: &DockingState,
+    workspace: &mut WorkspaceState,
+    data_sources: &connector::client::DataSources,
+    notifications: &mut Notifications,
     id: Option<uuid::Uuid>,
     msg: dashboard::Message,
 ) -> Task<Message> {
     #[cfg(target_os = "windows")]
     if let dashboard::Message::Pane(window, dashboard::pane::Message::Merge(_)) = &msg
-        && app.pending_docks.contains_key(window)
+        && docking.pending_docks.contains_key(window)
     {
         return Task::none();
     }
-    let Some(active_layout) = app.layout_manager.active_layout_id() else {
+    let Some(active_layout) = workspace.layout_manager.active_layout_id() else {
         log::error!("No active layout to handle dashboard message");
         return Task::none();
     };
 
-    let main_window = app.main_window;
+    let main_window = window_state.main_window;
     let layout_id = id.unwrap_or(active_layout.unique);
-    if let Some(dashboard) = app.layout_manager.mut_dashboard(layout_id) {
+    if let Some(dashboard) = workspace.layout_manager.mut_dashboard(layout_id) {
         let (main_task, event) = dashboard.update(
             msg,
             &main_window,
             &layout_id,
-            &app.data_sources,
-            app.windowing_mode,
+            data_sources,
+            window_state.windowing_mode,
         );
 
         let additional_task = match event {
             Some(dashboard::Event::Notification(toast)) => {
-                app.notifications.push(toast);
+                notifications.push(toast);
                 Task::none()
             }
             Some(dashboard::Event::ResolveStreams { pane_id, streams }) => {
-                let tickers_info = app.sidebar.tickers_info();
+                let tickers_info = workspace.sidebar.tickers_info();
 
                 let resolver = |t: &exchange::Ticker| tickers_info.get(t).and_then(|opt| *opt);
                 let resolved_streams = dashboard
@@ -442,7 +596,7 @@ pub(crate) fn handle_dashboard_message(
                         event: msg,
                     }),
                     Err(err) => {
-                        if app.sidebar.is_metadata_loading() {
+                        if workspace.sidebar.is_metadata_loading() {
                             log::debug!(
                                 "Deferring stream resolution for pane {pane_id}: metadata still loading ({err})"
                             );
@@ -459,10 +613,11 @@ pub(crate) fn handle_dashboard_message(
                 }
             }
             Some(dashboard::Event::RequestPalette) => {
-                let theme = app.theme.0.clone();
+                let theme = workspace.theme.0.clone();
 
-                let main_window = app.main_window.id;
-                app.active_dashboard_mut()
+                let main_window = window_state.main_window.id;
+                workspace
+                    .active_dashboard_mut()
                     .theme_updated(main_window, &theme);
 
                 Task::none()
@@ -481,14 +636,16 @@ pub(crate) fn handle_dashboard_message(
 }
 
 pub(crate) fn handle_layouts(
-    app: &mut Flowsurface,
+    window_state: &WindowState,
+    workspace: &mut WorkspaceState,
+    notifications: &mut Notifications,
     message: modal::layout_manager::Message,
 ) -> Task<Message> {
-    let action = app.layout_manager.update(message);
+    let action = workspace.layout_manager.update(message);
 
     match action {
         Some(modal::layout_manager::Action::Select(layout)) => {
-            let active_popout_keys = app
+            let active_popout_keys = workspace
                 .active_dashboard()
                 .popout
                 .keys()
@@ -503,7 +660,7 @@ pub(crate) fn handle_layouts(
             )
             .discard();
 
-            let old_layout_id = app
+            let old_layout_id = workspace
                 .layout_manager
                 .active_layout_id()
                 .as_ref()
@@ -518,10 +675,14 @@ pub(crate) fn handle_layouts(
                 event: msg,
             })
             .chain(window_tasks)
-            .chain(app.load_layout(layout, app.main_window.id));
+            .chain(workspace.load_layout(
+                window_state,
+                layout,
+                window_state.main_window.id,
+            ));
         }
         Some(modal::layout_manager::Action::Clone(id)) => {
-            let manager = &mut app.layout_manager;
+            let manager = &mut workspace.layout_manager;
 
             let source_data = manager.get(id).map(|layout| {
                 (
@@ -538,20 +699,20 @@ pub(crate) fn handle_layouts(
                 };
                 let dashboard = layout::dashboard_from_data(ser_dashboard, new_uid);
                 manager.insert_layout(new_layout, dashboard);
-                app.notifications.push(Toast::info(
+                notifications.push(Toast::info(
                     "Current dashboard saved as a new template".to_string(),
                 ));
             }
         }
         Some(modal::layout_manager::Action::CloneForMarket { source, ticker }) => {
-            let Some(mut copied) = app
+            let Some(mut copied) = workspace
                 .layout_manager
                 .get(source)
                 .map(|layout| data::Dashboard::from(&layout.dashboard))
             else {
                 return Task::none();
             };
-            let btc_reference = app
+            let btc_reference = workspace
                 .sidebar
                 .tickers_info()
                 .values()
@@ -571,16 +732,16 @@ pub(crate) fn handle_layouts(
             let used_gex_fallback = layout::retarget_dashboard(&mut copied, ticker, btc_reference);
             let id = uuid::Uuid::new_v4();
             let (symbol, _) = ticker.ticker.display_symbol_and_type();
-            let name = app.layout_manager.ensure_unique_name(&symbol, id);
+            let name = workspace.layout_manager.ensure_unique_name(&symbol, id);
             let dashboard = layout::dashboard_from_data(copied, id);
-            app.layout_manager.insert_layout(
+            workspace.layout_manager.insert_layout(
                 LayoutId {
                     unique: id,
                     name: name.clone(),
                 },
                 dashboard,
             );
-            app.notifications.push(Toast::info(if used_gex_fallback {
+            notifications.push(Toast::info(if used_gex_fallback {
                 format!("Created {name} from the current dashboard. GEX defaults to BTC.")
             } else {
                 format!("Created {name} from the current dashboard")
@@ -590,22 +751,22 @@ pub(crate) fn handle_layouts(
             ));
         }
         Some(modal::layout_manager::Action::Overwrite { source, target }) => {
-            let dashboard = app
+            let dashboard = workspace
                 .layout_manager
                 .get(source)
                 .map(|layout| data::Dashboard::from(&layout.dashboard));
             if let Some(dashboard) = dashboard
-                && let Some(target_layout) = app.layout_manager.get_mut(target)
+                && let Some(target_layout) = workspace.layout_manager.get_mut(target)
             {
                 target_layout.dashboard = layout::dashboard_from_data(dashboard, target);
-                app.notifications.push(Toast::info(format!(
+                notifications.push(Toast::info(format!(
                     "Saved current dashboard to {}",
                     target_layout.id.name
                 )));
             }
         }
         Some(modal::layout_manager::Action::Export(id)) => {
-            let result = app
+            let result = workspace
                 .layout_manager
                 .get(id)
                 .ok_or_else(|| "Template not found".to_string())
@@ -613,11 +774,11 @@ pub(crate) fn handle_layouts(
             let bytes = match result {
                 Ok(bytes) => bytes,
                 Err(error) => {
-                    app.notifications.push(Toast::error(error));
+                    notifications.push(Toast::error(error));
                     return Task::none();
                 }
             };
-            let suggested_name = app
+            let suggested_name = workspace
                 .layout_manager
                 .get(id)
                 .map(|layout| template_file_name(&layout.id.name))
@@ -661,61 +822,68 @@ pub(crate) fn handle_layouts(
 }
 
 pub(crate) fn handle_template_imported(
-    app: &mut Flowsurface,
+    workspace: &mut WorkspaceState,
+    notifications: &mut Notifications,
     result: Result<Option<Vec<u8>>, String>,
 ) -> Task<Message> {
     match result {
         Ok(Some(bytes)) => match layout::import_template(&bytes) {
             Ok(imported) => {
                 let id = uuid::Uuid::new_v4();
-                let name = app.layout_manager.ensure_unique_name(&imported.name, id);
+                let name = workspace
+                    .layout_manager
+                    .ensure_unique_name(&imported.name, id);
                 let dashboard = layout::dashboard_from_data(imported.dashboard, id);
-                app.layout_manager.insert_layout(
+                workspace.layout_manager.insert_layout(
                     LayoutId {
                         unique: id,
                         name: name.clone(),
                     },
                     dashboard,
                 );
-                app.notifications
-                    .push(Toast::info(format!("Imported template {name}")));
+                notifications.push(Toast::info(format!("Imported template {name}")));
             }
-            Err(error) => app.notifications.push(Toast::error(error)),
+            Err(error) => notifications.push(Toast::error(error)),
         },
         Ok(None) => {}
-        Err(error) => app
-            .notifications
-            .push(Toast::error(format!("Could not import template: {error}"))),
+        Err(error) => {
+            notifications.push(Toast::error(format!("Could not import template: {error}")))
+        }
     }
     Task::none()
 }
 
 pub(crate) fn handle_template_exported(
-    app: &mut Flowsurface,
+    notifications: &mut Notifications,
     result: Result<Option<String>, String>,
 ) -> Task<Message> {
     match result {
-        Ok(Some(path)) => app
-            .notifications
-            .push(Toast::info(format!("Template exported to {path}"))),
+        Ok(Some(path)) => notifications.push(Toast::info(format!("Template exported to {path}"))),
         Ok(None) => {}
-        Err(error) => app
-            .notifications
-            .push(Toast::error(format!("Could not export template: {error}"))),
+        Err(error) => {
+            notifications.push(Toast::error(format!("Could not export template: {error}")))
+        }
     }
     Task::none()
 }
 
 pub(crate) fn handle_apply_volume_size_unit(
-    app: &mut Flowsurface,
+    workspace: &WorkspaceState,
+    main_window: window::Id,
+    settings: &mut modal::settings::Settings,
+    confirm_dialog: &mut Option<screen::ConfirmDialog<Message>>,
     pref: exchange::SizeUnit,
 ) -> Task<Message> {
-    app.settings.volume_size_unit = pref;
-    app.confirm_dialog = None;
+    settings.volume_size_unit = pref;
+    *confirm_dialog = None;
 
-    let mut active_windows: Vec<window::Id> =
-        app.active_dashboard().popout.keys().copied().collect();
-    active_windows.push(app.main_window.id);
+    let mut active_windows: Vec<window::Id> = workspace
+        .active_dashboard()
+        .popout
+        .keys()
+        .copied()
+        .collect();
+    active_windows.push(main_window);
 
     window::collect_window_specs(active_windows, |windows| {
         Message::RestartRequested(Some(windows))

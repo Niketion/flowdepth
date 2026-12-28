@@ -23,7 +23,7 @@ pub(crate) fn handle(app: &mut Flowsurface, now: Instant) -> Task<Message> {
             let popout_count = app.active_dashboard().popout.len();
             log::trace!(
                 "[tick] main={:?}, debug_term={:?}, popouts={}",
-                app.main_window.id,
+                app.window.main_window.id,
                 app.debug_terminal.window(),
                 popout_count
             );
@@ -32,7 +32,7 @@ pub(crate) fn handle(app: &mut Flowsurface, now: Instant) -> Task<Message> {
     }
 
     let expected_streams = {
-        let tickers_info = app.sidebar.tickers_info();
+        let tickers_info = app.workspace.sidebar.tickers_info();
         app.active_dashboard()
             .configured_market_streams(|ticker| tickers_info.get(ticker).and_then(|opt| *opt))
     };
@@ -47,6 +47,7 @@ pub(crate) fn handle(app: &mut Flowsurface, now: Instant) -> Task<Message> {
     let connectivity_task = app.apply_connectivity_transition(transition);
 
     let consumers = app
+        .workspace
         .layout_manager
         .iter_dashboards()
         .flat_map(Dashboard::gex_consumers)
@@ -55,14 +56,14 @@ pub(crate) fn handle(app: &mut Flowsurface, now: Instant) -> Task<Message> {
     app.sync_gex_dashboard(exchange::UnixMs::now());
 
     let startup_ready = app.startup_dependencies_ready();
-    let startup_completed = app.startup_loading.observe(startup_ready, now);
+    let startup_completed = app.window.startup_loading.observe(startup_ready, now);
     let startup_task = if startup_completed {
         log::info!(
             "STARTUP Ready | elapsed_ms={} panes={} streams={}",
-            now.duration_since(app.startup_loading.started_at)
+            now.duration_since(app.window.startup_loading.started_at)
                 .as_millis(),
             app.active_dashboard()
-                .startup_load_status(app.main_window.id)
+                .startup_load_status(app.window.main_window.id)
                 .pane_count,
             expected_streams.len()
         );
@@ -70,7 +71,7 @@ pub(crate) fn handle(app: &mut Flowsurface, now: Instant) -> Task<Message> {
         let popouts = app.open_startup_popouts();
         let debug_terminal = if app.debug_terminal.enabled() {
             app.debug_terminal
-                .open(app.windowing_mode)
+                .open(app.window.windowing_mode)
                 .map(Message::DebugTerminal)
         } else {
             Task::none()
@@ -217,7 +218,7 @@ pub(crate) fn handle(app: &mut Flowsurface, now: Instant) -> Task<Message> {
         })
         .collect::<Vec<_>>();
 
-    let main_window_id = app.main_window.id;
+    let main_window_id = app.window.main_window.id;
     let data_sources = Arc::clone(&app.data_sources);
 
     let chart_tick = app

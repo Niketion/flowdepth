@@ -1,0 +1,100 @@
+//! Cohesive concrete state owners for the application shell.
+
+#[cfg(target_os = "windows")]
+use std::collections::HashMap;
+#[cfg(target_os = "windows")]
+use std::sync::Arc;
+
+#[cfg(target_os = "windows")]
+use crate::PendingDock;
+use crate::{
+    Message, StartupLoading, StartupMainWindowTarget,
+    modal::LayoutManager,
+    screen::dashboard::{Dashboard, Sidebar},
+    window,
+    windowing::WindowingMode,
+};
+use iced::Task;
+
+pub(crate) struct WindowState {
+    pub(crate) main_window: window::Window,
+    pub(crate) windowing_mode: WindowingMode,
+    pub(crate) startup_loading: StartupLoading,
+    pub(crate) startup_main_window_target: StartupMainWindowTarget,
+    pub(crate) closing_startup_window: Option<window::Id>,
+    #[cfg(target_os = "windows")]
+    pub(crate) closing_main_window: bool,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Default)]
+pub(crate) struct DockingState {
+    pub(crate) pending_docks: HashMap<window::Id, PendingDock>,
+    pub(crate) retry_docks:
+        HashMap<(uuid::Uuid, window::docking::peer::Remote), Arc<window::docking::peer::Offer>>,
+    pub(crate) dock_receipts: window::docking::peer::Receipts,
+}
+
+pub(crate) struct WorkspaceState {
+    pub(crate) layout_manager: LayoutManager,
+    pub(crate) sidebar: Sidebar,
+    pub(crate) save_state_enabled: bool,
+    pub(crate) theme: data::Theme,
+}
+
+impl WorkspaceState {
+    pub(crate) fn active_dashboard(&self) -> &Dashboard {
+        let active_layout = self
+            .layout_manager
+            .active_layout_id()
+            .expect("No active layout");
+        self.layout_manager
+            .get(active_layout.unique)
+            .map(|layout| &layout.dashboard)
+            .expect("No active dashboard")
+    }
+
+    pub(crate) fn active_dashboard_mut(&mut self) -> &mut Dashboard {
+        let active_layout = self
+            .layout_manager
+            .active_layout_id()
+            .expect("No active layout");
+        self.layout_manager
+            .get_mut(active_layout.unique)
+            .map(|layout| &mut layout.dashboard)
+            .expect("No active dashboard")
+    }
+
+    pub(crate) fn load_layout(
+        &mut self,
+        window_state: &WindowState,
+        layout_uid: uuid::Uuid,
+        main_window: window::Id,
+    ) -> Task<Message> {
+        if let Err(err) = self.layout_manager.set_active_layout(layout_uid) {
+            log::error!("Failed to set active layout: {}", err);
+            return Task::none();
+        }
+
+        self.layout_manager
+            .park_inactive_layouts(layout_uid, main_window);
+
+        let windowing_mode = window_state.windowing_mode;
+        let open_native_popouts = !window_state.startup_loading.is_active();
+        self.layout_manager
+            .get_mut(layout_uid)
+            .map(|layout| {
+                layout
+                    .dashboard
+                    .load_layout(main_window, windowing_mode, open_native_popouts)
+                    .map(move |msg| Message::Dashboard {
+                        layout_id: Some(layout_uid),
+                        event: msg,
+                    })
+            })
+            .unwrap_or_else(|| {
+                log::error!("Active layout missing after selection: {}", layout_uid);
+                Task::none()
+            })
+    }
+}

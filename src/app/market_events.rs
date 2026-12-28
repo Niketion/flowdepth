@@ -4,7 +4,7 @@ use crate::{Flowsurface, Message, Toast};
 use iced::Task;
 
 pub(crate) fn handle_ws_event(app: &mut Flowsurface, event: exchange::Event) -> Task<Message> {
-    let main_window_id = app.main_window.id;
+    let main_window_id = app.window.main_window.id;
 
     if let exchange::Event::Connected(streams) = &event {
         log::info!("WS Connected | streams={}", streams.len());
