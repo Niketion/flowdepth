@@ -349,7 +349,7 @@ pub(super) fn transfer_popout(
     Some(destination)
 }
 
-pub(super) fn reserve_docking_slot(
+fn reserve_docking_slot(
     grid: &mut pane_grid::State<pane::State>,
     edge: Option<pane_grid::Edge>,
 ) -> Option<pane_grid::Pane> {

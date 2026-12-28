@@ -19,7 +19,7 @@ pub(crate) const CACHE_LOAD_MAX_ATTEMPTS: u32 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CacheLoadState {
-    #[allow(dead_code)]
+    #[cfg(test)]
     NotRequested,
     Loading {
         epoch: u64,
@@ -203,7 +203,9 @@ pub(super) fn cache_load_should_enqueue(
     now: UnixMs,
 ) -> Option<u32> {
     match state {
-        None | Some(CacheLoadState::NotRequested) => Some(0),
+        None => Some(0),
+        #[cfg(test)]
+        Some(CacheLoadState::NotRequested) => Some(0),
         Some(CacheLoadState::TemporaryFailure {
             attempts,
             retry_after,

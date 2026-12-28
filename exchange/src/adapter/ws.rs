@@ -22,10 +22,6 @@ mod tests;
 mod transport;
 
 pub(super) use heartbeat::HeartbeatPolicy;
-#[allow(unused_imports)]
-pub(crate) use heartbeat::PingPayload;
-#[allow(unused_imports)]
-pub(super) use session::ChannelStream;
 pub(super) use session::{WsAdapter, WsSession};
 pub(super) use transport::{TCP_CONNECT_TIMEOUT, TLS_CONNECTOR, WsTransport};
 

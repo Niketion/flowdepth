@@ -133,21 +133,6 @@ where
         self
     }
 
-    fn align_floor(ts: u64, dt: u64) -> u64 {
-        if dt == 0 {
-            return ts;
-        }
-        (ts / dt) * dt
-    }
-
-    fn align_ceil(ts: u64, dt: u64) -> u64 {
-        if dt == 0 {
-            return ts;
-        }
-        let f = (ts / dt) * dt;
-        if f == ts { ts } else { f.saturating_add(dt) }
-    }
-
     fn max_points_available(&self) -> usize {
         self.series
             .iter()
@@ -278,8 +263,8 @@ where
                     let x_domain_raw = ctx.min_x.saturating_add(ms_from_min);
 
                     let dt = self.dt_ms_est().max(1);
-                    let lower = Self::align_floor(x_domain_raw, dt);
-                    let upper = Self::align_ceil(x_domain_raw, dt);
+                    let lower = domain::align_floor(x_domain_raw, dt);
+                    let upper = domain::align_ceil(x_domain_raw, dt);
                     let snapped_x = if x_domain_raw.saturating_sub(lower)
                         <= upper.saturating_sub(x_domain_raw)
                     {
