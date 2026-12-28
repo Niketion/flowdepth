@@ -225,7 +225,7 @@ impl MarketDataCache {
 
     /// Removes every persisted market-data record while keeping the database
     /// open and its schema metadata intact.
-    pub fn clear_all(&self) -> Result<(), String> {
+    pub(super) fn clear_all(&self) -> Result<(), String> {
         let result = self.clear_all_inner();
         if result.is_ok() {
             bump_cache_epoch();

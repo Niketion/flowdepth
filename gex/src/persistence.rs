@@ -21,7 +21,7 @@ use super::fetch::OptionsChainKey;
 
 const CACHE_SCHEMA: u32 = 1;
 pub(super) const CACHE_FILENAME: &str = "gex_option_chain_v1.json";
-pub const PERSISTENT_SAVE_DEBOUNCE_MS: u64 = 1_000;
+pub(crate) const PERSISTENT_SAVE_DEBOUNCE_MS: u64 = 1_000;
 pub(super) const GEX_WRITER_QUEUE_CAPACITY: usize = 64;
 const GEX_WRITER_CONTROL_WAITERS: usize = 8;
 static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -38,16 +38,16 @@ pub(super) fn next_persistence_epoch() -> u64 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub struct DerivedGexSeriesKey {
-    pub chain: OptionsChainKey,
-    pub model: GexSignModel,
-    pub expiry: GexExpiryFilter,
-    pub min_oi_bits: u64,
-    pub min_gex_bits: u64,
-    pub gamma_source: GexGammaSource,
-    pub scenario_resolution: GexScenarioResolution,
+    pub(crate) chain: OptionsChainKey,
+    pub(crate) model: GexSignModel,
+    pub(crate) expiry: GexExpiryFilter,
+    pub(crate) min_oi_bits: u64,
+    pub(crate) min_gex_bits: u64,
+    pub(crate) gamma_source: GexGammaSource,
+    pub(crate) scenario_resolution: GexScenarioResolution,
 }
 
-pub fn series_cache_key(key: DerivedGexSeriesKey) -> String {
+pub(crate) fn series_cache_key(key: DerivedGexSeriesKey) -> String {
     format!(
         "gex|provider={:?}|underlying={:?}|model={:?}|expiry={:?}|min_oi={:016x}|min_gex={:016x}|gamma_source={:?}|scenario={:?}",
         key.chain.provider,
@@ -194,7 +194,8 @@ impl PendingGexInvalidation {
         self.epoch
     }
 
-    pub fn write_inner(&self) -> std::io::Result<()> {
+    #[cfg(test)]
+    pub(super) fn write_inner(&self) -> std::io::Result<()> {
         submit_invalidate_sync(self.owner_id, self.epoch, self.path.clone())
     }
 
@@ -398,6 +399,7 @@ fn submit_save_sync(
         .map_err(std::io::Error::other)
 }
 
+#[cfg(test)]
 fn submit_invalidate_sync(owner_id: u64, epoch: u64, path: PathBuf) -> std::io::Result<()> {
     let (tx, rx) = mpsc::sync_channel(1);
     gex_writer()?

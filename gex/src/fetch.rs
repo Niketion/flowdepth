@@ -14,33 +14,33 @@ use exchange::{
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-pub const INSTRUMENT_TTL_MS: u64 = 10 * 60 * 1_000;
-pub const MARKET_SNAPSHOT_TTL_MS: u64 = 15 * 1_000;
-pub const FRESH_THRESHOLD_MS: u64 = 45 * 1_000;
-pub const EXPIRED_THRESHOLD_MS: u64 = 5 * 60 * 1_000;
-pub const PROXY_REFRESH_MS: u64 = 5 * 60 * 1_000;
-pub const QUANTWHEEL_REFRESH_MS: u64 = 5 * 60 * 1_000;
-pub const DERIVE_INSTRUMENT_REFRESH_MS: u64 = 10 * 60 * 1_000;
-pub const DERIVE_TRADE_REFRESH_MS: u64 = 5 * 1_000;
-pub const DERIVE_INITIAL_BACKFILL_MS: u64 = 2 * 60 * 60 * 1_000;
+pub(crate) const INSTRUMENT_TTL_MS: u64 = 10 * 60 * 1_000;
+pub(crate) const MARKET_SNAPSHOT_TTL_MS: u64 = 15 * 1_000;
+pub(crate) const FRESH_THRESHOLD_MS: u64 = 45 * 1_000;
+pub(crate) const EXPIRED_THRESHOLD_MS: u64 = 5 * 60 * 1_000;
+pub(crate) const PROXY_REFRESH_MS: u64 = 5 * 60 * 1_000;
+pub(crate) const QUANTWHEEL_REFRESH_MS: u64 = 5 * 60 * 1_000;
+pub(crate) const DERIVE_INSTRUMENT_REFRESH_MS: u64 = 10 * 60 * 1_000;
+pub(crate) const DERIVE_TRADE_REFRESH_MS: u64 = 5 * 1_000;
+pub(crate) const DERIVE_INITIAL_BACKFILL_MS: u64 = 2 * 60 * 60 * 1_000;
 
 #[derive(Debug, Clone)]
 pub struct QuantWheelFetchCompletion {
-    pub underlying: OptionsUnderlying,
-    pub expiry_filter: GexExpiryFilter,
-    pub epoch: u64,
-    pub expiration_count: usize,
-    pub resolved_expirations: Arc<[String]>,
-    pub result: Result<QuantWheelGexSnapshot, Arc<str>>,
-    pub quota: Option<QuantWheelQuota>,
-    pub rate_limited: bool,
+    pub(crate) underlying: OptionsUnderlying,
+    pub(crate) expiry_filter: GexExpiryFilter,
+    pub(crate) epoch: u64,
+    pub(crate) expiration_count: usize,
+    pub(crate) resolved_expirations: Arc<[String]>,
+    pub(crate) result: Result<QuantWheelGexSnapshot, Arc<str>>,
+    pub(crate) quota: Option<QuantWheelQuota>,
+    pub(crate) rate_limited: bool,
 }
 
 #[derive(Debug, Clone)]
 pub struct GexProxyFetchCompletion {
-    pub underlying: OptionsUnderlying,
-    pub epoch: u64,
-    pub result: Result<GexProxyHistoryResponse, Arc<str>>,
+    pub(crate) underlying: OptionsUnderlying,
+    pub(crate) epoch: u64,
+    pub(crate) result: Result<GexProxyHistoryResponse, Arc<str>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -72,8 +72,8 @@ impl From<(GexSource, GexExpiryFilter)> for GexConsumer {
         }
     }
 }
-pub const DERIVE_FETCH_OVERLAP_MS: u64 = 10 * 1_000;
-pub const DERIVE_RETENTION_MS: u64 = 24 * 60 * 60 * 1_000;
+pub(crate) const DERIVE_FETCH_OVERLAP_MS: u64 = 10 * 1_000;
+pub(crate) const DERIVE_RETENTION_MS: u64 = 24 * 60 * 60 * 1_000;
 
 pub(super) fn expiry_filter_days(filter: GexExpiryFilter) -> u16 {
     match filter {
@@ -97,12 +97,12 @@ fn quantwheel_expiry_selection(filter: GexExpiryFilter) -> QuantWheelExpirySelec
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub struct OptionsChainKey {
-    pub provider: OptionsProvider,
-    pub underlying: OptionsUnderlying,
+    pub(crate) provider: OptionsProvider,
+    pub(crate) underlying: OptionsUnderlying,
 }
 
 impl OptionsChainKey {
-    pub const fn deribit(underlying: OptionsUnderlying) -> Self {
+    pub(crate) const fn deribit(underlying: OptionsUnderlying) -> Self {
         Self {
             provider: OptionsProvider::Deribit,
             underlying,
@@ -139,7 +139,7 @@ pub enum GexFetchResult {
 }
 
 impl GexFetchResult {
-    pub fn epoch(&self) -> u64 {
+    pub(crate) fn epoch(&self) -> u64 {
         match self {
             Self::Instruments { epoch, .. } | Self::Snapshot { epoch, .. } => *epoch,
         }
@@ -148,23 +148,23 @@ impl GexFetchResult {
 
 #[derive(Debug, Clone)]
 pub struct DeriveInstrumentsFetchResult {
-    pub underlying: OptionsUnderlying,
-    pub epoch: u64,
-    pub result: Result<Vec<DeriveOptionInstrument>, Arc<str>>,
+    pub(crate) underlying: OptionsUnderlying,
+    pub(crate) epoch: u64,
+    pub(crate) result: Result<Vec<DeriveOptionInstrument>, Arc<str>>,
 }
 
 #[derive(Debug, Clone)]
 pub struct DeriveTradesFetchResult {
-    pub underlying: OptionsUnderlying,
-    pub epoch: u64,
-    pub result: Result<Vec<DeriveMakerTrade>, Arc<str>>,
+    pub(crate) underlying: OptionsUnderlying,
+    pub(crate) epoch: u64,
+    pub(crate) result: Result<Vec<DeriveMakerTrade>, Arc<str>>,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct DeriveTradeFetchRequest {
     pub underlying: OptionsUnderlying,
-    pub from: UnixMs,
-    pub to: UnixMs,
+    pub(crate) from: UnixMs,
+    pub(crate) to: UnixMs,
 }
 
 pub async fn execute_fetch(

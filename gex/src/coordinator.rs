@@ -1,11 +1,12 @@
 use data::chart::gex::{Config, DeriveMakerGammaFlow, GexExpiryFilter, GexFreshness, GexSnapshot};
+#[cfg(test)]
+use exchange::options::quantwheel::QuantWheelGexSnapshot;
 use exchange::{
     Ticker, UnixMs,
     options::{
         GexSource, OptionInstrument, OptionsProvider, OptionsUnderlying,
-        derive::DeriveOptionInstrument,
-        gex_monitor::GexProxyHistoryPoint,
-        quantwheel::{QuantWheelGexSnapshot, QuantWheelQuota},
+        derive::DeriveOptionInstrument, gex_monitor::GexProxyHistoryPoint,
+        quantwheel::QuantWheelQuota,
     },
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -72,7 +73,7 @@ impl Default for GexDataCoordinator {
 }
 
 impl GexDataCoordinator {
-    pub fn new(cache_path: PathBuf) -> Self {
+    pub(crate) fn new(cache_path: PathBuf) -> Self {
         let persist_heatmap = cache_path == data::data_path(Some(CACHE_FILENAME));
         let owner_id = next_persistence_owner();
         let persistence_epoch = next_persistence_epoch();
@@ -190,7 +191,8 @@ impl GexDataCoordinator {
         self.subscribers = next;
     }
 
-    pub fn subscriber_count(&self, underlying: OptionsUnderlying) -> usize {
+    #[cfg(test)]
+    pub(super) fn subscriber_count(&self, underlying: OptionsUnderlying) -> usize {
         self.subscribers
             .get(&OptionsChainKey::deribit(underlying))
             .copied()
@@ -220,11 +222,8 @@ impl GexDataCoordinator {
         self.quantwheel.due_fetches(now, online)
     }
 
-    pub fn quantwheel_expiry_filter(&self, underlying: OptionsUnderlying) -> GexExpiryFilter {
-        self.quantwheel.expiry_filter(underlying)
-    }
-
-    pub fn complete_quantwheel(
+    #[cfg(test)]
+    pub(super) fn complete_quantwheel(
         &mut self,
         underlying: OptionsUnderlying,
         result: Result<QuantWheelGexSnapshot, Arc<str>>,
@@ -575,7 +574,8 @@ impl GexDataCoordinator {
         )
     }
 
-    pub fn invalidate_persistent(&mut self) -> std::io::Result<()> {
+    #[cfg(test)]
+    pub(super) fn invalidate_persistent(&mut self) -> std::io::Result<()> {
         self.begin_persistent_invalidation().write_inner()
     }
 
@@ -664,7 +664,8 @@ impl GexDataCoordinator {
         Ok(())
     }
 
-    pub fn flush_pending_save(&mut self) -> std::io::Result<()> {
+    #[cfg(test)]
+    pub(super) fn flush_pending_save(&mut self) -> std::io::Result<()> {
         self.flush_and_drain()
     }
 
