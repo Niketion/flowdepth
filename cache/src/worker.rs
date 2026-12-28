@@ -15,12 +15,12 @@ const CACHE_WORKER_MAX_BYTES: usize = 64 * 1024 * 1024;
 const CACHE_CONTROL_WAITERS: usize = 8;
 const CACHE_WARN_INTERVAL: Duration = Duration::from_secs(1);
 /// Bounded time budget for draining pending cache work at exit or restart.
-pub(crate) const CACHE_WORKER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+pub const CACHE_WORKER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub(super) type CacheTask = Box<dyn FnOnce() + Send + 'static>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CacheShutdownOutcome {
+pub enum CacheShutdownOutcome {
     NotStarted,
     Drained,
     AlreadyShutdown,
@@ -30,7 +30,7 @@ pub(crate) enum CacheShutdownOutcome {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CacheFlushOutcome {
+pub enum CacheFlushOutcome {
     NotStarted,
     Flushed,
     Closed,
@@ -61,7 +61,7 @@ impl Drop for ByteReservation {
 
 pub(super) struct WorkerShared {
     reserved_bytes: AtomicUsize,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     peak_reserved_bytes: AtomicUsize,
     max_bytes: usize,
     queue_capacity: usize,
@@ -87,7 +87,7 @@ impl WorkerShared {
                 .compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
             {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-support"))]
                 self.peak_reserved_bytes.fetch_max(next, Ordering::AcqRel);
                 return Some(ByteReservation {
                     shared: Arc::clone(self),
@@ -144,7 +144,7 @@ impl CacheWorker {
         let (sender, receiver) = mpsc::sync_channel::<CacheJob>(capacity);
         let shared = Arc::new(WorkerShared {
             reserved_bytes: AtomicUsize::new(0),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             peak_reserved_bytes: AtomicUsize::new(0),
             max_bytes,
             queue_capacity: capacity,
@@ -463,14 +463,14 @@ impl CacheWorker {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl WorkerShared {
     pub(super) fn reserved_bytes_for_test(&self) -> usize {
         self.reserved_bytes.load(Ordering::Acquire)
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn cache_enqueue_error_label(error: CacheEnqueueError) -> &'static str {
     match error {
         CacheEnqueueError::Full => "Full",
@@ -483,14 +483,16 @@ fn cache_enqueue_error_label(error: CacheEnqueueError) -> &'static str {
 /// Test-only handle around the real production `CacheWorker` for the M9C
 /// application replay benchmark. It exposes bounded enqueue, control enqueue
 /// and reservation telemetry without changing production visibility.
-#[cfg(test)]
-pub(crate) struct CacheWorkerBenchHandle {
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub struct CacheWorkerBenchHandle {
     worker: CacheWorker,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl CacheWorkerBenchHandle {
-    pub(crate) fn spawn(
+    #[doc(hidden)]
+    pub fn spawn(
         queue_capacity: usize,
         max_bytes: usize,
         thread_name: &'static str,
@@ -499,22 +501,26 @@ impl CacheWorkerBenchHandle {
             .map(|worker| Self { worker })
     }
 
-    pub(crate) fn queue_capacity(&self) -> usize {
+    #[doc(hidden)]
+    pub fn queue_capacity(&self) -> usize {
         self.worker.shared.queue_capacity
     }
 
-    pub(crate) fn reserved_bytes(&self) -> usize {
+    #[doc(hidden)]
+    pub fn reserved_bytes(&self) -> usize {
         self.worker.shared.reserved_bytes_for_test()
     }
 
-    pub(crate) fn peak_reserved_bytes(&self) -> usize {
+    #[doc(hidden)]
+    pub fn peak_reserved_bytes(&self) -> usize {
         self.worker
             .shared
             .peak_reserved_bytes
             .load(Ordering::Acquire)
     }
 
-    pub(crate) fn try_enqueue_write(
+    #[doc(hidden)]
+    pub fn try_enqueue_write(
         &self,
         operation: &'static str,
         payload_bytes: usize,
@@ -532,7 +538,8 @@ impl CacheWorkerBenchHandle {
             .map_err(cache_enqueue_error_label)
     }
 
-    pub(crate) async fn enqueue_control(
+    #[doc(hidden)]
+    pub async fn enqueue_control(
         &self,
         operation: &'static str,
         epoch: Option<u64>,

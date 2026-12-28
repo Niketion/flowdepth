@@ -16,7 +16,7 @@ repository = "https://github.com/Niketion/flowdepth"
 homepage = "https://github.com/Niketion/flowdepth"
 
 [workspace]
-members = [ "data", "exchange", "indicator-engine"]
+members = [ "cache", "data", "exchange", "indicator-engine"]
 
 [workspace.dependencies]
 iced_core = { git = "https://github.com/iced-rs/iced.git", rev = "2b275718d19a5cf306537e1d2417a1f5e9d94ef4", features = ["serde"] }
@@ -34,6 +34,7 @@ url = "2.5.8"
 rand = "0.10.1"
 uuid = { version = "1.23.1", features = ["v4"] }
 indicator_engine = { version = "0.8.10", path = "indicator-engine", package = "flowsurface-indicator-engine" }
+cache = { version = "0.8.10", path = "cache", package = "flowsurface-cache" }
 
 data = { version = "0.8.10", path = "data", package = "flowsurface-data" }
 exchange = { version = "0.8.10", path = "exchange", package = "flowsurface-exchange" }
@@ -42,6 +43,9 @@ arrow-array = { version = "59.1", default-features = false }
 arrow-schema = { version = "59.1", default-features = false }
 reqwest = { version = "0.12.28", default-features = false, features = ["cookies", "json", "rustls-tls"] }
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+redb = "4.1.0"
+bincode = { version = "2.0.1", features = ["serde"] }
+tokio = { version = "1.52", default-features = false }
 
 [dependencies]
 iced = { git = "https://github.com/iced-rs/iced.git", rev = "2b275718d19a5cf306537e1d2417a1f5e9d94ef4", default-features = false, features = [
@@ -62,8 +66,6 @@ chrono.workspace = true
 chrono-tz = "0.10.4"
 serde_json.workspace = true
 serde.workspace = true
-bincode = { version = "2.0.1", features = ["serde"] }
-redb = "4.1.0"
 thiserror.workspace = true
 log.workspace = true
 uuid.workspace = true
@@ -75,7 +77,7 @@ url.workspace = true
 fern = "0.7.1"
 reqwest.workspace = true
 rodio = { version = "0.22.2", default-features = false, features = [ "playback", "wav" ]}
-tokio = { version = "1.52", default-features = false, features = ["time", "sync"] }
+tokio = { workspace = true, features = ["time", "sync"] }
 gif = "0.14.2"
 image = { version = "0.25.10", default-features = false, features = ["ico"] }
 rfd = { version = "0.15.4", default-features = false, features = ["xdg-portal", "tokio"] }
@@ -90,9 +92,13 @@ bytes = "1.11.1"
 quick-xml = "0.39.4"
 data.workspace = true
 indicator_engine.workspace = true
+cache.workspace = true
+
+[dev-dependencies]
+cache = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-tokio = { version = "1.52", default-features = false, features = ["net", "io-util"] }
+tokio = { workspace = true, features = ["net", "io-util"] }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

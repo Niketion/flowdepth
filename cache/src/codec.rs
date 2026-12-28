@@ -568,11 +568,11 @@ pub fn merge_bubble_summaries(
         .collect()
 }
 
-pub(crate) fn estimate_records_bytes<T>(count: usize) -> usize {
+pub fn estimate_records_bytes<T>(count: usize) -> usize {
     count.saturating_mul(std::mem::size_of::<T>())
 }
 
-pub(crate) fn estimate_bubble_summaries_bytes(records: &[BubbleVolumeSummary]) -> usize {
+pub fn estimate_bubble_summaries_bytes(records: &[BubbleVolumeSummary]) -> usize {
     records
         .iter()
         .map(|summary| {
@@ -585,18 +585,18 @@ pub(crate) fn estimate_bubble_summaries_bytes(records: &[BubbleVolumeSummary]) -
         .fold(0usize, usize::saturating_add)
 }
 
-pub(crate) fn estimate_proxy_points_bytes(points: &[GexProxyHistoryPoint]) -> usize {
+pub fn estimate_proxy_points_bytes(points: &[GexProxyHistoryPoint]) -> usize {
     estimate_records_bytes::<GexProxyHistoryPoint>(points.len())
 }
 
-pub(crate) fn estimate_derive_trades_bytes(trades: &[DeriveMakerTrade]) -> usize {
+pub fn estimate_derive_trades_bytes(trades: &[DeriveMakerTrade]) -> usize {
     trades
         .iter()
         .map(|trade| std::mem::size_of::<DeriveMakerTrade>().saturating_add(trade.trade_id.len()))
         .fold(0usize, usize::saturating_add)
 }
 
-pub(crate) fn estimate_gex_snapshot_bytes(snapshot: &GexSnapshot) -> usize {
+pub fn estimate_gex_snapshot_bytes(snapshot: &GexSnapshot) -> usize {
     std::mem::size_of::<GexSnapshot>()
         .saturating_add(estimate_records_bytes::<GexStrike>(snapshot.strikes.len()))
         .saturating_add(estimate_records_bytes::<GexExpiryStrike>(

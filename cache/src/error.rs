@@ -10,7 +10,7 @@ pub(super) enum CacheEnqueueError {
 
 /// Classification of a stored cache record that exists but cannot be used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CacheInvalidKind {
+pub enum CacheInvalidKind {
     /// Malformed header, checksum mismatch, decode failure, or trailing bytes.
     Corrupt,
     /// Stored payload or record schema does not match `CACHE_SCHEMA`.
@@ -22,7 +22,7 @@ pub(crate) enum CacheInvalidKind {
 }
 
 impl CacheInvalidKind {
-    pub(crate) const fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             Self::Corrupt => "Corrupt",
             Self::SchemaMismatch { .. } => "SchemaMismatch",
@@ -34,7 +34,7 @@ impl CacheInvalidKind {
 
 /// Result of one validated cache record lookup.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum CacheRecord<T> {
+pub enum CacheRecord<T> {
     Found(T),
     Missing,
     Invalid { kind: CacheInvalidKind },
@@ -42,13 +42,13 @@ pub(crate) enum CacheRecord<T> {
 
 /// A real redb/storage failure. It is never converted into `Missing` or `Invalid`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CacheStorageError {
+pub struct CacheStorageError {
     operation: &'static str,
     message: String,
 }
 
 impl CacheStorageError {
-    pub(crate) fn new(operation: &'static str, message: impl Into<String>) -> Self {
+    pub fn new(operation: &'static str, message: impl Into<String>) -> Self {
         Self {
             operation,
             message: message.into(),
@@ -65,7 +65,7 @@ impl std::fmt::Display for CacheStorageError {
 /// Typed failure modes for asynchronous cache reads so callers can tell an
 /// empty result from a storage, queue, or worker failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum CacheReadError {
+pub enum CacheReadError {
     QueueSaturated,
     WorkerUnavailable,
     WorkerFailed,
@@ -74,7 +74,7 @@ pub(crate) enum CacheReadError {
 }
 
 impl CacheReadError {
-    pub(crate) fn label(&self) -> &'static str {
+    pub fn label(&self) -> &'static str {
         match self {
             Self::QueueSaturated => "QueueSaturated",
             Self::WorkerUnavailable => "WorkerUnavailable",

@@ -1469,13 +1469,13 @@ dependencies = [
  "arrow-array",
  "arrow-ipc",
  "arrow-schema",
- "bincode 2.0.1",
  "bytemuck",
  "bytes",
  "chrono",
  "chrono-tz",
  "enum-map",
  "fern",
+ "flowsurface-cache",
  "flowsurface-data",
  "flowsurface-exchange",
  "flowsurface-indicator-engine",
@@ -1488,7 +1488,6 @@ dependencies = [
  "num-traits",
  "palette",
  "quick-xml",
- "redb",
  "reqwest",
  "rfd",
  "rodio",
@@ -1501,6 +1500,20 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
  "winresource",
+]
+
+[[package]]
+name = "flowsurface-cache"
+version = "0.8.10"
+dependencies = [
+ "bincode 2.0.1",
+ "flowsurface-data",
+ "flowsurface-exchange",
+ "log",
+ "redb",
+ "serde",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
