@@ -1,13 +1,13 @@
 use super::Element;
 use crate::{
     screen::ConfirmDialog,
-    style::{self, Icon, icon_text, modal_container},
+    style::{self, Icon, icon_text},
 };
 use iced::{
     Alignment::{self, Center},
     Color,
     Length::Fill,
-    Theme, border, padding,
+    Theme, padding,
     widget::{
         button, column, container, image, row, scrollable, slider, space, text, tooltip::Position,
     },
@@ -22,7 +22,7 @@ pub mod drag_handle;
 pub mod multi_split;
 pub mod toast;
 
-pub const PANE_CONTROL_BTN_HEIGHT: f32 = 26.0;
+pub const PANE_CONTROL_BTN_HEIGHT: f32 = 24.0;
 
 pub const DEFAULT_TOOLTIP_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -239,28 +239,27 @@ where
         .width(Fill)
         .height(24)
         .style(|theme: &Theme, status| {
-            let palette = theme.palette();
+            let tokens = style::UiTokens::from_theme(theme);
 
             slider::Style {
                 rail: slider::Rail {
-                    backgrounds: (
-                        palette.background.strong.color.into(),
-                        Color::TRANSPARENT.into(),
-                    ),
+                    backgrounds: (tokens.accent_subtle.into(), tokens.input_bg.into()),
                     width: 24.0,
-                    border: border::rounded(2),
+                    border: iced::Border {
+                        radius: style::radius::XS.into(),
+                        width: 1.0,
+                        color: tokens.border_default,
+                    },
                 },
                 handle: slider::Handle {
                     shape: slider::HandleShape::Rectangle {
                         width: 2,
-                        border_radius: 2.0.into(),
+                        border_radius: style::radius::XS.into(),
                     },
                     background: match status {
-                        iced::widget::slider::Status::Active => {
-                            palette.background.strong.color.into()
-                        }
-                        iced::widget::slider::Status::Hovered => palette.primary.base.color.into(),
-                        iced::widget::slider::Status::Dragged => palette.primary.weak.color.into(),
+                        iced::widget::slider::Status::Active => tokens.accent.into(),
+                        iced::widget::slider::Status::Hovered => tokens.accent_hover.into(),
+                        iced::widget::slider::Status::Dragged => tokens.accent_pressed.into(),
                     },
                     border_width: 0.0,
                     border_color: Color::TRANSPARENT,
@@ -273,11 +272,28 @@ where
     }
 
     iced::widget::stack![
-        container(slider).style(modal_container),
-        row![text(label), space::horizontal(), text(to_string(&current))]
-            .padding([0, 10])
-            .height(Fill)
-            .align_y(Center),
+        container(slider).style(|theme: &Theme| {
+            let tokens = style::UiTokens::from_theme(theme);
+
+            container::Style {
+                text_color: Some(tokens.text_primary),
+                background: Some(tokens.input_bg.into()),
+                border: iced::Border {
+                    radius: style::radius::SM.into(),
+                    width: 1.0,
+                    color: tokens.border_default,
+                },
+                ..Default::default()
+            }
+        }),
+        row![
+            text(label),
+            space::horizontal(),
+            style::mono_text(to_string(&current)).size(style::text_size::SMALL),
+        ]
+        .padding([0.0, style::spacing::SM])
+        .height(Fill)
+        .align_y(Center),
     ]
     .into()
 }
@@ -317,22 +333,89 @@ where
 {
     let is_active = link_group.is_some();
 
-    let icon = if let Some(group) = link_group {
-        text(group.to_string())
+    let content: Element<'a, Message> = if let Some(group) = link_group {
+        row![
+            style::icon_text(Icon::Link, 10),
+            style::mono_text(group.to_string()).size(style::text_size::SMALL),
+        ]
+        .spacing(style::spacing::XXS)
+        .align_y(Center)
+        .into()
     } else {
-        text("-")
+        style::icon_text(Icon::Link, 10).into()
     };
 
-    button(
-        icon.font(style::AZERET_MONO)
-            .align_x(Alignment::Start)
-            .align_y(Alignment::Center),
+    let btn = button(content)
+        .style(move |theme: &Theme, status| {
+            let tokens = style::UiTokens::from_theme(theme);
+
+            let (text_color, border_color, background) = if is_active {
+                match status {
+                    button::Status::Disabled => (
+                        tokens.text_disabled,
+                        tokens.border_subtle,
+                        Some(tokens.input_bg),
+                    ),
+                    button::Status::Hovered => (
+                        tokens.accent_hover,
+                        tokens.accent_hover,
+                        Some(tokens.selection_bg),
+                    ),
+                    button::Status::Pressed => (
+                        tokens.accent_pressed,
+                        tokens.accent_pressed,
+                        Some(tokens.accent_subtle),
+                    ),
+                    button::Status::Active => {
+                        (tokens.accent, tokens.accent, Some(tokens.accent_subtle))
+                    }
+                }
+            } else {
+                match status {
+                    button::Status::Disabled => (
+                        tokens.text_disabled,
+                        tokens.border_subtle,
+                        Some(tokens.input_bg),
+                    ),
+                    button::Status::Hovered => (
+                        tokens.text_secondary,
+                        tokens.accent_hover,
+                        Some(tokens.accent_subtle),
+                    ),
+                    button::Status::Pressed => (
+                        tokens.text_primary,
+                        tokens.accent,
+                        Some(tokens.selection_bg),
+                    ),
+                    button::Status::Active => (tokens.text_muted, tokens.border_subtle, None),
+                }
+            };
+
+            button::Style {
+                text_color,
+                background: background.map(|color| color.into()),
+                border: iced::Border {
+                    radius: style::radius::LG.into(),
+                    width: 1.0,
+                    color: border_color,
+                },
+                ..Default::default()
+            }
+        })
+        .on_press(on_press(id))
+        .padding([0.0, style::spacing::XS])
+        .height(PANE_CONTROL_BTN_HEIGHT)
+        .width(34);
+
+    tooltip(
+        btn,
+        Some(if is_active {
+            "Linked pane (click to change link group)"
+        } else {
+            "Independent pane (click to link)"
+        }),
+        Position::Bottom,
     )
-    .style(move |theme: &Theme, status| style::button::bordered_toggle(theme, status, is_active))
-    .on_press(on_press(id))
-    .height(PANE_CONTROL_BTN_HEIGHT)
-    .width(28)
-    .into()
 }
 
 #[macro_export]

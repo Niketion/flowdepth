@@ -1,4 +1,6 @@
-use super::view::should_show_popout_button;
+use super::view::{
+    maximized_mode_labels, pane_resize_control, should_show_popout_button, status_badge_label,
+};
 use super::*;
 use crate::{
     chart::gex::GexChart,
@@ -481,6 +483,57 @@ fn merge_button_only_for_native_popout() {
     assert!(should_show_popout_button(1, true, true));
     // In embedded mode, no merge button (no native popout windows should exist)
     assert!(!should_show_popout_button(1, true, false));
+}
+
+#[test]
+fn stale_and_reconnect_statuses_render_compact_status_indicators() {
+    let mut state = State::default();
+
+    state.status = Status::Stale("feed stale for 45s".to_string());
+    let stale_label = status_badge_label(&state.status).expect("stale badge label");
+    assert!(!stale_label.is_empty());
+    assert_eq!(stale_label, "! Stale");
+    assert!(state.view_status_indicator().is_some());
+
+    state.status = Status::Loading {
+        info: crate::connector::fetcher::InfoKind::FetchingKlines,
+        source: LoadingSource::Reconnect,
+    };
+    let reconnect_label = status_badge_label(&state.status).expect("reconnect badge label");
+    assert!(!reconnect_label.is_empty());
+    assert_eq!(reconnect_label, "Reconnecting");
+    assert!(state.view_status_indicator().is_some());
+
+    state.status = Status::Loading {
+        info: crate::connector::fetcher::InfoKind::FetchingKlines,
+        source: LoadingSource::Historical,
+    };
+    assert_eq!(status_badge_label(&state.status), None);
+    assert!(state.view_status_indicator().is_some());
+
+    state.status = Status::Ready;
+    assert_eq!(status_badge_label(&state.status), None);
+    assert!(state.view_status_indicator().is_none());
+}
+
+#[test]
+fn maximized_pane_exposes_focused_badge_and_restore_action() {
+    assert_eq!(maximized_mode_labels(true), Some(("Focused", "Restore")));
+    assert_eq!(maximized_mode_labels(false), None);
+
+    let (_grid, pane) = pane_grid::State::new(());
+    let (_, message, tooltip) = pane_resize_control(true, pane);
+    assert!(matches!(message, Message::Restore));
+    assert_eq!(tooltip, "Restore");
+    let (_, message, tooltip) = pane_resize_control(false, pane);
+    assert!(matches!(message, Message::MaximizePane(_)));
+    assert_eq!(tooltip, "Maximize");
+
+    assert_eq!(crate::widget::PANE_CONTROL_BTN_HEIGHT, 24.0);
+    assert!(
+        crate::widget::PANE_CONTROL_BTN_HEIGHT < crate::style::sizing::PANE_HEADER_HEIGHT,
+        "pane control buttons must fit inside the pane header"
+    );
 }
 
 #[test]

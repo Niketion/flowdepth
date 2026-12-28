@@ -72,6 +72,10 @@ impl State {
         if let Some(status) = self.view_status_indicator() {
             top_left_buttons = top_left_buttons.push(status);
         }
+        if let Some((badge_label, restore_label)) = maximized_mode_labels(maximized) {
+            top_left_buttons = top_left_buttons.push(focused_badge(badge_label));
+            top_left_buttons = top_left_buttons.push(restore_button(restore_label));
+        }
 
         let content = pane_grid::Content::new(body)
             .style(move |theme| style::pane_background(theme, is_focused));
@@ -128,7 +132,7 @@ impl State {
                     .line_height(1.4)
             ]
             .align_y(Alignment::Center)
-            .spacing(4);
+            .spacing(style::spacing::XS);
 
             let tickers_list_btn = button(content)
                 .on_press(Message::PaneEvent(
@@ -610,7 +614,7 @@ impl State {
                     exchange
                 ),
             ]
-            .spacing(4);
+            .spacing(style::spacing::XS);
 
             let base = chart::view(chart.as_ref(), indicators, timezone)
                 .map(move |message| Message::PaneEvent(id, Event::ChartInteraction(message)));
@@ -793,7 +797,7 @@ impl State {
                     exchange
                 ),
             ]
-            .spacing(4);
+            .spacing(style::spacing::XS);
 
             (
                 self.compose_stack_view(
@@ -822,7 +826,7 @@ impl State {
         }
     }
 
-    fn view_status_indicator<'a>(&'a self) -> Option<Element<'a, Message>> {
+    pub(super) fn view_status_indicator<'a>(&'a self) -> Option<Element<'a, Message>> {
         match &self.status {
             Status::Loading { info, source } => {
                 let action = match (source, info) {
@@ -851,15 +855,40 @@ impl State {
                         "Connection restored: recovering missed open interest".to_string()
                     }
                 };
+                let content: Element<'a, Message> =
+                    if let Some(label) = status_badge_label(&self.status) {
+                        row![
+                            widget::loading_spinner(),
+                            status_badge(label, StatusBadgeKind::Info),
+                        ]
+                        .spacing(style::spacing::XS)
+                        .align_y(Alignment::Center)
+                        .into()
+                    } else {
+                        widget::loading_spinner()
+                    };
                 let indicator = iced::widget::tooltip(
-                    widget::loading_spinner(),
-                    container(text(action)).style(style::tooltip).padding(8),
+                    content,
+                    container(text(action))
+                        .style(style::tooltip)
+                        .padding(style::spacing::SM),
                     tooltip::Position::Bottom,
                 )
                 .delay(widget::DEFAULT_TOOLTIP_DELAY);
                 Some(indicator.into())
             }
-            Status::Stale(msg) => Some(text(msg).into()),
+            Status::Stale(msg) => {
+                let label = status_badge_label(&self.status)?;
+                let indicator = iced::widget::tooltip(
+                    status_badge(label, StatusBadgeKind::Warning),
+                    container(text(msg.clone()))
+                        .style(style::tooltip)
+                        .padding(style::spacing::SM),
+                    tooltip::Position::Bottom,
+                )
+                .delay(widget::DEFAULT_TOOLTIP_DELAY);
+                Some(indicator.into())
+            }
             Status::Ready => None,
         }
     }
@@ -888,7 +917,7 @@ impl State {
             }),
         )
         .align_y(Alignment::Center)
-        .padding(4);
+        .padding(style::spacing::XS);
 
         if self.modal == Some(Modal::Controls) {
             pane_grid::Controls::new(compact_control)
@@ -920,17 +949,17 @@ impl State {
                     is_popout,
                     allow_native_popout,
                 ))
-                .padding([2, 0])
+                .padding([style::spacing::XXS, 0.0])
                 .style(style::pane_title_bar),
             );
         }
 
         let title_bar = pane_grid::TitleBar::new(
             top_left_buttons
-                .padding(padding::left(4))
+                .padding(padding::left(style::spacing::XS))
                 .align_y(Alignment::Center)
-                .spacing(8)
-                .height(Length::Fixed(32.0)),
+                .spacing(style::spacing::SM)
+                .height(Length::Fixed(style::sizing::PANE_HEADER_HEIGHT)),
         )
         .controls(top_right_buttons)
         .style(style::pane_title_bar);
@@ -1009,16 +1038,12 @@ impl State {
         }
 
         if total_panes > 1 {
-            let (resize_icon, message) = if is_maximized {
-                (Icon::ResizeSmall, Message::Restore)
-            } else {
-                (Icon::ResizeFull, Message::MaximizePane(pane))
-            };
+            let (resize_icon, message, resize_tooltip) = pane_resize_control(is_maximized, pane);
 
             buttons = buttons.push(button_with_tooltip(
                 icon_text(resize_icon, 12),
                 message,
-                Some(if is_maximized { "Restore" } else { "Maximize" }),
+                Some(resize_tooltip),
                 tooltip_pos,
                 control_btn_style(is_maximized),
             ));
@@ -1033,9 +1058,9 @@ impl State {
         }
 
         buttons
-            .padding(padding::right(4).left(4))
+            .padding(padding::right(style::spacing::XS).left(style::spacing::XS))
             .align_y(Alignment::Center)
-            .height(Length::Fixed(32.0))
+            .height(Length::Fixed(style::sizing::PANE_HEADER_HEIGHT))
             .into()
     }
 
@@ -1194,26 +1219,38 @@ fn link_group_modal<'a>(
     pane: pane_grid::Pane,
     selected_group: Option<LinkGroup>,
 ) -> Element<'a, Message> {
-    let mut grid = column![].spacing(4);
+    let mut grid = column![].spacing(style::spacing::XS);
     let rows = LinkGroup::ALL.chunks(3);
 
     for row_groups in rows {
-        let mut button_row = row![].spacing(4);
+        let mut button_row = row![].spacing(style::spacing::XS);
 
         for &group in row_groups {
             let is_selected = selected_group == Some(group);
-            let btn_content = text(group.to_string()).font(style::AZERET_MONO);
+            let btn_content: Element<'a, Message> = if is_selected {
+                row![
+                    icon_text(Icon::Checkmark, 10),
+                    style::mono_text(group.to_string()),
+                ]
+                .spacing(style::spacing::XXS)
+                .align_y(Alignment::Center)
+                .into()
+            } else {
+                style::mono_text(group.to_string())
+                    .align_x(Alignment::Center)
+                    .into()
+            };
 
             let btn = if is_selected {
                 button_with_tooltip(
-                    btn_content.align_x(iced::Alignment::Center),
+                    btn_content,
                     Message::SwitchLinkGroup(pane, None),
                     Some("Unlink"),
                     tooltip::Position::Bottom,
                     move |theme, status| style::button::menu_body(theme, status, true),
                 )
             } else {
-                button(btn_content.align_x(iced::Alignment::Center))
+                button(btn_content)
                     .on_press(Message::SwitchLinkGroup(pane, Some(group)))
                     .style(move |theme, status| style::button::menu_body(theme, status, false))
                     .into()
@@ -1225,11 +1262,38 @@ fn link_group_modal<'a>(
         grid = grid.push(button_row);
     }
 
-    container(grid)
-        .width(iced::Length::Fit.max(240))
-        .padding(16)
-        .style(style::chart_modal)
-        .into()
+    let independent_selected = selected_group.is_none();
+    let independent_btn = button(
+        row![
+            icon_text(
+                if independent_selected {
+                    Icon::Checkmark
+                } else {
+                    Icon::Link
+                },
+                10,
+            ),
+            text("Independent (Unlinked)").size(style::text_size::SMALL),
+        ]
+        .spacing(style::spacing::XS)
+        .align_y(Alignment::Center),
+    )
+    .on_press(Message::SwitchLinkGroup(pane, None))
+    .style(move |theme, status| style::button::menu_body(theme, status, independent_selected))
+    .width(Length::Fill);
+
+    container(
+        column![
+            text("Link group").size(style::text_size::SECTION),
+            grid,
+            independent_btn,
+        ]
+        .spacing(style::spacing::SM),
+    )
+    .width(Length::Fit.max(240))
+    .padding(style::spacing::LG)
+    .style(style::chart_modal)
+    .into()
 }
 
 fn ticksize_modifier<'a>(
@@ -1300,4 +1364,131 @@ pub(super) fn should_show_popout_button(
         // Pop out button only shown when there are multiple panes AND native popout is allowed
         total_panes > 1 && allow_native_popout
     }
+}
+
+const FOCUSED_BADGE_LABEL: &str = "Focused";
+const RESTORE_ACTION_LABEL: &str = "Restore";
+const STALE_BADGE_LABEL: &str = "! Stale";
+const RECONNECT_BADGE_LABEL: &str = "Reconnecting";
+
+#[derive(Clone, Copy)]
+enum StatusBadgeKind {
+    Info,
+    Warning,
+}
+
+pub(super) fn maximized_mode_labels(maximized: bool) -> Option<(&'static str, &'static str)> {
+    maximized.then_some((FOCUSED_BADGE_LABEL, RESTORE_ACTION_LABEL))
+}
+
+pub(super) fn status_badge_label(status: &Status) -> Option<&'static str> {
+    match status {
+        Status::Loading {
+            source: LoadingSource::Reconnect,
+            ..
+        } => Some(RECONNECT_BADGE_LABEL),
+        Status::Stale(_) => Some(STALE_BADGE_LABEL),
+        _ => None,
+    }
+}
+
+pub(super) fn pane_resize_control(
+    is_maximized: bool,
+    pane: pane_grid::Pane,
+) -> (Icon, Message, &'static str) {
+    if is_maximized {
+        (Icon::ResizeSmall, Message::Restore, RESTORE_ACTION_LABEL)
+    } else {
+        (Icon::ResizeFull, Message::MaximizePane(pane), "Maximize")
+    }
+}
+
+fn focused_badge<'a>(label: &'a str) -> Element<'a, Message> {
+    container(text(label).size(style::text_size::SMALL))
+        .padding([style::spacing::XXS, style::spacing::SM])
+        .style(|theme: &Theme| {
+            let tokens = style::UiTokens::from_theme(theme);
+
+            container::Style {
+                text_color: Some(tokens.accent),
+                background: Some(tokens.accent_subtle.into()),
+                border: iced::Border {
+                    radius: style::radius::LG.into(),
+                    width: 1.0,
+                    color: tokens.accent,
+                },
+                ..Default::default()
+            }
+        })
+        .into()
+}
+
+fn restore_button<'a>(label: &'a str) -> Element<'a, Message> {
+    button(
+        row![
+            icon_text(Icon::ResizeSmall, 11),
+            text(label).size(style::text_size::SMALL),
+        ]
+        .spacing(style::spacing::XS)
+        .align_y(Alignment::Center),
+    )
+    .on_press(Message::Restore)
+    .style(|theme: &Theme, status| {
+        let tokens = style::UiTokens::from_theme(theme);
+
+        let (text_color, border_color, background) = match status {
+            button::Status::Disabled => (tokens.text_disabled, tokens.border_subtle, None),
+            button::Status::Hovered => (
+                tokens.accent_hover,
+                tokens.accent_hover,
+                Some(tokens.selection_bg),
+            ),
+            button::Status::Pressed => (
+                tokens.text_on_accent,
+                tokens.accent_pressed,
+                Some(tokens.accent_pressed),
+            ),
+            button::Status::Active => (tokens.accent, tokens.accent, Some(tokens.accent_subtle)),
+        };
+
+        button::Style {
+            text_color,
+            background: background.map(|color| color.into()),
+            border: iced::Border {
+                radius: style::radius::LG.into(),
+                width: 1.0,
+                color: border_color,
+            },
+            ..Default::default()
+        }
+    })
+    .padding([0.0, style::spacing::SM])
+    .height(widget::PANE_CONTROL_BTN_HEIGHT)
+    .into()
+}
+
+fn status_badge<'a>(label: &'a str, kind: StatusBadgeKind) -> Element<'a, Message> {
+    container(text(label).size(style::text_size::SMALL))
+        .padding([style::spacing::XXS, style::spacing::SM])
+        .style(move |theme: &Theme| {
+            let tokens = style::UiTokens::from_theme(theme);
+            let (text_color, border_color, background) = match kind {
+                StatusBadgeKind::Info => (tokens.accent, tokens.accent, tokens.accent_subtle),
+                StatusBadgeKind::Warning => {
+                    (tokens.highlight, tokens.highlight, tokens.highlight_subtle)
+                }
+            };
+
+            container::Style {
+                text_color: Some(text_color),
+                background: Some(background.into()),
+                border: iced::Border {
+                    radius: style::radius::LG.into(),
+                    width: 1.0,
+                    color: border_color,
+                },
+                ..Default::default()
+            }
+        })
+        .into()
 }
