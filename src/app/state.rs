@@ -2,15 +2,20 @@
 
 #[cfg(target_os = "windows")]
 use std::collections::HashMap;
-#[cfg(target_os = "windows")]
 use std::sync::Arc;
 
 #[cfg(target_os = "windows")]
 use crate::PendingDock;
 use crate::{
-    Message, StartupLoading, StartupMainWindowTarget,
-    modal::LayoutManager,
-    screen::dashboard::{Dashboard, Sidebar},
+    Message, StartupLoading, StartupMainWindowTarget, StartupWarning,
+    connector::{client::DataSources, gex::GexDataCoordinator, iceberg::IcebergDetectorRegistry},
+    debug_terminal,
+    market_service::MarketConnectivity,
+    modal::{self, LayoutManager, ThemeEditor, audio::AudioStream, network_editor::NetworkEditor},
+    screen::{
+        self,
+        dashboard::{Dashboard, Sidebar},
+    },
     window,
     windowing::WindowingMode,
 };
@@ -40,6 +45,35 @@ pub(crate) struct WorkspaceState {
     pub(crate) sidebar: Sidebar,
     pub(crate) save_state_enabled: bool,
     pub(crate) theme: data::Theme,
+}
+
+pub(crate) struct MarketServices {
+    pub(crate) data_sources: Arc<DataSources>,
+    pub(crate) audio_stream: AudioStream,
+    pub(crate) market_connectivity: MarketConnectivity,
+    pub(crate) iceberg_detectors: IcebergDetectorRegistry,
+}
+
+pub(crate) struct GexServices {
+    pub(crate) gex_coordinator: GexDataCoordinator,
+    pub(crate) deribit_options_client: Option<exchange::options::deribit::DeribitOptionsClient>,
+    pub(crate) quantwheel_gex_client: Option<exchange::options::quantwheel::QuantWheelGexClient>,
+    pub(crate) derive_options_client: Option<exchange::options::derive::DeriveOptionsClient>,
+    pub(crate) gex_monitor_client: Option<exchange::options::gex_monitor::GexMonitorClient>,
+}
+
+pub(crate) struct ModalState {
+    pub(crate) confirm_dialog: Option<screen::ConfirmDialog<Message>>,
+    pub(crate) startup_warning: Option<StartupWarning>,
+    pub(crate) theme_editor: ThemeEditor,
+    pub(crate) network_editor: NetworkEditor,
+    pub(crate) debug_terminal: debug_terminal::State,
+}
+
+pub(crate) struct SettingsState {
+    pub(crate) settings: modal::settings::Settings,
+    pub(crate) network_config: data::Network,
+    pub(crate) running_network_config: data::Network,
 }
 
 impl WorkspaceState {

@@ -133,24 +133,11 @@ struct Flowsurface {
     #[cfg(target_os = "windows")]
     docking: app::state::DockingState,
     workspace: app::state::WorkspaceState,
-    theme_editor: ThemeEditor,
-    network_editor: NetworkEditor,
-    network_config: data::Network,
-    running_network_config: data::Network,
-    data_sources: Arc<DataSources>,
-    audio_stream: AudioStream,
-    confirm_dialog: Option<screen::ConfirmDialog<Message>>,
-    startup_warning: Option<StartupWarning>,
-    settings: modal::settings::Settings,
+    market: app::state::MarketServices,
+    gex: app::state::GexServices,
+    modals: app::state::ModalState,
+    settings: app::state::SettingsState,
     notifications: Notifications,
-    market_connectivity: market_service::MarketConnectivity,
-    iceberg_detectors: connector::iceberg::IcebergDetectorRegistry,
-    debug_terminal: debug_terminal::State,
-    gex_coordinator: connector::gex::GexDataCoordinator,
-    deribit_options_client: Option<exchange::options::deribit::DeribitOptionsClient>,
-    quantwheel_gex_client: Option<exchange::options::quantwheel::QuantWheelGexClient>,
-    derive_options_client: Option<exchange::options::derive::DeriveOptionsClient>,
-    gex_monitor_client: Option<exchange::options::gex_monitor::GexMonitorClient>,
 }
 
 #[cfg(target_os = "windows")]
@@ -464,28 +451,36 @@ impl Flowsurface {
                 save_state_enabled,
                 theme: saved_state.theme,
             },
-            theme_editor: ThemeEditor::new(saved_state.custom_theme),
-            audio_stream,
-            data_sources,
-            confirm_dialog: None,
-            startup_warning,
-            settings: modal::settings::Settings {
-                timezone: saved_state.timezone,
-                ui_scale_factor: saved_state.scale_factor,
-                volume_size_unit: saved_state.volume_size_unit,
+            market: app::state::MarketServices {
+                data_sources,
+                audio_stream,
+                market_connectivity: market_service::MarketConnectivity::new(),
+                iceberg_detectors: connector::iceberg::IcebergDetectorRegistry::default(),
+            },
+            gex: app::state::GexServices {
+                gex_coordinator: connector::gex::GexDataCoordinator::default(),
+                deribit_options_client,
+                quantwheel_gex_client,
+                derive_options_client,
+                gex_monitor_client,
+            },
+            modals: app::state::ModalState {
+                confirm_dialog: None,
+                startup_warning,
+                theme_editor: ThemeEditor::new(saved_state.custom_theme),
+                network_editor: NetworkEditor::new(&saved_state.network),
+                debug_terminal: debug_terminal::State::new(saved_state.debug_terminal_enabled),
+            },
+            settings: app::state::SettingsState {
+                settings: modal::settings::Settings {
+                    timezone: saved_state.timezone,
+                    ui_scale_factor: saved_state.scale_factor,
+                    volume_size_unit: saved_state.volume_size_unit,
+                },
+                network_config: saved_state.network.clone(),
+                running_network_config: saved_state.network.clone(),
             },
             notifications: Notifications::new(),
-            network_config: saved_state.network.clone(),
-            running_network_config: saved_state.network.clone(),
-            network_editor: NetworkEditor::new(&saved_state.network),
-            market_connectivity: market_service::MarketConnectivity::new(),
-            iceberg_detectors: connector::iceberg::IcebergDetectorRegistry::default(),
-            debug_terminal: debug_terminal::State::new(saved_state.debug_terminal_enabled),
-            gex_coordinator: connector::gex::GexDataCoordinator::default(),
-            deribit_options_client,
-            quantwheel_gex_client,
-            derive_options_client,
-            gex_monitor_client,
         };
 
         if let Some(err) = audio_init_err {
@@ -494,7 +489,7 @@ impl Flowsurface {
                 .push(Toast::error(format!("Audio disabled: {err}")));
         }
 
-        match &state.startup_warning {
+        match &state.modals.startup_warning {
             Some(StartupWarning::SavedStateMigrated {
                 from_version,
                 to_version,
@@ -559,77 +554,82 @@ impl Flowsurface {
         )
     }
 
-    fn apply_connectivity_transition(
-        &mut self,
-        transition: market_service::ConnectivityTransition,
-    ) -> Task<Message> {
-        match transition {
-            market_service::ConnectivityTransition::None => Task::none(),
-            market_service::ConnectivityTransition::WentOffline => {
-                log::warn!(
-                    "MARKET Offline | connected_streams={} expected_streams={} reason={:?}",
-                    self.market_connectivity.connected_count(),
-                    self.market_connectivity.expected_count(),
-                    self.market_connectivity.last_reason()
-                );
-                Task::none()
-            }
-            market_service::ConnectivityTransition::Restored => {
-                log::info!(
-                    "MARKET Restored | connected_streams={} expected_streams={} action=resume_and_backfill",
-                    self.market_connectivity.connected_count(),
-                    self.market_connectivity.expected_count()
-                );
-                self.gex_coordinator.reconnect();
-
-                let data_sources = Arc::clone(&self.data_sources);
-                let main_window_id = self.window.main_window.id;
-                let reconnect_time = exchange::UnixMs::now();
-                self.active_dashboard_mut()
-                    .execute_reconnect_backfill(&data_sources, main_window_id, reconnect_time)
-                    .map(move |msg| Message::Dashboard {
-                        layout_id: None,
-                        event: msg,
-                    })
-            }
-        }
-    }
-
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::MarketWsEvent(event) => app::market_events::handle_ws_event(self, event),
-            Message::Tick(now) => app::tick::handle(self, now),
+            Message::MarketWsEvent(event) => app::market_events::handle_ws_event(
+                &mut self.market,
+                &mut self.gex,
+                &mut self.workspace,
+                &mut self.notifications,
+                self.window.main_window.id,
+                event,
+            ),
+            Message::Tick(now) => app::tick::handle(
+                &mut self.window,
+                &mut self.market,
+                &mut self.gex,
+                &mut self.workspace,
+                &mut self.modals,
+                now,
+            ),
             Message::GexFetchCompleted(completion) => {
-                app::market_events::handle_gex_fetch_completed(self, completion)
+                app::market_events::handle_gex_fetch_completed(
+                    &mut self.gex,
+                    &mut self.workspace,
+                    completion,
+                )
             }
             Message::GexPersistentSaveCompleted {
                 epoch,
                 revision,
                 result,
             } => app::market_events::handle_gex_persistent_save_completed(
-                self, epoch, revision, result,
+                &mut self.gex,
+                epoch,
+                revision,
+                result,
             ),
             Message::GexCacheLoadCompleted(result) => {
-                app::market_events::handle_gex_cache_load_completed(self, result)
+                app::market_events::handle_gex_cache_load_completed(
+                    &mut self.gex,
+                    &mut self.workspace,
+                    result,
+                )
             }
             Message::QuantWheelGexFetchCompleted(result) => {
-                app::market_events::handle_quantwheel_gex_fetch_completed(self, result)
+                app::market_events::handle_quantwheel_gex_fetch_completed(
+                    &mut self.gex,
+                    &mut self.workspace,
+                    result,
+                )
             }
             Message::GexProxyFetchCompleted(result) => {
-                app::market_events::handle_gex_proxy_fetch_completed(self, result)
+                app::market_events::handle_gex_proxy_fetch_completed(
+                    &mut self.gex,
+                    &mut self.workspace,
+                    result,
+                )
             }
             Message::DeriveInstrumentsFetchCompleted(completion) => {
-                app::market_events::handle_derive_instruments_fetch_completed(self, completion)
+                app::market_events::handle_derive_instruments_fetch_completed(
+                    &mut self.gex,
+                    &mut self.workspace,
+                    completion,
+                )
             }
             Message::DeriveTradesFetchCompleted(completion) => {
-                app::market_events::handle_derive_trades_fetch_completed(self, completion)
+                app::market_events::handle_derive_trades_fetch_completed(
+                    &mut self.gex,
+                    &mut self.workspace,
+                    completion,
+                )
             }
             Message::WindowEvent(event) => app::layout_window::handle_window_event(
                 &mut self.window,
                 #[cfg(target_os = "windows")]
                 &mut self.docking,
                 &mut self.workspace,
-                &mut self.debug_terminal,
+                &mut self.modals.debug_terminal,
                 event,
             ),
             #[cfg(target_os = "windows")]
@@ -644,7 +644,7 @@ impl Flowsurface {
                 &self.window,
                 &mut self.docking,
                 &mut self.workspace,
-                self.confirm_dialog.as_ref(),
+                self.modals.confirm_dialog.as_ref(),
                 offer,
             ),
             #[cfg(target_os = "windows")]
@@ -660,12 +660,12 @@ impl Flowsurface {
                 app::layout_window::SaveStateContext {
                     workspace: &mut self.workspace,
                     main_window: self.window.main_window.id,
-                    audio_stream: &self.audio_stream,
-                    theme_editor: &self.theme_editor,
-                    settings: &self.settings,
-                    network_config: &self.network_config,
-                    debug_terminal: &self.debug_terminal,
-                    gex_coordinator: &mut self.gex_coordinator,
+                    audio_stream: &self.market.audio_stream,
+                    theme_editor: &self.modals.theme_editor,
+                    settings: &self.settings.settings,
+                    network_config: &self.settings.network_config,
+                    debug_terminal: &self.modals.debug_terminal,
+                    gex_coordinator: &mut self.gex.gex_coordinator,
                 },
                 windows,
             ),
@@ -674,12 +674,12 @@ impl Flowsurface {
                     app::layout_window::SaveStateContext {
                         workspace: &mut self.workspace,
                         main_window: self.window.main_window.id,
-                        audio_stream: &self.audio_stream,
-                        theme_editor: &self.theme_editor,
-                        settings: &self.settings,
-                        network_config: &self.network_config,
-                        debug_terminal: &self.debug_terminal,
-                        gex_coordinator: &mut self.gex_coordinator,
+                        audio_stream: &self.market.audio_stream,
+                        theme_editor: &self.modals.theme_editor,
+                        settings: &self.settings.settings,
+                        network_config: &self.settings.network_config,
+                        debug_terminal: &self.modals.debug_terminal,
+                        gex_coordinator: &mut self.gex.gex_coordinator,
                     },
                     windows,
                 )
@@ -689,14 +689,14 @@ impl Flowsurface {
                     app::layout_window::SaveStateContext {
                         workspace: &mut self.workspace,
                         main_window: self.window.main_window.id,
-                        audio_stream: &self.audio_stream,
-                        theme_editor: &self.theme_editor,
-                        settings: &self.settings,
-                        network_config: &self.network_config,
-                        debug_terminal: &self.debug_terminal,
-                        gex_coordinator: &mut self.gex_coordinator,
+                        audio_stream: &self.market.audio_stream,
+                        theme_editor: &self.modals.theme_editor,
+                        settings: &self.settings.settings,
+                        network_config: &self.settings.network_config,
+                        debug_terminal: &self.modals.debug_terminal,
+                        gex_coordinator: &mut self.gex.gex_coordinator,
                     },
-                    &mut self.confirm_dialog,
+                    &mut self.modals.confirm_dialog,
                     windows,
                 );
                 match outcome {
@@ -706,7 +706,7 @@ impl Flowsurface {
             }
             Message::GoBack => app::layout_window::handle_go_back(
                 &mut self.workspace,
-                &mut self.confirm_dialog,
+                &mut self.modals.confirm_dialog,
                 self.window.main_window.id,
             ),
             Message::ThemeSelected(theme) => app::layout_window::handle_theme_selected(
@@ -720,7 +720,7 @@ impl Flowsurface {
                     #[cfg(target_os = "windows")]
                     &self.docking,
                     &mut self.workspace,
-                    &self.data_sources,
+                    &self.market.data_sources,
                     &mut self.notifications,
                     layout_id,
                     event,
@@ -732,7 +732,7 @@ impl Flowsurface {
             }
             Message::StartupContinueWithDefault => {
                 self.workspace.save_state_enabled = true;
-                self.startup_warning = None;
+                self.modals.startup_warning = None;
                 self.notifications.push(Toast::warn(
                     "Default layout is active. The next save will overwrite saved-state.json; the backup remains available.",
                 ));
@@ -748,7 +748,7 @@ impl Flowsurface {
             }
             Message::StartupWarningNoop | Message::ConnectionOverlayNoop => Task::none(),
             Message::SetTimezone(tz) => {
-                self.settings.timezone = tz;
+                self.settings.settings.timezone = tz;
                 Task::none()
             }
             Message::SetMetadataCaching(enabled) => {
@@ -763,21 +763,33 @@ impl Flowsurface {
                 }
             }
             Message::ScaleFactorChanged(value) => {
-                self.settings.ui_scale_factor = value;
+                self.settings.settings.ui_scale_factor = value;
                 Task::none()
             }
-            Message::InvalidateMarketDataCache => {
-                app::modals::handle_invalidate_market_data_cache(self)
-            }
+            Message::InvalidateMarketDataCache => app::modals::handle_invalidate_market_data_cache(
+                &mut self.modals.confirm_dialog,
+                &mut self.gex.gex_coordinator,
+            ),
             Message::InvalidateMarketDataCacheCompleted(result) => {
-                app::modals::handle_invalidate_market_data_cache_completed(self, result)
+                app::modals::handle_invalidate_market_data_cache_completed(
+                    &mut self.workspace,
+                    &self.window,
+                    &mut self.notifications,
+                    result,
+                )
             }
-            Message::ToggleDebugTerminal(enabled) => {
-                app::modals::handle_toggle_debug_terminal(self, enabled)
-            }
-            Message::DebugTerminal(message) => app::modals::handle_debug_terminal(self, message),
+            Message::ToggleDebugTerminal(enabled) => app::modals::handle_toggle_debug_terminal(
+                &mut self.modals.debug_terminal,
+                &self.window,
+                enabled,
+            ),
+            Message::DebugTerminal(message) => app::modals::handle_debug_terminal(
+                &mut self.modals.debug_terminal,
+                &mut self.notifications,
+                message,
+            ),
             Message::ToggleDialogModal(dialog) => {
-                self.confirm_dialog = dialog;
+                self.modals.confirm_dialog = dialog;
                 Task::none()
             }
             Message::Layouts(message) => app::layout_window::handle_layouts(
@@ -794,35 +806,51 @@ impl Flowsurface {
             Message::TemplateExported(result) => {
                 app::layout_window::handle_template_exported(&mut self.notifications, result)
             }
-            Message::AudioStream(message) => app::modals::handle_audio_stream(self, message),
-            Message::DataFolderRequested => app::modals::handle_data_folder_requested(self),
-            Message::OpenUrlRequested(url) => app::modals::handle_open_url_requested(self, url),
-            Message::ThemeEditor(msg) => app::modals::handle_theme_editor(self, msg),
-            Message::NetworkEditor(msg) => app::modals::handle_network_editor(self, msg),
-            Message::Sidebar(message) => app::modals::handle_sidebar(self, message),
+            Message::AudioStream(message) => app::modals::handle_audio_stream(
+                &mut self.market.audio_stream,
+                &mut self.notifications,
+                message,
+            ),
+            Message::DataFolderRequested => {
+                app::modals::handle_data_folder_requested(&mut self.notifications)
+            }
+            Message::OpenUrlRequested(url) => {
+                app::modals::handle_open_url_requested(&mut self.notifications, url)
+            }
+            Message::ThemeEditor(msg) => app::modals::handle_theme_editor(
+                &mut self.modals.theme_editor,
+                &mut self.workspace,
+                &self.window,
+                msg,
+            ),
+            Message::NetworkEditor(msg) => app::modals::handle_network_editor(
+                &mut self.modals.network_editor,
+                &mut self.settings,
+                &mut self.modals.confirm_dialog,
+                &self.window,
+                &mut self.workspace,
+                &mut self.gex,
+                msg,
+            ),
+            Message::Sidebar(message) => app::modals::handle_sidebar(
+                &mut self.workspace,
+                &mut self.modals.network_editor,
+                &self.settings.network_config,
+                &self.market.data_sources,
+                &self.window,
+                &mut self.notifications,
+                message,
+            ),
             Message::ApplyVolumeSizeUnit(pref) => {
                 app::layout_window::handle_apply_volume_size_unit(
                     &self.workspace,
                     self.window.main_window.id,
-                    &mut self.settings,
-                    &mut self.confirm_dialog,
+                    &mut self.settings.settings,
+                    &mut self.modals.confirm_dialog,
                     pref,
                 )
             }
         }
-    }
-
-    fn startup_dependencies_ready(&self) -> bool {
-        let mut dashboard = self
-            .active_dashboard()
-            .startup_load_status(self.window.main_window.id);
-        if self.deribit_options_client.is_none() {
-            dashboard.loading_gex = 0;
-        }
-
-        !self.workspace.sidebar.is_metadata_loading()
-            && dashboard.is_ready()
-            && self.market_connectivity.is_online()
     }
 
     fn startup_view_state(&self) -> StartupViewState {
@@ -830,7 +858,7 @@ impl Flowsurface {
         let mut dashboard = self
             .active_dashboard()
             .startup_load_status(self.window.main_window.id);
-        if self.deribit_options_client.is_none() {
+        if self.gex.deribit_options_client.is_none() {
             dashboard.loading_gex = 0;
         }
 
@@ -873,9 +901,9 @@ impl Flowsurface {
                 ),
             };
         }
-        if !self.market_connectivity.is_online() {
-            let connected = self.market_connectivity.connected_count();
-            let expected = self.market_connectivity.expected_count();
+        if !self.market.market_connectivity.is_online() {
+            let connected = self.market.market_connectivity.connected_count();
+            let expected = self.market.market_connectivity.expected_count();
             let ratio = if expected == 0 {
                 0.0
             } else {
@@ -978,8 +1006,12 @@ impl Flowsurface {
                 .into();
         }
 
-        if self.debug_terminal.is_window(id) {
-            let content = self.debug_terminal.view().map(Message::DebugTerminal);
+        if self.modals.debug_terminal.is_window(id) {
+            let content = self
+                .modals
+                .debug_terminal
+                .view()
+                .map(Message::DebugTerminal);
             return self.with_connection_overlay(content);
         }
 
@@ -993,10 +1025,10 @@ impl Flowsurface {
                 .workspace
                 .sidebar
                 .view(
-                    self.audio_stream.volume(),
-                    self.market_connectivity.phase(),
-                    self.market_connectivity.connected_count(),
-                    self.market_connectivity.expected_count(),
+                    self.market.audio_stream.volume(),
+                    self.market.market_connectivity.phase(),
+                    self.market.market_connectivity.connected_count(),
+                    self.market.market_connectivity.expected_count(),
                 )
                 .map(Message::Sidebar);
 
@@ -1004,7 +1036,7 @@ impl Flowsurface {
                 .view(
                     &self.window.main_window,
                     tickers_table,
-                    self.settings.timezone,
+                    self.settings.settings.timezone,
                     self.window.windowing_mode.allows_native_popout(),
                 )
                 .map(move |msg| Message::Dashboard {
@@ -1071,10 +1103,15 @@ impl Flowsurface {
             ];
 
             // In embedded mode, show debug terminal as a docked bottom panel
-            let base_with_debug = if self.debug_terminal.is_embedded_visible() {
-                let debug_panel = container(self.debug_terminal.view().map(Message::DebugTerminal))
-                    .height(Length::FillPortion(2))
-                    .width(Length::Fill);
+            let base_with_debug = if self.modals.debug_terminal.is_embedded_visible() {
+                let debug_panel = container(
+                    self.modals
+                        .debug_terminal
+                        .view()
+                        .map(Message::DebugTerminal),
+                )
+                .height(Length::FillPortion(2))
+                .width(Length::Fill);
                 column![
                     container(base).height(Length::FillPortion(5)),
                     iced::widget::rule::horizontal(2).style(style::split_ruler),
@@ -1097,7 +1134,7 @@ impl Flowsurface {
                         id,
                         &self.window.main_window,
                         tickers_table,
-                        self.settings.timezone,
+                        self.settings.settings.timezone,
                         self.window.windowing_mode.allows_native_popout(),
                     )
                     .map(move |msg| Message::Dashboard {
@@ -1109,16 +1146,16 @@ impl Flowsurface {
             .into()
         };
 
-        let content = if let Some(StartupWarning::SavedStateCorrupt { .. }) = &self.startup_warning
-        {
-            main_dialog_modal(
-                content,
-                self.startup_warning_modal(),
-                Message::StartupWarningNoop,
-            )
-        } else {
-            content
-        };
+        let content =
+            if let Some(StartupWarning::SavedStateCorrupt { .. }) = &self.modals.startup_warning {
+                main_dialog_modal(
+                    content,
+                    self.startup_warning_modal(),
+                    Message::StartupWarningNoop,
+                )
+            } else {
+                content
+            };
 
         let content = toast::Manager::new(
             content,
@@ -1138,7 +1175,7 @@ impl Flowsurface {
         &'a self,
         content: Element<'a, Message>,
     ) -> Element<'a, Message> {
-        if self.market_connectivity.overlay_visible() {
+        if self.market.market_connectivity.overlay_visible() {
             main_dialog_modal(
                 content,
                 self.connection_lost_modal(),
@@ -1150,8 +1187,8 @@ impl Flowsurface {
     }
 
     fn connection_lost_modal(&self) -> Element<'_, Message> {
-        let connected = self.market_connectivity.connected_count();
-        let expected = self.market_connectivity.expected_count();
+        let connected = self.market.market_connectivity.connected_count();
+        let expected = self.market.market_connectivity.expected_count();
 
         let status_icon = container(text("!").size(36))
             .width(Length::Fixed(64.0))
@@ -1197,7 +1234,7 @@ impl Flowsurface {
             error,
             original_path,
             backup_path,
-        }) = &self.startup_warning
+        }) = &self.modals.startup_warning
         else {
             return container(column![]).into();
         };
@@ -1245,7 +1282,7 @@ impl Flowsurface {
     }
 
     fn title(&self, _window: window::Id) -> String {
-        if self.debug_terminal.is_window(_window) {
+        if self.modals.debug_terminal.is_window(_window) {
             return "Flowsurface Debug Terminal".to_string();
         }
 
@@ -1257,7 +1294,7 @@ impl Flowsurface {
     }
 
     fn scale_factor(&self, _window: window::Id) -> f32 {
-        self.settings.ui_scale_factor.into()
+        self.settings.settings.ui_scale_factor.into()
     }
 
     fn subscription(&self) -> Subscription<Message> {
@@ -1266,7 +1303,7 @@ impl Flowsurface {
 
         let exchange_streams = self
             .active_dashboard()
-            .market_subscriptions(&self.data_sources.exchange, |ticker| {
+            .market_subscriptions(&self.market.data_sources.exchange, |ticker| {
                 self.workspace.sidebar.ticker_info(ticker)
             })
             .map(Message::MarketWsEvent);
@@ -1280,12 +1317,12 @@ impl Flowsurface {
             .active_dashboard()
             .news_subscriptions(
                 self.window.main_window.id,
-                self.running_network_config.proxy.as_ref(),
+                self.settings.running_network_config.proxy.as_ref(),
             )
             .with(layout_id)
             .map(|(layout_id, event)| Message::Dashboard { layout_id, event });
         let tick = iced::time::every(Duration::from_millis(16)).map(Message::Tick);
-        let debug_terminal = if self.debug_terminal.should_poll() {
+        let debug_terminal = if self.modals.debug_terminal.should_poll() {
             iced::time::every(Duration::from_millis(500))
                 .map(|_| Message::DebugTerminal(debug_terminal::Message::Refresh))
         } else {
@@ -1345,71 +1382,12 @@ impl Flowsurface {
         app::layout_window::dock_receiver_active(
             &self.window,
             &self.workspace,
-            self.confirm_dialog.as_ref(),
+            self.modals.confirm_dialog.as_ref(),
         )
     }
 
     fn active_dashboard(&self) -> &Dashboard {
         self.workspace.active_dashboard()
-    }
-
-    fn active_dashboard_mut(&mut self) -> &mut Dashboard {
-        self.workspace.active_dashboard_mut()
-    }
-
-    fn sync_gex_dashboard(&mut self, now: exchange::UnixMs) {
-        let coordinator = &mut self.gex_coordinator;
-        for dashboard in self.workspace.layout_manager.iter_dashboards_mut() {
-            dashboard.sync_gex(coordinator, now);
-        }
-    }
-
-    fn open_startup_popouts(&mut self) -> Task<Message> {
-        if !self.window.windowing_mode.allows_native_popout() {
-            return Task::none();
-        }
-        let Some(layout_id) = self
-            .workspace
-            .layout_manager
-            .active_layout_id()
-            .map(|id| id.unique)
-        else {
-            return Task::none();
-        };
-
-        self.workspace
-            .layout_manager
-            .get_mut(layout_id)
-            .map(|layout| {
-                layout
-                    .dashboard
-                    .open_popout_windows()
-                    .map(move |event| Message::Dashboard {
-                        layout_id: Some(layout_id),
-                        event,
-                    })
-            })
-            .unwrap_or_else(Task::none)
-    }
-
-    fn open_main_dashboard_window(&mut self) -> Task<Message> {
-        let old_window = self.window.main_window.id;
-        let target = self.window.startup_main_window_target;
-        let config = window::Settings {
-            size: target.size,
-            position: target.position,
-            exit_on_close_request: false,
-            ..window::settings()
-        };
-        let (new_window, open) = window::open(config);
-        self.window.closing_startup_window = Some(old_window);
-        self.window.main_window = window::Window::new(new_window);
-
-        #[cfg(target_os = "windows")]
-        let open = open.then(window::docking::register_main);
-        #[cfg(not(target_os = "windows"))]
-        let open = open.discard();
-        Task::batch([window::close(old_window), open])
     }
 
     fn view_with_modal<'a>(
@@ -1422,11 +1400,11 @@ impl Flowsurface {
 
         match menu {
             sidebar::Menu::Settings => {
-                let settings_modal = self.settings.view(
+                let settings_modal = self.settings.settings.view(
                     &self.workspace.theme.0,
-                    self.theme_editor.custom_theme.as_ref(),
+                    self.modals.theme_editor.custom_theme.as_ref(),
                     &self.workspace.sidebar,
-                    self.debug_terminal.enabled(),
+                    self.modals.debug_terminal.enabled(),
                 );
                 let (align_x, padding) = match sidebar_pos {
                     sidebar::Position::Left => (Alignment::Start, padding::left(44).bottom(4)),
@@ -1442,7 +1420,7 @@ impl Flowsurface {
                     align_x,
                 );
 
-                if let Some(dialog) = &self.confirm_dialog {
+                if let Some(dialog) = &self.modals.confirm_dialog {
                     let dialog_content =
                         confirm_dialog_container(dialog.clone(), Message::ToggleDialogModal(None));
 
@@ -1525,7 +1503,8 @@ impl Flowsurface {
 
                 dashboard_modal(
                     base,
-                    self.audio_stream
+                    self.market
+                        .audio_stream
                         .view(trade_streams_list)
                         .map(Message::AudioStream),
                     Message::Sidebar(dashboard::sidebar::Message::ToggleSidebarMenu(None)),
@@ -1542,7 +1521,8 @@ impl Flowsurface {
 
                 dashboard_modal(
                     base,
-                    self.theme_editor
+                    self.modals
+                        .theme_editor
                         .view(&self.workspace.theme.0)
                         .map(Message::ThemeEditor),
                     Message::Sidebar(dashboard::sidebar::Message::ToggleSidebarMenu(None)),
@@ -1559,11 +1539,13 @@ impl Flowsurface {
 
                 let base_content = dashboard_modal(
                     base,
-                    self.network_editor
+                    self.modals
+                        .network_editor
                         .view(
-                            &self.network_config,
-                            self.network_config
-                                .requires_restart_from(&self.running_network_config),
+                            &self.settings.network_config,
+                            self.settings
+                                .network_config
+                                .requires_restart_from(&self.settings.running_network_config),
                         )
                         .map(Message::NetworkEditor),
                     Message::Sidebar(dashboard::sidebar::Message::ToggleSidebarMenu(None)),
@@ -1572,7 +1554,7 @@ impl Flowsurface {
                     align_x,
                 );
 
-                if let Some(dialog) = &self.confirm_dialog {
+                if let Some(dialog) = &self.modals.confirm_dialog {
                     let dialog_content =
                         confirm_dialog_container(dialog.clone(), Message::ToggleDialogModal(None));
 
