@@ -383,7 +383,7 @@ impl Content {
     pub fn change_visual_config(&mut self, config: VisualConfig) -> bool {
         match (self, config) {
             (Content::Kline { chart: Some(c), .. }, VisualConfig::Kline(cfg)) => {
-                c.set_visual_config(cfg);
+                c.set_visual_config(*cfg);
                 false
             }
             (Content::Heatmap { chart: Some(c), .. }, VisualConfig::Heatmap(cfg)) => {

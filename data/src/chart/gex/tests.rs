@@ -440,6 +440,51 @@ fn previous_default_history_window_migrates_to_twenty_four_hours() {
 }
 
 #[test]
+fn legacy_levels_config_defaults_new_heatmap_fields() {
+    let config: GexLevelsConfig = serde_json::from_value(serde_json::json!({
+        "overlay_mode": "NetHeatmap",
+        "current_profile_width_percent": 15.0
+    }))
+    .expect("legacy GEX levels config");
+
+    assert_eq!(config.visualization_mode, GexVisualizationMode::Classic);
+    assert_eq!(config.heatmap_palette, GexHeatmapPalette::Signed);
+    assert_eq!(config.heatmap_opacity, 0.78);
+    assert_eq!(config.heatmap_intensity, 1.0);
+    assert!(config.show_heatmap_legend);
+}
+
+#[test]
+fn migrate_clamps_heatmap_opacity_and_intensity() {
+    let mut low = GexLevelsConfig {
+        heatmap_opacity: 0.02,
+        heatmap_intensity: 4.0,
+        ..GexLevelsConfig::default()
+    };
+    low.migrate_legacy_defaults();
+    assert_eq!(low.heatmap_opacity, 0.15);
+    assert_eq!(low.heatmap_intensity, 2.0);
+
+    let mut high = GexLevelsConfig {
+        heatmap_opacity: 1.8,
+        heatmap_intensity: 0.1,
+        ..GexLevelsConfig::default()
+    };
+    high.migrate_legacy_defaults();
+    assert_eq!(high.heatmap_opacity, 1.0);
+    assert_eq!(high.heatmap_intensity, 0.4);
+
+    let mut non_finite = GexLevelsConfig {
+        heatmap_opacity: f32::NAN,
+        heatmap_intensity: f32::INFINITY,
+        ..GexLevelsConfig::default()
+    };
+    non_finite.migrate_legacy_defaults();
+    assert_eq!(non_finite.heatmap_opacity, 0.78);
+    assert_eq!(non_finite.heatmap_intensity, 1.0);
+}
+
+#[test]
 fn legacy_auto_resolution_migrates_to_explicit_512_samples() {
     let resolution: GexScenarioResolution =
         serde_json::from_str("\"Auto\"").expect("legacy resolution");
@@ -1538,4 +1583,307 @@ fn agreement_and_derive_calculation_leave_deribit_structure_unchanged() {
         oi_proxy_agreement(&before, Some(&opposite)),
         OiProxyAgreement::Insufficient
     );
+}
+
+fn heatmap_band(strike: f64, strength: f32) -> GexZoneBand {
+    GexZoneBand {
+        source_strike: None,
+        strike,
+        lower_price: strike - 1.0,
+        upper_price: strike + 1.0,
+        normalized_strength: strength,
+        net_gex_1pct: f64::from(strength) * 100.0,
+    }
+}
+
+fn heatmap_zone(
+    observed_at: u64,
+    strike: f64,
+    strength: f32,
+    sign: GexZoneSign,
+    state: GexZoneState,
+    missing_buckets: u8,
+) -> GexZone {
+    let band = heatmap_band(strike, strength);
+    GexZone {
+        id: 1,
+        observed_at: UnixMs::new(observed_at),
+        lower_price: band.lower_price,
+        upper_price: band.upper_price,
+        peak_price: strike,
+        net_gex_1pct: band.net_gex_1pct,
+        absolute_gex_1pct: 100.0,
+        normalized_strength: strength,
+        persistence_score: strength * 0.5,
+        sign,
+        dominant_expiry: None,
+        gamma_provenance: GexGammaProvenance::Derived,
+        state,
+        missing_buckets,
+        bands: vec![band].into(),
+    }
+}
+
+fn heatmap_frame(
+    bucket_start: u64,
+    interval_end: Option<u64>,
+    _observed_at: u64,
+    zones: Vec<GexZone>,
+) -> GexZoneFrame {
+    GexZoneFrame {
+        bucket_start: UnixMs::new(bucket_start),
+        interval_end: interval_end.map(UnixMs::new),
+        source_spot: 100.0,
+        zones: zones.into(),
+    }
+}
+
+#[test]
+fn heatmap_runs_merge_contiguous_equivalent_deribit_frames() {
+    let mut first = heatmap_zone(
+        1_001,
+        100.0,
+        0.50,
+        GexZoneSign::Positive,
+        GexZoneState::Active,
+        0,
+    );
+    first.persistence_score = 0.40;
+    let mut second = heatmap_zone(
+        2_001,
+        100.0,
+        0.52,
+        GexZoneSign::Positive,
+        GexZoneState::Active,
+        0,
+    );
+    second.persistence_score = 0.65;
+    let mut third = heatmap_zone(
+        3_001,
+        100.0,
+        0.53,
+        GexZoneSign::Positive,
+        GexZoneState::Active,
+        0,
+    );
+    third.persistence_score = 0.55;
+    let frames = vec![
+        heatmap_frame(1_000, Some(2_000), 1_001, vec![first]),
+        heatmap_frame(2_000, Some(3_000), 2_001, vec![second]),
+        heatmap_frame(3_000, Some(4_000), 3_001, vec![third]),
+    ];
+
+    let runs = build_gex_heatmap_runs(&frames, 0.10);
+
+    assert_eq!(runs.len(), 1);
+    let run = &runs[0];
+    assert_eq!(run.start, UnixMs::new(1_000));
+    assert_eq!(run.end, Some(UnixMs::new(4_000)));
+    assert_eq!(run.observed_at, UnixMs::new(3_001));
+    assert_eq!(run.strike, 100.0);
+    assert_eq!(run.normalized_strength, 0.50);
+    assert_eq!(run.persistence_score, 0.65);
+}
+
+#[test]
+fn heatmap_runs_stop_at_temporal_gaps_without_interpolation() {
+    let zone = || {
+        heatmap_zone(
+            1_001,
+            100.0,
+            0.50,
+            GexZoneSign::Positive,
+            GexZoneState::Active,
+            0,
+        )
+    };
+    let frames = vec![
+        heatmap_frame(1_000, Some(2_000), 1_001, vec![zone()]),
+        heatmap_frame(3_000, Some(4_000), 3_001, vec![zone()]),
+    ];
+
+    let runs = build_gex_heatmap_runs(&frames, 0.10);
+
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[0].start, UnixMs::new(1_000));
+    assert_eq!(runs[0].end, Some(UnixMs::new(2_000)));
+    assert_eq!(runs[1].start, UnixMs::new(3_000));
+    assert_eq!(runs[1].end, Some(UnixMs::new(4_000)));
+}
+
+#[test]
+fn heatmap_runs_split_on_strength_change_sign_flip_or_fading() {
+    let frames = vec![
+        heatmap_frame(
+            1_000,
+            Some(2_000),
+            1_001,
+            vec![heatmap_zone(
+                1_001,
+                100.0,
+                0.50,
+                GexZoneSign::Positive,
+                GexZoneState::Active,
+                0,
+            )],
+        ),
+        heatmap_frame(
+            2_000,
+            Some(3_000),
+            2_001,
+            vec![heatmap_zone(
+                2_001,
+                100.0,
+                0.60,
+                GexZoneSign::Positive,
+                GexZoneState::Active,
+                0,
+            )],
+        ),
+        heatmap_frame(
+            3_000,
+            Some(4_000),
+            3_001,
+            vec![heatmap_zone(
+                3_001,
+                100.0,
+                0.60,
+                GexZoneSign::Negative,
+                GexZoneState::Active,
+                0,
+            )],
+        ),
+        heatmap_frame(
+            4_000,
+            Some(5_000),
+            4_001,
+            vec![heatmap_zone(
+                4_001,
+                100.0,
+                0.60,
+                GexZoneSign::Negative,
+                GexZoneState::Fading,
+                1,
+            )],
+        ),
+    ];
+
+    let runs = build_gex_heatmap_runs(&frames, 0.10);
+
+    assert_eq!(runs.len(), 4);
+    assert_eq!(runs[0].strike, 100.0);
+    assert_eq!(runs[1].strike, 100.0);
+    assert_eq!(runs[1].normalized_strength, 0.60);
+    assert_eq!(runs[2].sign, GexZoneSign::Negative);
+    assert_eq!(runs[3].state, GexZoneState::Fading);
+    assert_eq!(runs[3].missing_buckets, 1);
+}
+
+#[test]
+fn heatmap_runs_preserve_open_quantwheel_interval_without_future_end() {
+    let first = heatmap_zone(
+        1_000,
+        100.0,
+        0.60,
+        GexZoneSign::Positive,
+        GexZoneState::Active,
+        0,
+    );
+    let second = heatmap_zone(
+        2_000,
+        100.0,
+        0.62,
+        GexZoneSign::Positive,
+        GexZoneState::Active,
+        0,
+    );
+    let frames = vec![
+        heatmap_frame(1_000, Some(2_000), 1_000, vec![first]),
+        heatmap_frame(2_000, None, 2_000, vec![second]),
+    ];
+
+    let runs = build_gex_heatmap_runs(&frames, 0.10);
+
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].start, UnixMs::new(1_000));
+    assert_eq!(runs[0].end, None);
+    assert_eq!(runs[0].observed_at, UnixMs::new(2_000));
+
+    let open = heatmap_zone(
+        2_000,
+        100.0,
+        0.60,
+        GexZoneSign::Positive,
+        GexZoneState::Active,
+        0,
+    );
+    let trailing = heatmap_zone(
+        3_000,
+        100.0,
+        0.60,
+        GexZoneSign::Positive,
+        GexZoneState::Active,
+        0,
+    );
+    let runs = build_gex_heatmap_runs(
+        &[
+            heatmap_frame(2_000, None, 2_000, vec![open]),
+            heatmap_frame(3_000, Some(4_000), 3_000, vec![trailing]),
+        ],
+        0.10,
+    );
+    assert_eq!(runs.len(), 2);
+    assert_eq!(runs[0].end, None);
+    assert_eq!(runs[1].start, UnixMs::new(3_000));
+}
+
+#[test]
+fn heatmap_runs_have_non_overlapping_strike_bounds() {
+    let zone = GexZone {
+        id: 7,
+        observed_at: UnixMs::new(1_001),
+        lower_price: 95.0,
+        upper_price: 135.0,
+        peak_price: 110.0,
+        net_gex_1pct: 300.0,
+        absolute_gex_1pct: 300.0,
+        normalized_strength: 0.5,
+        persistence_score: 0.5,
+        sign: GexZoneSign::Positive,
+        dominant_expiry: None,
+        gamma_provenance: GexGammaProvenance::Derived,
+        state: GexZoneState::Active,
+        missing_buckets: 0,
+        bands: vec![
+            heatmap_band(100.0, 0.40),
+            heatmap_band(110.0, 0.50),
+            heatmap_band(135.0, 0.45),
+        ]
+        .into(),
+    };
+    let frames = vec![heatmap_frame(1_000, Some(2_000), 1_001, vec![zone])];
+
+    let runs = build_gex_heatmap_runs(&frames, 0.10);
+
+    assert_eq!(runs.len(), 3);
+    for run in &runs {
+        assert!(run.lower_price.is_finite() && run.upper_price.is_finite());
+        assert!(run.lower_price > 0.0);
+        assert!(run.lower_price <= run.strike && run.strike <= run.upper_price);
+    }
+    for pair in runs.windows(2) {
+        assert!(
+            pair[0].upper_price <= pair[1].lower_price,
+            "strike intervals overlap: {} > {}",
+            pair[0].upper_price,
+            pair[1].lower_price
+        );
+    }
+    assert_eq!(runs[0].strike, 100.0);
+    assert_eq!(runs[0].upper_price, 105.0);
+    assert_eq!(runs[1].strike, 110.0);
+    assert_eq!(runs[1].lower_price, 105.0);
+    assert_eq!(runs[2].strike, 135.0);
+    assert!(runs[1].is_peak);
+    assert!(!runs[0].is_peak);
 }

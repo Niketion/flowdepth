@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use super::config::{GexGammaProvenance, GexLevelsConfig};
 use super::types::{
-    GexExpiryStrike, GexSnapshot, GexStrike, GexZone, GexZoneBand, GexZoneFrame, GexZoneSign,
-    GexZoneState,
+    GexExpiryStrike, GexHeatmapCellRun, GexSnapshot, GexStrike, GexZone, GexZoneBand, GexZoneFrame,
+    GexZoneSign, GexZoneState,
 };
 
 #[derive(Clone, Copy)]
@@ -684,6 +684,166 @@ pub fn build_quantwheel_gex_intervals(
         previous = current;
     }
     frames
+}
+
+/// Builds temporal exposure-heatmap runs from zone frames.
+///
+/// Every band gets symmetric, non-overlapping vertical bounds derived from
+/// adjacent strike spacing and the frame's median spacing. Runs merge only when
+/// the previous run ends exactly at the next frame's `bucket_start` and the
+/// band attributes remain equivalent. Open intervals (`end: None`) never merge.
+pub fn build_gex_heatmap_runs(
+    frames: &[GexZoneFrame],
+    tolerance_percent: f32,
+) -> Vec<GexHeatmapCellRun> {
+    let tolerance = if tolerance_percent.is_finite() {
+        f64::from(tolerance_percent.clamp(0.0, 1.0))
+    } else {
+        0.0
+    };
+    let mut ordered_frames = frames.iter().collect::<Vec<_>>();
+    ordered_frames.sort_by(|a, b| {
+        a.bucket_start
+            .cmp(&b.bucket_start)
+            .then_with(|| a.interval_end.cmp(&b.interval_end))
+    });
+
+    let mut runs: Vec<GexHeatmapCellRun> = Vec::new();
+
+    for frame in ordered_frames {
+        let mut entries = frame
+            .zones
+            .iter()
+            .flat_map(|zone| zone.bands.iter().map(move |band| (zone, band)))
+            .collect::<Vec<_>>();
+        entries.sort_by(|a, b| {
+            a.1.strike
+                .total_cmp(&b.1.strike)
+                .then_with(|| a.0.sign.cmp(&b.0.sign))
+        });
+        if entries.is_empty() {
+            continue;
+        }
+
+        let gaps = entries
+            .windows(2)
+            .map(|pair| pair[1].1.strike - pair[0].1.strike)
+            .filter(|gap| gap.is_finite() && *gap > 0.0)
+            .collect::<Vec<_>>();
+        let widths = entries
+            .iter()
+            .map(|(_, band)| band.upper_price - band.lower_price)
+            .filter(|width| width.is_finite() && *width > 0.0)
+            .collect::<Vec<_>>();
+        let median_gap = median(&gaps)
+            .or_else(|| median(&widths))
+            .unwrap_or_else(|| {
+                if frame.source_spot.is_finite() && frame.source_spot > 0.0 {
+                    frame.source_spot * 0.002
+                } else {
+                    0.0
+                }
+            });
+        let max_half_width = (median_gap * 0.5).max(0.0);
+        let count = entries.len();
+
+        for (index, (zone, band)) in entries.iter().enumerate() {
+            let strike = band.strike;
+            let left_gap = (index > 0).then(|| strike - entries[index - 1].1.strike);
+            let right_gap = (index + 1 < count).then(|| entries[index + 1].1.strike - strike);
+            let neighbor_half = |gap: Option<f64>| {
+                gap.filter(|value| value.is_finite() && *value >= 0.0)
+                    .map(|value| value * 0.5)
+            };
+            let half_width = match (neighbor_half(left_gap), neighbor_half(right_gap)) {
+                (Some(left), Some(right)) => left.min(right),
+                (Some(half), None) | (None, Some(half)) => half,
+                (None, None) => {
+                    let band_half = (band.upper_price - band.lower_price) * 0.5;
+                    if band_half.is_finite() && band_half > 0.0 {
+                        band_half
+                    } else {
+                        max_half_width
+                    }
+                }
+            }
+            .min(max_half_width)
+            .max(0.0);
+            let lower_price = (strike - half_width).max(f64::MIN_POSITIVE);
+            let upper_price = (strike + half_width).max(strike);
+            let is_peak = zone.peak_price.to_bits() == band.strike.to_bits();
+
+            let matched = runs.iter_mut().rev().find(|run| {
+                run.end == Some(frame.bucket_start)
+                    && heatmap_runs_equivalent(run, zone, band, is_peak, tolerance)
+            });
+            if let Some(run) = matched {
+                run.end = frame.interval_end;
+                run.persistence_score = run.persistence_score.max(zone.persistence_score);
+                run.observed_at = zone.observed_at;
+                continue;
+            }
+
+            runs.push(GexHeatmapCellRun {
+                start: frame.bucket_start,
+                end: frame.interval_end,
+                observed_at: zone.observed_at,
+                strike,
+                lower_price,
+                upper_price,
+                net_gex_1pct: band.net_gex_1pct,
+                normalized_strength: band.normalized_strength,
+                persistence_score: zone.persistence_score,
+                sign: zone.sign,
+                state: zone.state,
+                missing_buckets: zone.missing_buckets,
+                is_peak,
+                dominant_expiry: zone.dominant_expiry,
+                gamma_provenance: zone.gamma_provenance,
+                source_strike: band.source_strike,
+            });
+        }
+    }
+
+    runs.sort_by(|a, b| {
+        a.start
+            .cmp(&b.start)
+            .then_with(|| a.strike.total_cmp(&b.strike))
+            .then_with(|| a.lower_price.total_cmp(&b.lower_price))
+            .then_with(|| {
+                a.source_strike
+                    .map(f64::to_bits)
+                    .cmp(&b.source_strike.map(f64::to_bits))
+            })
+    });
+    runs
+}
+
+fn heatmap_runs_equivalent(
+    run: &GexHeatmapCellRun,
+    zone: &GexZone,
+    band: &GexZoneBand,
+    is_peak: bool,
+    tolerance: f64,
+) -> bool {
+    if run.sign != zone.sign
+        || run.state != zone.state
+        || run.missing_buckets != zone.missing_buckets
+        || run.is_peak != is_peak
+    {
+        return false;
+    }
+    let strength_delta = (run.normalized_strength - band.normalized_strength).abs();
+    if !strength_delta.is_finite() || strength_delta > 0.04 {
+        return false;
+    }
+    match (run.source_strike, band.source_strike) {
+        (Some(previous), Some(current)) => previous.to_bits() == current.to_bits(),
+        _ => {
+            let scale = run.strike.abs().max(band.strike.abs()).max(f64::EPSILON);
+            (run.strike - band.strike).abs() / scale <= tolerance
+        }
+    }
 }
 
 fn limit_tracked_zones(zones: &mut Vec<GexZone>, sign: GexZoneSign, limit: u8) {

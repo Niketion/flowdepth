@@ -167,7 +167,7 @@ impl std::fmt::Display for LinkGroup {
 pub enum VisualConfig {
     Heatmap(heatmap::Config),
     TimeAndSales(timeandsales::Config),
-    Kline(kline::Config),
+    Kline(Box<kline::Config>),
     Ladder(ladder::Config),
     Comparison(comparison::Config),
     Gex(gex::Config),
@@ -190,7 +190,7 @@ impl VisualConfig {
 
     pub fn kline(&self) -> Option<kline::Config> {
         match self {
-            Self::Kline(cfg) => Some(*cfg),
+            Self::Kline(cfg) => Some(**cfg),
             _ => None,
         }
     }

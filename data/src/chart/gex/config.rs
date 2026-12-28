@@ -145,6 +145,33 @@ impl std::fmt::Display for GexLevelColor {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
+pub enum GexVisualizationMode {
+    #[default]
+    Classic,
+    Zones,
+    ExposureHeatmap,
+}
+
+impl GexVisualizationMode {
+    pub const ALL: [Self; 3] = [Self::Classic, Self::Zones, Self::ExposureHeatmap];
+}
+
+display_enum!(GexVisualizationMode, Classic => "Classic", Zones => "Zones", ExposureHeatmap => "Exposure Heatmap");
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
+pub enum GexHeatmapPalette {
+    #[default]
+    Signed,
+    ThermalIntensity,
+}
+
+impl GexHeatmapPalette {
+    pub const ALL: [Self; 2] = [Self::Signed, Self::ThermalIntensity];
+}
+
+display_enum!(GexHeatmapPalette, Signed => "Signed (Positive / Negative)", ThermalIntensity => "Thermal Intensity");
+
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct GexLevelsConfig {
@@ -170,6 +197,11 @@ pub struct GexLevelsConfig {
     pub show_call_wall_marker: bool,
     pub show_put_wall_marker: bool,
     pub show_hover_tooltip: bool,
+    pub visualization_mode: GexVisualizationMode,
+    pub heatmap_palette: GexHeatmapPalette,
+    pub heatmap_opacity: f32,
+    pub heatmap_intensity: f32,
+    pub show_heatmap_legend: bool,
 }
 
 impl Default for GexLevelsConfig {
@@ -196,6 +228,11 @@ impl Default for GexLevelsConfig {
             show_call_wall_marker: true,
             show_put_wall_marker: true,
             show_hover_tooltip: true,
+            visualization_mode: GexVisualizationMode::Classic,
+            heatmap_palette: GexHeatmapPalette::Signed,
+            heatmap_opacity: 0.78,
+            heatmap_intensity: 1.0,
+            show_heatmap_legend: true,
         }
     }
 }
@@ -211,6 +248,16 @@ impl GexLevelsConfig {
         self.max_negative_zones = self.max_negative_zones.clamp(1, 6);
         self.fade_buckets = self.fade_buckets.clamp(1, 3);
         self.current_profile_width_percent = self.current_profile_width_percent.clamp(4.0, 7.0);
+        self.heatmap_opacity = if self.heatmap_opacity.is_finite() {
+            self.heatmap_opacity.clamp(0.15, 1.0)
+        } else {
+            0.78
+        };
+        self.heatmap_intensity = if self.heatmap_intensity.is_finite() {
+            self.heatmap_intensity.clamp(0.4, 2.0)
+        } else {
+            1.0
+        };
     }
 }
 

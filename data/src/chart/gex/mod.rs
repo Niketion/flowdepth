@@ -27,7 +27,8 @@ pub use calc::{
 };
 pub use config::{
     Config, DEFAULT_SCENARIO_POINTS, GexExpiryFilter, GexGammaProvenance, GexGammaSource,
-    GexLevelColor, GexLevelsConfig, GexScenarioResolution, GexSignModel, NATIVE_GAMMA_MAX_AGE_MS,
+    GexHeatmapPalette, GexLevelColor, GexLevelsConfig, GexScenarioResolution, GexSignModel,
+    GexVisualizationMode, NATIVE_GAMMA_MAX_AGE_MS,
 };
 pub use flows::calculate_derive_maker_gamma_flow;
 pub use metrics::{
@@ -42,15 +43,15 @@ pub use proxy::{
     build_gex_proxy_zone_frames, map_proxy_price, map_proxy_snapshot, quantwheel_snapshot,
 };
 pub use types::{
-    DeriveMakerGammaFlow, FlowQuality, GexExpiryStrike, GexFreshness, GexHeatmapSnapshot,
-    GexProxyMetadata, GexProxyStrikeMapping, GexProxyZone, GexProxyZoneFrame, GexProxyZoneRole,
-    GexScenarioPoint, GexSnapshot, GexStrike, GexZone, GexZoneBand, GexZoneFrame, GexZoneSign,
-    GexZoneState, MakerGammaFlowWindow, ObservedGammaDirection, OiProxyAgreement,
+    DeriveMakerGammaFlow, FlowQuality, GexExpiryStrike, GexFreshness, GexHeatmapCellRun,
+    GexHeatmapSnapshot, GexProxyMetadata, GexProxyStrikeMapping, GexProxyZone, GexProxyZoneFrame,
+    GexProxyZoneRole, GexScenarioPoint, GexSnapshot, GexStrike, GexZone, GexZoneBand, GexZoneFrame,
+    GexZoneSign, GexZoneState, MakerGammaFlowWindow, ObservedGammaDirection, OiProxyAgreement,
     oi_proxy_agreement,
 };
 pub use zones::{
-    build_gex_zone_frames, build_quantwheel_gex_intervals, dominant_expiry, extract_gex_zones,
-    gex_bucket_start, gex_percentile_95, zone_overlap_ratio,
+    build_gex_heatmap_runs, build_gex_zone_frames, build_quantwheel_gex_intervals, dominant_expiry,
+    extract_gex_zones, gex_bucket_start, gex_percentile_95, zone_overlap_ratio,
 };
 
 #[cfg(test)]

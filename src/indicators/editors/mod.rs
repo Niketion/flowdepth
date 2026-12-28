@@ -19,7 +19,7 @@ use iced::{
     widget::{pane_grid, text},
 };
 fn config_message(pane: pane_grid::Pane, cfg: Config) -> Message {
-    Message::VisualConfigChanged(pane, VisualConfig::Kline(cfg), false)
+    Message::VisualConfigChanged(pane, VisualConfig::Kline(Box::new(cfg)), false)
 }
 pub(super) fn view<'a>(
     editor: Editor,

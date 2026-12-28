@@ -1073,10 +1073,10 @@ pub fn kline_cfg_view<'a>(
                 .on_toggle(move |value| {
                     Message::VisualConfigChanged(
                         pane,
-                        VisualConfig::Kline(data::chart::kline::Config {
+                        VisualConfig::Kline(Box::new(data::chart::kline::Config {
                             data_labels_always_visible: value,
                             ..cfg
-                        }),
+                        })),
                         false,
                     )
                 }),
@@ -1096,7 +1096,7 @@ pub fn kline_cfg_view<'a>(
                 display_readout_section,
                 row![
                     space::horizontal(),
-                    sync_all_button(pane, VisualConfig::Kline(cfg))
+                    sync_all_button(pane, VisualConfig::Kline(Box::new(cfg)))
                 ],
                 ; spacing = 12, align_x = Alignment::Start
             ]
@@ -1117,10 +1117,10 @@ pub fn kline_cfg_view<'a>(
                     .on_toggle(move |value| {
                         Message::VisualConfigChanged(
                             pane,
-                            VisualConfig::Kline(data::chart::kline::Config {
+                            VisualConfig::Kline(Box::new(data::chart::kline::Config {
                                 show_footprint_summary: value,
                                 ..cfg
-                            }),
+                            })),
                             false,
                         )
                     }),
@@ -1205,7 +1205,7 @@ pub fn kline_cfg_view<'a>(
                 )
                 .push(row![
                     space::horizontal(),
-                    sync_all_button(pane, VisualConfig::Kline(cfg))
+                    sync_all_button(pane, VisualConfig::Kline(Box::new(cfg)))
                 ]);
 
             content

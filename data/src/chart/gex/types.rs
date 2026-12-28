@@ -274,6 +274,31 @@ pub struct GexZoneFrame {
     pub zones: Arc<[GexZone]>,
 }
 
+/// A contiguous temporal run for one strike band in the GEX exposure heatmap.
+///
+/// `start` is the first frame's bucket start and `end` extends only across
+/// equivalent, genuinely contiguous frames. `observed_at` is the latest merged
+/// observation timestamp, while `start` stays at the run's first interval start.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GexHeatmapCellRun {
+    pub start: UnixMs,
+    pub end: Option<UnixMs>,
+    pub observed_at: UnixMs,
+    pub strike: f64,
+    pub lower_price: f64,
+    pub upper_price: f64,
+    pub net_gex_1pct: f64,
+    pub normalized_strength: f32,
+    pub persistence_score: f32,
+    pub sign: GexZoneSign,
+    pub state: GexZoneState,
+    pub missing_buckets: u8,
+    pub is_peak: bool,
+    pub dominant_expiry: Option<UnixMs>,
+    pub gamma_provenance: GexGammaProvenance,
+    pub source_strike: Option<f64>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GexProxyZoneRole {
     PositivePrimary,
