@@ -228,8 +228,9 @@ after independent diff review and validation) or had concrete
 `REQUEST_CHANGES` findings fixed before `APPROVED`, as recorded in the
 `Review cycle` column below. The M11 documentation pack was committed with
 `495b6f1` and `88a45dd`. The M12 documentation pack was committed in
-`00afd48`. The M13 documentation pack is synchronized in the working tree (not
-yet committed).
+`00afd48`. The M13 documentation pack was committed in `c7fa474`
+(`docs(architecture): synchronize M13 workspace docs, benchmarks, and green CI
+run 52382916696 [skip-ci]`).
 
 ### M9A — Correctness remediation
 
@@ -343,4 +344,4 @@ Freebuff persistent conversation IDs: `2026-12-28T19-36-12.881Z` (M13A–M13D); 
 | M13 local qualification | Verified code `6ca3a05` | — | Verified | Complete 11-command Windows gate (Windows x64, `rustc 1.95.0`, `RUSTFLAGS="-D warnings"`): 697 default passed / 0 failed / 13 ignored; 676 all-features passed / 0 failed / 12 ignored; 6 doctests; 9/9 core + 27/27 catalog; standalone `flowsurface-cache` 32/32 and `flowsurface-gex` 47/47; release benchmarks, soak, and crate build times recorded |
 | M13 compatibility invariants | `6ca3a05` vs `origin/develop` (`af06eb9`) and `upstream/main` (`1db6b67`) | — | Verified | `Cargo.lock` adds only the two local workspace packages with zero external dependency changes; `indicator-engine/`, `data/indicators/sources`, `indicators/sources` unchanged; all persistence formats preserved; upstream merge-tree OID `043008013d57c357bb840a9ffa253e485fa601b7`, 116 conflicting paths / 118 notices vs `origin/develop` 113 / 115 (zero new by M13) |
 | M13 cross-platform CI | `6ca3a05`, `Refactor CI` run `52382916696` | — | PASSED on Linux, Windows, and macOS | Linux `ubuntu-latest` (job `162037061709`) passed in 8m12s; Windows `windows-latest` (job `162037060907`) passed in 15m03s; macOS `macos-15-intel` (job `162037059193`) passed in 16m18s (rerun after initial queued job `162027771508` was cancelled in the runner queue before starting any step) |
-| M13F docs | Verified code `6ca3a05`; docs sync in working tree (not yet committed) | `2026-12-28T20-42-21.214Z` | Pending AGY review | Seven documentation files updated; `git diff --check` clean; cross-platform CI run `52382916696` passed on Linux, Windows, and macOS |
+| M13F docs | Verified code `6ca3a05`; docs committed in `c7fa474` (`docs(architecture): synchronize M13 workspace docs, benchmarks, and green CI run 52382916696 [skip-ci]`) | `2026-12-28T20-42-21.214Z` | Committed in `c7fa474` | Seven documentation files updated; `git diff --check` clean; cross-platform CI run `52382916696` passed on Linux, Windows, and macOS |
