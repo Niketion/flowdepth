@@ -349,6 +349,83 @@ boundaries stay unchanged and `Cargo.lock` stays identical to `origin/develop`.
 `8f8a9d2`, `f05598e`, `5e0797d`, `b614e73`, `621bf7d`, `3b33c9c`, `20e3248`,
 `8932952`.
 
+## ADR-17 — M13 Cargo Workspace Extraction of `flowsurface-cache` and `flowsurface-gex`
+
+**Status:** Accepted (M13)
+
+**Context.** The persistent redb cache and GEX coordinator lived inside the
+`flowsurface` desktop binary. Feature code could reach cache/GEX internals
+without a compiler-enforced boundary, cache and GEX tests required building the
+full `iced`/`wgpu` binary, and cache/GEX statics and workers had no single
+enclosing crate. Both areas had zero direct GUI/rendering dependencies, but
+`flowsurface-data` depends on `iced_core`, so any extracted crate would inherit
+a transitive `iced_core` dependency.
+
+**Decision.** Extract two workspace crates with pure compatibility facades:
+
+- `flowsurface-cache` (`cache/`: `lib`, `codec`, `coverage`, `database`,
+  `error`, `gex`, `worker`, `tests`) is the single authoritative owner of
+  `CACHE`, `CACHE_EPOCH`, `CACHE_WORKER` and the `market.redb` schema 3 /
+  `FSCACHE1` contract. Its internal modules and singletons are private. An
+  opt-in `test-support` feature exposes only the three `#[doc(hidden)]`
+  cross-crate bench/test hooks (`CACHE_EPOCH_TEST_LOCK`,
+  `bump_cache_epoch_for_bench`, and `CacheWorkerBenchHandle`); it is not part of
+  the crate's default features and is enabled only through dev-dependencies.
+- `flowsurface-gex` (`gex/`: `lib`, `coordinator`,
+  `coordinator/{cache_load,chain,derive,failure,proxy,quantwheel}`, `fetch`,
+  `persistence`, `tests`) owns `GexDataCoordinator`, the provider state owners,
+  the `gex_option_chain_v1.json` schema 1 atomic writer, `GEX_WRITER`,
+  `NEXT_PERSISTENCE_OWNER`, `NEXT_PERSISTENCE_EPOCH` and
+  `TEMP_FILE_SEQUENCE`. It reuses `flowsurface-cache` and `flowsurface-data`.
+- `src/connector/persistent_cache.rs` (14 lines) and `src/connector/gex.rs` (8
+  lines) stay as pure re-export compatibility facades with no duplicated
+  implementation.
+- Normal workspace dependencies form an acyclic graph: `flowsurface` ->
+  `flowsurface-cache`, `flowsurface-gex`, `flowsurface-data`,
+  `flowsurface-exchange`, `flowsurface-indicator-engine`; `flowsurface-gex` ->
+  `flowsurface-cache`, `flowsurface-data`, `flowsurface-exchange`;
+  `flowsurface-cache` -> `flowsurface-data`, `flowsurface-exchange`;
+  `flowsurface-data` -> `flowsurface-exchange`,
+  `flowsurface-indicator-engine`, `iced_core`. `flowsurface-cache` and
+  `flowsurface-gex` must not depend on `flowsurface` or declare direct GUI or
+  rendering dependencies (`iced`, `iced_core`, `iced_wgpu`, `iced_runtime`,
+  `iced_widget`, `wgpu`, `winit`, `rfd`). Both inherit a transitive `iced_core`
+  dependency through `flowsurface-data`; they are not completely
+  UI-dependency-free.
+- M13D narrows the extracted APIs: `MarketDataCache::clear_all` becomes
+  `pub(super)` so callers cannot bypass epoch bumping; `GexDataCoordinator::new`
+  and internal fetch/persistence fields/constants become `pub(crate)`; test-only
+  coordinator/persistence methods are `#[cfg(test)]`; dead
+  `quantwheel_expiry_filter` is removed.
+- `Cargo.lock` changes are limited to the local workspace: `git diff
+  00afd48..6ca3a05 -- Cargo.lock` adds only `flowsurface-cache` and
+  `flowsurface-gex` and updates the `flowsurface` dependency list (swapping
+  direct `bincode`/`redb` for `flowsurface-cache` and adding
+  `flowsurface-gex`). Zero external dependencies are added, upgraded, or
+  removed.
+- `tests/workspace_architecture.rs` enforces these invariants with three
+  lightweight root integration tests using only `std` and `serde_json`:
+  package set, cache/GEX dependency boundaries, acyclicity of the internal
+  normal-dependency graph, absence of direct GUI/rendering dependencies in
+  cache/GEX, `test-support` exclusion from cache default features, pure
+  compatibility facades, and private crate modules/singletons.
+
+**Consequences.** The workspace has six packages with compiler-enforced
+boundaries: cache and GEX cannot depend on the root binary, internal modules and
+singletons stay private to their owning crate, and compatibility facades keep
+existing binary import paths. Cache and GEX tests build and run without the
+desktop binary dependency graph: measured warm-dependency test builds took
+5.91s for `flowsurface-cache` and 8.98s for `flowsurface-gex`, versus 43.61s for
+`flowsurface` (7.3x and 4.8x faster); cold workspace builds were not separately
+timed and remain dominated by `iced`/`wgpu`. `indicator-engine/` and indicator
+sources remain unchanged, persistence contracts are preserved, the upstream
+merge-tree stays at 116 conflicting paths / 118 notices (zero conflicts added by
+M13; `cache/`, `gex/`, and `tests/workspace_architecture.rs` do not conflict
+with `upstream/main`), and the workspace architecture test guards the
+boundaries.
+
+**Evidence.** `c3f8276`, `dfc88d4`, `fb6b6d3`, `6ca3a05`.
+
 ## Supporting decisions
 
 | Area | Decision | Evidence |

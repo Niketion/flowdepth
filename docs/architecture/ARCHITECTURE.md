@@ -1,15 +1,20 @@
 # Flowdepth Architecture
 
-Status: Phase II M9–M12 implemented on Windows x64 (branch
-`refactor/enterprise-reengineering`, commit `8932952`); M12 is Done & Verified
-(automated cross-platform qualification; manual GUI smoke test pending human
-execution). `Refactor CI` run `52342082838` passed Linux `ubuntu-latest`, macOS
-`macos-15-intel`, and Windows `windows-latest` at `8f8a9d2`; final M12
-`Refactor CI` run `52361919885` passed Linux `ubuntu-latest` (job `161955794319`,
-5m15s), macOS `macos-15-intel` (job `161955794350`, 15m01s), and Windows
-`windows-latest` (job `161955793693`, 9m58s) at `8932952`. M11.1 was qualified
-at `36b4a35`; realigned with `origin/develop` at `af06eb9` by merge commit
-`338343f`; upstream reference `upstream/main` at `1db6b67`, tag `v0.9.1`. Cross-platform CI is configured in
+Status: Phase II M9–M13 implemented on Windows x64 (branch
+`refactor/enterprise-reengineering`, latest verified code commit `6ca3a05`,
+M13 code complete: 4 atomic commits `c3f8276`, `dfc88d4`, `fb6b6d3`, `6ca3a05`).
+M13 is Done & Verified (automated cross-platform qualification; manual GUI
+smoke test pending human execution). `Refactor CI` run `52382916696` passed on
+Linux, Windows, and macOS: Linux `ubuntu-latest` job `162037061709` passed in
+8m12s, Windows `windows-latest` job `162037060907` passed in 15m03s, and macOS
+`macos-15-intel` job `162037059193` passed in 16m18s on its rerun after the
+initial queued job `162027771508` was cancelled in the runner queue before
+starting any step. M12 is
+Done & Verified (final M12 `Refactor CI` run `52361919885` passed Linux, macOS,
+and Windows at `8932952`). M11.1 was qualified at `36b4a35`; realigned with
+`origin/develop` at `af06eb9` by merge commit `338343f`; upstream reference
+`upstream/main` at `1db6b67`, tag `v0.9.1`. Manual GUI smoke test still requires
+human execution per `AGENTS.md`. Cross-platform CI is configured in
 `.github/workflows/refactor-ci.yml`; `.github/workflows/develop-ci.yml` runs
 default-features Clippy, tests, and doctests alongside all-features steps.
 This document describes the implemented architecture, the upstream isolation
@@ -17,7 +22,7 @@ boundary, and the measured size reductions against the baseline (`931e6bd`).
 
 Related documents:
 
-- [ADR.md](ADR.md) — accepted architecture decisions (M1–M12).
+- [ADR.md](ADR.md) — accepted architecture decisions (M1–M13).
 - [UPSTREAM.md](UPSTREAM.md) — isolated upstream merge simulation and compatibility report.
 - [ROADMAP.md](ROADMAP.md) — milestone tracker, decisions and change log.
 - [BENCHMARKS.md](BENCHMARKS.md) — reproducible release benchmark baseline, comparisons and replay benchmarks.
@@ -27,26 +32,47 @@ Related documents:
 
 ### 1.1 Workspace and dependency direction
 
-The repository is one Cargo workspace with four packages. The root package is the
-`flowsurface` binary; `exchange`, `data` and `indicator-engine` are libraries.
+The repository is one Cargo workspace with six packages. The root package is the
+`flowsurface` binary; `exchange`, `data`, `indicator-engine`, `cache` and `gex`
+are libraries.
 
 ```mermaid
 flowchart TD
-    App["flowsurface (binary, src/)"] --> Data["flowsurface-data (data/)"]
+    App["flowsurface (binary, src/)"] --> Cache["flowsurface-cache (cache/)"]
+    App --> Gex["flowsurface-gex (gex/)"]
+    App --> Data["flowsurface-data (data/)"]
     App --> Exchange["flowsurface-exchange (exchange/)"]
     App --> Engine["flowsurface-indicator-engine (indicator-engine/)"]
+    Gex --> Cache
+    Gex --> Data
+    Gex --> Exchange
+    Cache --> Data
+    Cache --> Exchange
     Data --> Exchange
     Data --> Engine
+    Data --> IcedCore["iced_core (external)"]
+    Cache -. "transitive only via data" .-> IcedCore
+    Gex -. "transitive only via data" .-> IcedCore
     Exchange -. "no internal dependencies" .-> Exchange
     Engine -. "no internal dependencies" .-> Engine
 ```
+
+Solid arrows show normal dependencies. Dev-only dependencies: `flowsurface` and
+`flowsurface-gex` use `flowsurface-cache` with the opt-in `test-support` feature;
+`flowsurface-gex` and `flowsurface-cache` use `uuid` in dev builds. Neither
+`flowsurface-cache` nor `flowsurface-gex` has any direct GUI/rendering
+dependency (`iced`, `iced_core`, `iced_wgpu`, `iced_runtime`, `iced_widget`,
+`wgpu`, `winit`, `rfd`); both inherit a transitive `iced_core` dependency
+through `flowsurface-data`.
 
 | Crate | Responsibility | Implemented key modules |
 | --- | --- | --- |
 | `flowsurface-exchange` | Venue-neutral market data types, five venue adapters (REST + WebSocket), options clients, order-flow events | `adapter/ws.rs` (94-line facade over `adapter/ws/{event_queue,raw_queue,heartbeat,transport,session,tests}`; bounded raw-frame transport and event-aware backpressure), `adapter/{client,http}.rs`, `adapter/depth_sync.rs`, `adapter/timeframe_parse.rs`, `adapter/hub/{binance,bybit,hyperliquid,okex,mexc}/`, `depth.rs`, `unit/`, `options/`, `orderflow.rs`, `adapter.rs` (shared `oi_request_limit`), `benches/` |
 | `flowsurface-data` | Domain state, saved-state persistence and migration, layouts, chart calculations, aggregation, indicator catalog, news, iceberg detector, live market-state store | `lib.rs` (30-line facade), `persistence/{mod,state_io,migration,cleanup}.rs`, `store.rs` (`TickerStore`, keyed by `Ticker`), `store/{depth,klines,trades,tick_cursor}.rs`, `chart/gex/{mod,types,config,calc,metrics,flows,proxy,zones}.rs`, `chart/heatmap.rs` (`HistoricalDepth` discontinuities), `config/`, `layout/`, `chart/{kline,ticks,comparison}.rs`, `aggr/{time,ticks}.rs`, `orderflow/iceberg.rs`, `news.rs`, `benches/e2e_replay.rs` |
+| `flowsurface-cache` | Persistent redb market-data cache and bounded cache worker; single authoritative owner of `CACHE`, `CACHE_EPOCH`, `CACHE_WORKER` and `market.redb` schema 3 / `FSCACHE1` | `cache/src/{lib,codec,coverage,database,error,gex,worker,tests}.rs`; private internal modules/singletons; opt-in `test-support` feature for cross-crate bench/test hooks (`#[doc(hidden)]`, excluded from default features); dev-dependency `uuid` |
+| `flowsurface-gex` | GEX coordinator, provider state owners, fetch and persistence; single authoritative owner of `gex_option_chain_v1.json` schema 1 atomic writer, `GEX_WRITER`, `NEXT_PERSISTENCE_OWNER`, `NEXT_PERSISTENCE_EPOCH`, `TEMP_FILE_SEQUENCE` | `gex/src/{lib,coordinator,fetch,persistence,tests}.rs` + `gex/src/coordinator/{cache_load,chain,derive,failure,proxy,quantwheel}.rs`; reuses `flowsurface-cache` and `flowsurface-data`; private internal modules/singletons; dev-dependencies `flowsurface-cache` (`test-support`) and `uuid` |
 | `flowsurface-indicator-engine` | `.ind` scripting language: parser, compiler, runtime, intrinsics, limits, CLI | Unchanged upstream-shared crate (`lib.rs`, `runtime.rs`, `parser/`, `compiler/`, `intrinsic.rs`, `bin/flowsurface-indicator.rs`) |
-| `flowsurface` (root) | iced desktop application: message dispatch, dashboard/panes, market-data orchestration (`MarketData`), GEX coordination, custom wgpu heatmap, widgets, modals, native popout docking | `main.rs`, `app/{mod,market_events,tick,layout_window,modals}.rs` + `app/state.rs` (8 concrete state groups), `screen/dashboard.rs` + `screen/dashboard/{stream_index,streams,backfill,gex,ingestion,docking,layout}.rs`, `screen/dashboard/pane.rs` + `pane/{content,gex,view,setup,update,tests}`, `connector/market.rs`, `connector/iceberg.rs` (`IcebergDetectorRegistry`), `connector/{fetcher,persistent_cache}.rs`, `connector/fetcher/{format,policy,types,handler,request,oi,kline,trades}.rs`, `connector/persistent_cache/{error,codec,coverage,worker,database,gex,tests}.rs`, `window/docking.rs`, `window/docking/{peer,overlay}.rs`, `chart/kline.rs` + `chart/kline/{state,fetch,render}.rs` alongside `overlay/`, `drawing`, `tpo`, `chart/heatmap.rs` + `chart/heatmap/{state,render}.rs`, `connector/gex/{coordinator,fetch,persistence}.rs` + `connector/gex/coordinator/{failure,proxy,derive,chain,quantwheel,cache_load}.rs`, `modal/settings.rs`, `widget/chart/`, `indicators/` |
+| `flowsurface` (root) | iced desktop application: message dispatch, dashboard/panes, market-data orchestration (`MarketData`), GEX coordination, custom wgpu heatmap, widgets, modals, native popout docking | `main.rs`, `app/{mod,market_events,tick,layout_window,modals}.rs` + `app/state.rs` (8 concrete state groups), `screen/dashboard.rs` + `screen/dashboard/{stream_index,streams,backfill,gex,ingestion,docking,layout}.rs`, `screen/dashboard/pane.rs` + `pane/{content,gex,view,setup,update,tests}`, `connector/market.rs`, `connector/iceberg.rs` (`IcebergDetectorRegistry`), `connector/{fetcher,persistent_cache}.rs`, `connector/fetcher/{format,policy,types,handler,request,oi,kline,trades}.rs`, `connector/persistent_cache.rs` (14-line pure compatibility re-export facade over `flowsurface-cache`), `connector/gex.rs` (8-line pure compatibility re-export facade over `flowsurface-gex`), `window/docking.rs`, `window/docking/{peer,overlay}.rs`, `chart/kline.rs` + `chart/kline/{state,fetch,render}.rs` alongside `overlay/`, `drawing`, `tpo`, `chart/heatmap.rs` + `chart/heatmap/{state,render}.rs`, `modal/settings.rs`, `widget/chart/`, `indicators/` |
 
 #### Key market-data components
 
@@ -233,8 +259,8 @@ directory under `flowsurface/`.
 | --- | --- | --- |
 | `saved-state.json` | JSON `data::State`, `saved_state_version = 1` | Atomic write (temp file + sync + rename), rolling `saved-state.backup.json`, timestamped backups, retention 5, migration and sanitization on load |
 | `*.flowsurface-template.json` | JSON, format `flowsurface-dashboard-template`, version 1 | Limits: 5 MiB, 128 panes, depth 32 |
-| `market_data/cache/market.redb` | redb, schema 3, magic `FSCACHE1` | `TickerStore`-backed cache for bucketed klines/trades/OI/bubbles/GEX history/Derive trades with bincode + CRC32 and semantic validation; corrupt database is quarantined and recreated |
-| `gex_option_chain_v1.json` | JSON snapshot cache, schema 1 | Debounced background atomic replacement with `(owner_id, epoch)` ownership, epoch-tagged fetches and non-blocking UI invalidation; interrupted replacement preserves the prior valid file; corrupt file is ignored and reported |
+| `market_data/cache/market.redb` | redb, schema 3, magic `FSCACHE1` | `TickerStore`-backed cache for bucketed klines/trades/OI/bubbles/GEX history/Derive trades with bincode + CRC32 and semantic validation; corrupt database is quarantined and recreated; single authoritative owner is `flowsurface-cache` |
+| `gex_option_chain_v1.json` | JSON snapshot cache, schema 1 | Debounced background atomic replacement with `(owner_id, epoch)` ownership, epoch-tagged fetches and non-blocking UI invalidation; interrupted replacement preserves the prior valid file; corrupt file is ignored and reported; single authoritative owner is `flowsurface-gex` |
 | `metadata-cache.json` | JSON ticker metadata | 24 h refresh |
 | `logs/flowsurface-current.log` | Text log | `FLOWSURFACE_LOG_DIR`, `FLOWSURFACE_LOG_LEVEL` / `RUST_LOG` |
 | `indicators/sources/*.ind`, `data/indicators/sources/*.ind` | `.ind` source files | Validated by `flowsurface-indicator test` / `check`; catalog JSON schema 1 |
@@ -256,6 +282,22 @@ Cross-crate contracts:
   `KlineIndicator::ALL` is the catalog contract.
 - `data::chart::gex` and the `data::*` root re-exports keep the original import
   paths after the module split.
+- `flowsurface-cache` is the single authoritative owner of the `market.redb`
+  cache (schema 3 / `FSCACHE1`), `CACHE`, `CACHE_EPOCH` and `CACHE_WORKER`;
+  `connector::persistent_cache` is a pure compatibility re-export facade.
+- `flowsurface-gex` owns `GexDataCoordinator`, GEX provider state owners, the
+  `gex_option_chain_v1.json` schema 1 atomic writer and its writer/epoch
+  statics; `connector::gex` is a pure compatibility re-export facade.
+- The internal workspace dependency graph is acyclic: `flowsurface` ->
+  `flowsurface-cache`, `flowsurface-gex`, `flowsurface-data`,
+  `flowsurface-exchange`, `flowsurface-indicator-engine`; `flowsurface-gex` ->
+  `flowsurface-cache`, `flowsurface-data`, `flowsurface-exchange`;
+  `flowsurface-cache` -> `flowsurface-data`, `flowsurface-exchange`;
+  `flowsurface-data` -> `flowsurface-exchange`,
+  `flowsurface-indicator-engine`, `iced_core`. Neither `flowsurface-cache` nor
+  `flowsurface-gex` depends on `flowsurface` or has direct GUI/rendering
+  dependencies; both inherit `iced_core` transitively through
+  `flowsurface-data`.
 - `indicator-engine` is shared with upstream, unchanged on this branch and
   identical to `origin/develop` (`af06eb9`).
 
@@ -283,12 +325,12 @@ flowchart TB
     end
 
     subgraph Flowdepth["Flowdepth-specific modules"]
-        GEX["GEX stack\nexchange/src/options/*, data/src/chart/gex/*,\nsrc/connector/gex/*"]
+        GEX["GEX stack\nexchange/src/options/*, data/src/chart/gex/*,\ngex/src/* (flowsurface-gex), src/connector/gex.rs (facade)"]
         OVERLAY["Kline overlays\nsrc/chart/kline/overlay/*"]
         APP["Application handlers + routing\nsrc/app/*, src/screen/dashboard/{stream_index,streams,backfill}.rs"]
         ICE["Iceberg stack\nexchange/src/orderflow.rs, data/src/orderflow/iceberg.rs,\nsrc/connector/iceberg.rs"]
         NEWS["News Tracker\ndata/src/news*.rs, src/chart/news*.rs"]
-        CACHE["Resilience layer\nsrc/connector/persistent_cache.rs, src/market_service.rs"]
+        CACHE["Resilience layer\ncache/src/* (flowsurface-cache), src/connector/persistent_cache.rs (facade), src/market_service.rs"]
         TOOLS["Developer/QA tools\nsrc/debug_terminal.rs, src/config_verification.rs,\nsrc/indicators/*, src/windowing.rs, src/power_guard.rs"]
     end
 
@@ -312,6 +354,11 @@ Rules for future changes:
    for the measured merge-tree conflict delta and resolution rules.
 6. Re-run characterization tests and release benchmarks after touching shared
    hot paths.
+7. Respect workspace crate boundaries enforced by `tests/workspace_architecture.rs`:
+   `flowsurface-cache` and `flowsurface-gex` must not depend on the `flowsurface`
+   binary or declare direct GUI/rendering crates, their internal modules and
+   singletons stay private, and `src/connector/{persistent_cache,gex}.rs` stay
+   pure compatibility facades.
 
 ## 3. Implemented structure and deviations from the planned layout
 
@@ -336,61 +383,68 @@ paths and scope-adjusted deviations:
 | Charts / heatmap | Deep book clones and unbounded pause buffer | `HeatmapChart` stores bounded `Arc<Depth>` pause entries; `HistoricalDepth` tracks explicit discontinuities (O(1) gap-bridging guard, bounded history); incremental timestamp-ordered replay (`MAX_PAUSE_BUFFER_SNAPSHOTS = 2,048`, `MAX_PAUSE_REPLAY_PER_STEP = 256`); `Event::DepthDiscontinuous` propagates through `TickerStore::mark_depth_discontinuity` to both `Heatmap` and `ShaderHeatmap`, and `ShaderHeatmap`/`GridRing` clear gap columns |
 | Phase II modularization | Logic spread across dashboard, fetcher and overlay files | `dashboard/backfill.rs`, `fetcher/{format,policy}.rs` and `kline/overlay/bubbles.rs`; shared `oi_request_limit`; `KlineIndicator::ALL` catalog contract |
 | M12 deep decomposition | Monolithic entry files (`ws.rs` 5,176, `persistent_cache.rs` 4,312, `dashboard.rs` 4,954, `pane.rs` 4,507, `coordinator.rs` 2,314, `fetcher.rs` 2,729, `kline.rs` 5,143, `heatmap.rs` 2,493 lines) with broad `&mut Dashboard` / `&mut Flowsurface` handlers and untyped cache errors | 9 upstream entry paths kept as facades or thin modules with adjacent submodules (`ws/*`, `persistent_cache/*`, `dashboard/{gex,ingestion,docking,layout}.rs`, `pane/{content,gex,view,setup,update,tests}`, `coordinator/*`, `fetcher/{types,handler,request,oi,kline,trades}.rs`, `kline/{state,fetch,render}.rs`, `heatmap/{state,render}.rs`); typed `CacheRecord<T>` / `CacheInvalidKind` / `CacheStorageError` / `CacheLoadState::Invalid`; concrete state structs (`TradeFetchTracker`, `ChainState`/`QuantWheelState`/`ProxyState`/`DeriveState`/`FailureState`, `WindowState`/`DockingState`/`WorkspaceState`/`MarketServices`/`GexServices`/`ModalState`/`SettingsState`) and `app/state.rs` (8 concrete state groups, zero `&mut Flowsurface` in `src/app/*`); zero new Cargo crates |
+| M13 workspace extraction | `persistent_cache` and GEX coordinator/fetch/persistence lived in the root binary; four workspace packages | Extracted `cache/` (`flowsurface-cache`) and `gex/` (`flowsurface-gex`) behind pure compatibility facades (`src/connector/persistent_cache.rs` 14 lines, `src/connector/gex.rs` 8 lines); six workspace packages; single-authority cache/GEX statics and workers; opt-in `test-support` feature gated in dev-dependencies only; zero external dependency additions, upgrades, or removals (`Cargo.lock` adds only the two local packages); root binary drops direct `redb`/`bincode` dependencies; invariant test `tests/workspace_architecture.rs` |
 
-### 3.1 Before-and-after LOC (`8932952`)
+### 3.1 Before-and-after LOC (`6ca3a05`)
 
 "Before M12" is the M11.1 (`3d63d7c`) state unless marked as baseline (`931e6bd`).
+M12 lines are at `8932952`; M13 facade lines are at `6ca3a05`.
 
 | File / area | Before M12 lines | M12 lines (`8932952`) | Note |
 | --- | ---: | ---: | --- |
 | `exchange/src/adapter/ws.rs` | 5,176 | 94 facade | + `ws/{event_queue,raw_queue,heartbeat,transport,session,tests}` |
-| `src/connector/persistent_cache.rs` | 4,312 | 348 facade | + `persistent_cache/{error,codec,coverage,worker,database,gex,tests}` |
+| `src/connector/persistent_cache.rs` | 4,312 | 348 facade (M12); 14-line re-export facade (M13) | M12 submodules `persistent_cache/{error,codec,coverage,worker,database,gex,tests}` moved in M13 to `cache/src/` (`flowsurface-cache`: `lib,codec,coverage,database,error,gex,worker,tests`) |
 | `src/screen/dashboard.rs` | 4,954 | 2,535 | 1,658 prod + 877 test; + `dashboard/{gex,ingestion,docking,layout}` |
 | `src/screen/dashboard/pane.rs` | 4,507 | 298 | + `pane/{content,gex,view,setup,update,tests}` |
-| `src/connector/gex/coordinator.rs` | 2,314 | 716 | + `coordinator/{failure,proxy,derive,chain,quantwheel,cache_load}` |
+| `src/connector/gex/coordinator.rs` | 2,314 | 716 | + `coordinator/{failure,proxy,derive,chain,quantwheel,cache_load}`; moved in M13 to `gex/src/coordinator.rs` + `gex/src/coordinator/*` (`flowsurface-gex`) |
 | `src/connector/fetcher.rs` | 2,729 | 74 facade | + `fetcher/{types,handler,request,oi,kline,trades}` alongside `format`, `policy` |
 | `src/chart/kline.rs` | 5,143 | 1,603 | 1,154 prod + 449 test; + `kline/{state,fetch,render}` alongside `overlay/`, `drawing`, `tpo` |
 | `src/chart/heatmap.rs` | 2,493 | 1,292 | 377 prod + 915 test; + `heatmap/{state,render}` |
 | `src/main.rs` | 1,657 | 1,618 | `Flowsurface` holds 8 concrete state groups in `src/app/state.rs`; zero `&mut Flowsurface` in `src/app/*` |
-| `src/connector/gex.rs` | 2,854 (baseline) | 27 facade | Coordinator, fetch, persistence and tests in `src/connector/gex/` |
+| `src/connector/gex.rs` | 2,854 (baseline) | 27 facade (M12); 8-line re-export facade (M13) | M12 `src/connector/gex/{coordinator,fetch,persistence,tests}.rs` (including the 716-line `coordinator.rs`) moved in M13 to `gex/src/` (`flowsurface-gex`: `lib,coordinator,coordinator/{cache_load,chain,derive,failure,proxy,quantwheel},fetch,persistence,tests`) |
 | `data/src/lib.rs` | 1,787 (baseline) | 30 facade | Persistence code in `data/src/persistence/` |
 
 ### 3.2 Quality attributes and operations
 
 | Attribute | Measure |
 | --- | --- |
-| Correctness | Unit tests, characterization tests (`exchange/tests`, `data/tests`), deterministic concurrency/backpressure tests, workspace doctests |
-| Performance | Release microbenchmarks (`exchange/benches`, `data/benches`) and zero-dependency end-to-end replay benchmarks (`data/benches/e2e_replay.rs`) recorded in `BENCHMARKS.md`; GEX scenario ~2.2x faster than M3 before-state |
-| Compatibility | Saved-state v1 tests, `market.redb` schema 3 / `FSCACHE1` validation, template v1 limits, GEX snapshot schema 1, indicator catalog v1 and `.ind` CLI validation; `Cargo.lock` and `indicator-engine/` identical to `origin/develop` (`af06eb9`); upstream compatibility in [UPSTREAM.md](UPSTREAM.md) |
-| Maintainability | Cohesive M12 modules (facades plus adjacent submodules for ws, persistent_cache, dashboard, pane, GEX coordinator, fetcher, kline and heatmap), explicit state ownership, shared render contexts and `oi_request_limit`, `KlineIndicator::ALL` catalog contract, ADRs 01–16 and upstream seam inventory |
-| Operability | Logger levels, debug terminal, connectivity state machine, bounded cache worker, event-aware WebSocket backpressure, canonical backfill watermarks |
-| CI | [develop-ci.yml](../../.github/workflows/develop-ci.yml) quality job: fmt, default-features check, all-features check, default-features and all-features clippy/tests/doctests, core and catalog indicator validation; [.github/workflows/refactor-ci.yml](../../.github/workflows/refactor-ci.yml) quality-only cross-platform workflow (Ubuntu, Windows, macOS) configured for `refactor/**`; `Refactor CI` run `52342082838` passed all three at `8f8a9d2`; final M12 run `52361919885` passed Linux, macOS, and Windows on `8932952`; release procedure in [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) |
+| Correctness | Unit tests, characterization tests (`exchange/tests`, `data/tests`), deterministic concurrency/backpressure tests, workspace doctests, and workspace architecture invariant tests (`tests/workspace_architecture.rs`, 3 tests) enforcing package boundaries, acyclicity, pure facades and private crate modules/singletons; 697 default / 676 all-features tests pass on `6ca3a05` |
+| Performance | Release microbenchmarks (`exchange/benches`, `data/benches`) and zero-dependency end-to-end replay benchmarks (`data/benches/e2e_replay.rs`) recorded in `BENCHMARKS.md`; GEX scenario ~2.2x faster than M3 before-state; measured warm-dependency crate test builds 7.3x faster (`flowsurface-cache`, 5.91s) and 4.8x faster (`flowsurface-gex`, 8.98s) than the desktop binary test build (43.61s) |
+| Compatibility | Saved-state v1 tests, `market.redb` schema 3 / `FSCACHE1` validation, template v1 limits, GEX snapshot schema 1, indicator catalog v1 and `.ind` CLI validation; at `6ca3a05`, `Cargo.lock` vs `origin/develop` (`af06eb9`) adds only the two local workspace packages with zero external dependency additions, upgrades, or removals; `indicator-engine/` and indicator sources are unchanged; all persistence contracts and compatibility facade import paths are preserved; upstream compatibility in [UPSTREAM.md](UPSTREAM.md) |
+| Maintainability | Six-package workspace with compiler-enforced boundaries; cohesive M12 modules (facades plus adjacent submodules for ws, persistent_cache, dashboard, pane, GEX coordinator, fetcher, kline and heatmap), explicit state ownership, shared render contexts and `oi_request_limit`, `KlineIndicator::ALL` catalog contract, ADRs 01–17, upstream seam inventory, and `tests/workspace_architecture.rs` invariants |
+| Operability | Logger levels, debug terminal, connectivity state machine, bounded cache worker (`flowsurface-cache`), event-aware WebSocket backpressure, canonical backfill watermarks |
+| CI | [develop-ci.yml](../../.github/workflows/develop-ci.yml) quality job: fmt, default-features check, all-features check, default-features and all-features clippy/tests/doctests, core and catalog indicator validation; [.github/workflows/refactor-ci.yml](../../.github/workflows/refactor-ci.yml) quality-only cross-platform workflow (Ubuntu, Windows, macOS) configured for `refactor/**`; M13 `Refactor CI` run `52382916696` on `6ca3a05` passed Linux `ubuntu-latest` (job `162037061709`, 8m12s), Windows `windows-latest` (job `162037060907`, 15m03s), and macOS `macos-15-intel` (job `162037059193`, 16m18s; rerun after initial queued job `162027771508` was cancelled before starting); final M12 run `52361919885` passed Linux, macOS, and Windows on `8932952`; release procedure in [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) |
 
 ### 3.3 Known limitations
 
-- Phase II M9–M12 is implemented on Windows x64. M12 is Done & Verified
-  (automated cross-platform qualification; manual GUI smoke test pending human
-  execution). M11.1 automated qualification was verified (`Refactor CI` runs
-  `52102695781` and `52123977769` passed on Linux `ubuntu-latest`, macOS
-  `macos-15-intel`, and Windows `windows-latest`). M12 `Refactor CI` run
-  `52342082838` passed all three platforms at `8f8a9d2`, including non-Windows
-  compilation of the Windows-only native popout docking guards; final M12 run
-  `52361919885` passed Linux `ubuntu-latest`, macOS `macos-15-intel` (job
-  `161955794350`, 15m01s), and Windows `windows-latest` on `8932952`.
+- Phase II M9–M13 is implemented on Windows x64. M13 code is complete at
+  `6ca3a05` and Done & Verified (automated cross-platform qualification; manual
+  GUI smoke test pending human execution); `Refactor CI` run `52382916696`
+  passed Linux `ubuntu-latest` (job `162037061709`, 8m12s), Windows
+  `windows-latest` (job `162037060907`, 15m03s), and macOS `macos-15-intel`
+  (job `162037059193`, 16m18s; rerun after initial queued job `162027771508`
+  was cancelled in the runner queue before starting any step). M12 is Done &
+  Verified (final `Refactor CI` run
+  `52361919885` passed Linux, macOS, and Windows at `8932952`); M11.1 automated
+  qualification was verified (`52102695781`, `52123977769`).
 - Manual GUI smoke tests still require human execution (GUI not launched per
   `AGENTS.md`). Automated validation does not replace manual GUI testing or
   live API checks; manual checks include native popout docking on Windows,
   live feed reconnect/backfill visuals, heatmap/shader-heatmap visual gap
   rendering, and clean exit/restart with persisted cache.
-- The branch has the same `Cargo.lock`, `indicator-engine/`,
-  `data/indicators/sources` and `indicators/sources` as `origin/develop`
-  (`af06eb9`). Against `upstream/main` (`1db6b67`, tag `v0.9.1`), the read-only
-  merge-tree comparison at `8932952` reports 116 conflicting paths / 118 conflict
-  notices, 3 more conflicting paths than `origin/develop` (113 / 115); M12
-  introduces zero new conflicts. All 3 added conflicts are `CONFLICT (content)`
-  in `exchange/Cargo.toml`, Bybit stream and MEXC stream; M12 moves the
-  pre-existing `src/screen/dashboard/pane/content.rs` conflict from
-  `modify/delete` to `CONFLICT (content)` without changing the totals;
+- Against `origin/develop` (`af06eb9`), `Cargo.lock` at `6ca3a05` adds only the
+  two new local workspace packages (`flowsurface-cache`, `flowsurface-gex`) and
+  updates the `flowsurface` dependency list; zero external dependencies were
+  added, upgraded, or removed. `indicator-engine/`, `data/indicators/sources`
+  and `indicators/sources` are unchanged vs `origin/develop` (`af06eb9`).
+  Against `upstream/main` (`1db6b67`, tag `v0.9.1`), the read-only merge-tree
+  comparison at `6ca3a05` (merge tree OID
+  `043008013d57c357bb840a9ffa253e485fa601b7`) reports 116 conflicting paths /
+  118 conflict notices (60 content, 5 add/add, 51 modify/delete, 2 other), 3
+  more conflicting paths than `origin/develop` (113 / 115), the same total as
+  M12 `8932952`; M13 introduces zero new conflicts, and `cache/`, `gex/`, and
+  `tests/workspace_architecture.rs` do not conflict with `upstream/main`. The 3
+  added conflicts remain `exchange/Cargo.toml`, Bybit stream and MEXC stream;
   `Event::DepthReceived` is kept unchanged in upstream adapters (`bybit`,
   `hyperliquid`, `okex`) to minimize merge surface; see
   [UPSTREAM.md](UPSTREAM.md).
@@ -402,33 +456,71 @@ paths and scope-adjusted deviations:
 - Automated benchmark thresholds and fuzz/property-test suites are follow-ups;
   benchmarks currently provide recorded comparisons.
 
-## M13 Candidate Cargo Crates Evaluation (Design Input Only — No Crates Created in M12)
+## M13 Workspace Extraction — Implemented (`6ca3a05`)
 
-M12 created zero new Cargo crates. The verified dependency boundaries below are
-design input for M13:
+M13 extracted `flowsurface-cache` and `flowsurface-gex` as workspace crates.
+M12 created zero new Cargo crates; M13 adds the two local workspace packages
+with zero external dependency churn.
 
-- **#1 Strong Candidate — `flowsurface-cache`** (`src/connector/persistent_cache*`,
-  7 prod files, 2,745 prod + 1,972 test LOC): zero `crate::` binary deps, zero
-  `iced`/`wgpu` deps, only `exchange` + `data` + `redb` + `bincode` + `tokio`;
-  zero upstream conflicts; enables headless CLI/soak/cache-repair tools and
-  faster incremental builds without compiling `iced`/`wgpu`.
-- **#2 Strong Candidate — `flowsurface-gex`** (`src/connector/gex*`, 10 prod
-  files + 2,864 test LOC): zero `iced`/`wgpu` deps; the only binary dep is
-  `persistent_cache` (so once `flowsurface-cache` exists, zero binary coupling);
-  zero upstream conflicts; enables headless GEX coordinator testing and
-  collectors.
-- **#3 Conditional — `flowsurface-connector` (or folding `market`/`iceberg` into
-  `data`)**: `connector/{market,iceberg}.rs` + `market_service.rs` have zero
-  `crate::` and zero `iced` deps; `fetcher/{format,policy,types,handler}.rs` have
-  zero `iced` deps, while `fetcher/{request,oi,kline,trades}.rs` couple only to
-  `iced::Task`/`sipper` (moving behind a tokio channel with a thin
-  `src/connector/fetcher.rs` facade preserves upstream path compatibility).
-- **Explicitly Keep In Place (Do NOT Extract in M13)**: `ws/*` (already in
-  library crate `flowsurface-exchange`; splitting requires extracting
-  `exchange-types` first and adds upstream churn), `dashboard/{stream_index,backfill}.rs`
-  & `pane/*` (coupled to `iced::widget::pane_grid` & upstream dashboard),
-  `kline/{state,fetch,render}` & `heatmap/{state,render}` (coupled to chart
-  widgets/upstream paths), `app/*` (binary shell by definition).
+| Package | Path | Normal workspace dependencies | Dev dependencies |
+| --- | --- | --- | --- |
+| `flowsurface` (binary) | `src/` | `flowsurface-cache`, `flowsurface-gex`, `flowsurface-data`, `flowsurface-exchange`, `flowsurface-indicator-engine` | `flowsurface-cache` with `test-support` |
+| `flowsurface-gex` | `gex/` | `flowsurface-cache`, `flowsurface-data`, `flowsurface-exchange` | `flowsurface-cache` with `test-support`, `uuid` |
+| `flowsurface-cache` | `cache/` | `flowsurface-data`, `flowsurface-exchange` | `uuid` |
+| `flowsurface-data` | `data/` | `flowsurface-exchange`, `flowsurface-indicator-engine`, `iced_core` | — |
+| `flowsurface-exchange` | `exchange/` | none | — |
+| `flowsurface-indicator-engine` | `indicator-engine/` | none | — |
+
+- **Single-authority ownership:** `flowsurface-cache` owns `CACHE`,
+  `CACHE_EPOCH`, `CACHE_WORKER` and the `market.redb` schema 3 / `FSCACHE1`
+  contract; `flowsurface-gex` owns `GexDataCoordinator`, provider state owners,
+  the `gex_option_chain_v1.json` schema 1 atomic writer, `GEX_WRITER`,
+  `NEXT_PERSISTENCE_OWNER`, `NEXT_PERSISTENCE_EPOCH` and `TEMP_FILE_SEQUENCE`.
+  Internal modules and singletons are private; the only test hook is
+  `CACHE_EPOCH_TEST_LOCK`, gated by `#[cfg(any(test, feature = "test-support"))]`
+  and `#[doc(hidden)]`.
+- **Compatibility facades:** `src/connector/persistent_cache.rs` (14 lines) and
+  `src/connector/gex.rs` (8 lines) are pure `use` re-export facades with no
+  duplicated implementation.
+- **UI dependency honesty:** neither `flowsurface-cache` nor `flowsurface-gex`
+  has any direct GUI/rendering dependency (`iced`, `iced_core`, `iced_wgpu`,
+  `iced_runtime`, `iced_widget`, `wgpu`, `winit`, `rfd`). Because
+  `flowsurface-data` currently depends on `iced_core`, both extracted crates
+  inherit a transitive `iced_core` dependency; they are not completely
+  UI-dependency-free.
+- **Lockfile:** `git diff 00afd48..6ca3a05 -- Cargo.lock` adds only the two new
+  local workspace packages (`flowsurface-cache`, `flowsurface-gex`) and updates
+  the `flowsurface` dependency list (swapping direct `bincode`/`redb` for
+  `flowsurface-cache` and adding `flowsurface-gex`). Zero external dependencies
+  were upgraded, added, or removed.
+- **Enforcement:** `tests/workspace_architecture.rs` (3 zero-new-dependency
+  integration tests) enforces the six-package boundary set, cache/GEX dependency
+  rules, the acyclic internal normal-dependency graph, no direct GUI/rendering
+  dependencies in cache/GEX, `test-support` exclusion from cache default
+  features, pure compatibility facades and private crate modules/singletons.
+- **Measured warm-dependency build times (Windows x64, `rustc 1.95.0`; `cargo
+  clean -p <pkg>` then build):** `flowsurface-cache` `cargo check` 5.79s
+  (5.88s wall) and `cargo test --no-run` 5.91s (6.02s wall);
+  `flowsurface-gex` `cargo check` 2.50s (2.59s wall) and `cargo test --no-run`
+  8.98s (9.14s wall); `flowsurface` desktop binary `cargo check --bin flowsurface`
+  16.47s (16.57s wall) and `cargo test --bin flowsurface --no-run` 43.61s
+  (43.71s wall). Incremental developer-loop test build speedup vs the desktop
+  binary test build is 7.3x for `flowsurface-cache` (5.91s vs 43.61s) and 4.8x
+  for `flowsurface-gex` (8.98s vs 43.61s). Cold workspace builds were not
+  separately timed and remain dominated by `iced`/`wgpu`.
+- **Verification:** complete local 11-command workspace quality gate passed on
+  `6ca3a05` (Windows x64, `rustc 1.95.0`, `RUSTFLAGS="-D warnings"`: 697 default
+  tests passed / 0 failed / 13 ignored; 676 all-features tests passed / 0 failed
+  / 12 ignored; 6 doctests passed / 0 failed; 9/9 core + 27/27 catalog `.ind`
+  sources passed; standalone `flowsurface-cache` 32/32 and `flowsurface-gex`
+  47/47 tests passed). `Refactor CI` run `52382916696` passed Linux (job
+  `162037061709`, 8m12s), Windows (job `162037060907`, 15m03s), and macOS (job
+  `162037059193`, 16m18s; rerun after initial queued job `162027771508` was
+  cancelled before starting); M13 is Done & Verified (automated cross-platform
+  qualification; manual GUI smoke test pending human execution). Results are
+  recorded in
+  [BENCHMARKS.md](BENCHMARKS.md), decision record in [ADR.md](ADR.md) (ADR-17),
+  and compatibility report in [UPSTREAM.md](UPSTREAM.md).
 
 ## 4. Change control
 
@@ -439,3 +531,5 @@ design input for M13:
   [BENCHMARKS.md](BENCHMARKS.md).
 - Re-run the isolated upstream merge simulation and update [UPSTREAM.md](UPSTREAM.md)
   after an upstream sync.
+- Run `cargo test --test workspace_architecture --locked` when changing workspace
+  dependencies, compatibility facades or extracted crate visibility.

@@ -446,6 +446,120 @@ These are synthetic, deterministic benchmarks. They do not include real GUI rend
   `raw_peak_bytes=8,388,608`. An initial post-compile cold run measured
   `5.32 ms`; the 3 clean runs disproved it.
 
+## Milestone 13 — M13A-2 Interleaved A/B Investigation and Post-Extraction Qualification (`6ca3a05`, 2026-12-28)
+
+### M13A-2 3-round strictly interleaved A/B investigation (`3d63d7c` M11.1 vs `8932952` M12)
+
+Investigation of the previously reported cross-day benchmark discrepancies
+between M11.1 `3d63d7c` and M12 `8932952`. Prebuilt release binaries were
+verified by distinct SHA256 hashes, with zero concurrent compilation and
+alternating run order `M11.1 R1 -> M12 R1 -> M11.1 R2 -> M12 R2 -> M11.1 R3 -> M12 R3`.
+Values are median-of-3-rounds medians `[R1, R2, R3]`; p95/p99 are from round 3.
+
+| Benchmark | Case | M11.1 `3d63d7c` median `[R1, R2, R3]` | M12 `8932952` median `[R1, R2, R3]` | Median delta | R3 p95/p99 M11.1 -> M12 |
+| --- | --- | ---: | ---: | ---: | --- |
+| `depth_payload_parse` | 100 levels/side | 8.56 us `[8.64, 8.56, 8.44]` | 8.74 us `[8.93, 8.74, 8.47]` | +2.10% | 9.03/9.50 -> 9.41/9.46 us |
+| `depth_payload_parse` | 2000 levels/side | 159.41 us `[158.32, 159.41, 189.36]` | 163.40 us `[160.14, 163.40, 163.86]` | +2.50% | 231.05/239.03 -> 215.26/238.97 us |
+| `gex_snapshot_compute` | 200 strikes | 2.05 ms `[2.06, 2.04, 2.05]` | 2.04 ms `[2.04, 2.03, 2.05]` | −0.49% | 2.24/2.30 -> 2.18/2.19 ms |
+| `gex_snapshot_compute` | 1000 strikes | 10.25 ms `[10.25, 10.14, 10.29]` | 10.39 ms `[10.39, 10.54, 10.28]` | +1.37% | 11.16/11.61 -> 12.20/12.68 ms |
+| `dashboard_stream_index_multi_pane_popout_burst` | 6 markets / 12 panes / 3 popouts | 353.70 us `[364.76, 352.75, 353.70]` | 367.52 us `[358.03, 367.52, 390.88]` | +3.91% | Bimodal p95/p99 `395–762 us` on both |
+| `cache_worker_saturation_replay` | Bounded queue + byte budget | 92.26 us `[90.40, 92.26, 97.21]` | 93.88 us `[93.70, 101.53, 93.88]` | +1.76% | 108.32/125.39 -> 101.41/107.24 us |
+| `sustained_session_persistent_soak` | M11.1 vs M12 | 526.20 us | 508.10 us | −3.44% | Byte-for-byte identical memory/discontinuity/queue/budget checkpoints |
+
+Notes: R1 for `dashboard_stream_index_multi_pane_popout_burst` was faster on M12;
+R3 for `cache_worker_saturation_replay` was faster on M12. All six previously
+reported discrepancies converge within host noise (−0.49% to +3.91%
+median-of-3) with identical soak/queue/memory invariants. The earlier cross-day
+gap in `BENCHMARKS.md` was host clock/thermal variance between separate days,
+matching the code diff audit that showed the benchmarked hot paths were
+unchanged between `3d63d7c` and `8932952`. No confirmed M12 regression.
+
+### Post-extraction release benchmarks and soak (`6ca3a05`, 2026-12-28)
+
+Prebuilt binaries, sequential runs, zero concurrent compilation. Host and
+toolchain: Windows x64, `rustc 1.95.0`; `bench` / `--release` profile.
+
+#### `exchange/market_data` (`6ca3a05`)
+
+| Benchmark | Case | Median | p95 | p99 |
+| --- | --- | ---: | ---: | ---: |
+| `depth_snapshot_replace` | 50 levels/side | 1.22 us | 1.27 us | 1.29 us |
+| `depth_snapshot_replace` | 500 levels/side | 10.90 us | 11.61 us | 11.73 us |
+| `depth_snapshot_replace` | 2000 levels/side | 45.53 us | 84.68 us | 87.78 us |
+| `depth_incremental_diff` | 10-order diff / 500-level book | 296.9 ns | — | — |
+| `depth_incremental_diff` | 100-order diff / 500-level book | 2.16 us | — | — |
+| `depth_incremental_diff` | 10-order diff / 2000-level book | 330.9 ns | — | — |
+| `depth_incremental_diff` | 100-order diff / 2000-level book | 2.54 us | — | — |
+| `depth_payload_parse` | 100 levels/side | 10.25 us | 10.60 us | 10.70 us |
+| `depth_payload_parse` | 500 levels/side | 48.14 us | 49.66 us | 50.70 us |
+| `depth_payload_parse` | 2000 levels/side | 190.96 us | 195.80 us | 196.80 us |
+| `depth_clone_and_mid_price` | 500 levels/side | 6.82 us | — | — |
+| `depth_clone_and_mid_price` | 2000 levels/side | 26.29 us | — | — |
+| `trade_buffer_batching` | 1000 trades per ingest+flush batch | 3.56 us | — | — |
+
+#### `data/domain_hotpaths` (`6ca3a05`)
+
+| Benchmark | Case | Median | p95 | p99 |
+| --- | --- | ---: | ---: | ---: |
+| `gex_snapshot_compute` | 200 strikes | 2.55 ms | 2.63 ms | 2.66 ms |
+| `gex_snapshot_compute` | 1000 strikes | 12.76 ms | 13.14 ms | 13.25 ms |
+| `time_series_trade_ingest` | 5000 trades / 50 candles (5% dup) | 188.11 us | 212.22 us | 213.26 us |
+| `tick_aggr_ingest` | 5000 trades / 100-trade ticks | 78.09 us | 84.00 us | 84.56 us |
+
+#### `data/e2e_replay` (`6ca3a05`)
+
+| Workload | Median | Frame budget | Heap |
+| --- | ---: | ---: | --- |
+| `ticker_store_multi_market_burst` | 271.22 us | 1.63% | steady `0 B` |
+| `ticker_store_reconnect_backfill` | 26.53 us | 0.16% | steady `0 B` |
+| `orderflow_iceberg_replay` | 45.19 us | 0.27% | steady `0 B` |
+| `gex_multi_underlying_burst` | 4.91 ms | 29.44% | steady `0 B` |
+| `extended_session_memory_retention` | 729.59 us | 4.38% | peak `966.05 KiB`, steady `0 B` |
+
+- **`data` persistent soak (120 cycles):** median `90.50 us` (p95 `140.20 us`,
+  p99 `184.60 us`, 0.54% frame budget); checkpoints identical (`45.56 KiB` /
+  `1.02 MiB` / `2.00 MiB` / `2.40 MiB` / `2.61 MiB`, peak `2.66 MiB`,
+  `final_store_approx_bytes=1.68 MiB`, `retained_after_drop=0 B`).
+
+#### WebSocket backpressure (`flowsurface-exchange`, `ws_backpressure_replay_benchmark`)
+
+- Median `3.31 ms` (p95 `3.61 ms`, p99 `3.64 ms`); `queue_hwm=512`,
+  `co_d/k/t=24/456/24`, `of_gaps=8`, `overflow=8`, `raw_slot_hwm=512`,
+  `raw_peak_bytes=8,388,608`.
+
+#### Application replay (`flowsurface`, `bench_replay`)
+
+| Workload | Median | p95 | p99 | Frame budget | Notes |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `dashboard_stream_index_multi_pane_popout_burst` | 364.59 us | 440.17 us | 571.40 us | 2.19% | `no_match_fallbacks=0` |
+| `dashboard_reconnect_backfill_replay` | 25.60 us | 26.25 us | 26.30 us | 0.15% | `pending_backfill_hwm=8`, `dropped=0` |
+| `cache_worker_saturation_replay` | 99.51 us | 120.56 us | 121.73 us | 0.60% | `aux_drain_latency` `700.0 ns`, `queue_hwm=16`, `peak_reserved_bytes=61,440`, `control_admitted=true` |
+
+- **`flowsurface` sustained session persistent soak (96 cycles / 12 panes):**
+  median `534.70 us` (p95 `748.50 us`, p99 `986.00 us`, 3.21% frame budget);
+  checkpoints identical (`20,448` / `709,776` / `1,275,024`,
+  `final_heatmap_discontinuities=15`,
+  `final_shader_heatmap_discontinuities=15`, `cache_final_reserved_bytes=0`).
+
+### Measured crate-level warm-dependency build times (`6ca3a05`)
+
+Measured on Windows x64 with `rustc 1.95.0` after `cargo clean -p <pkg>`:
+
+| Package | Command | Reported build | Wall time |
+| --- | --- | ---: | ---: |
+| `flowsurface-cache` | `cargo check -p flowsurface-cache --locked` | 5.79s | 5.88s |
+| `flowsurface-cache` | `cargo test -p flowsurface-cache --no-run --locked` | 5.91s | 6.02s |
+| `flowsurface-gex` | `cargo check -p flowsurface-gex --locked` | 2.50s | 2.59s |
+| `flowsurface-gex` | `cargo test -p flowsurface-gex --no-run --locked` | 8.98s | 9.14s |
+| `flowsurface` desktop binary | `cargo check --bin flowsurface --locked` | 16.47s | 16.57s |
+| `flowsurface` desktop binary | `cargo test --bin flowsurface --no-run --locked` | 43.61s | 43.71s |
+
+Measured incremental developer-loop test build speedup vs the full desktop
+binary test build: **7.3x faster for `flowsurface-cache`** (5.91s vs 43.61s) and
+**4.8x faster for `flowsurface-gex`** (8.98s vs 43.61s). These are
+warm-dependency rebuilds (`cargo clean -p <pkg>`); cold workspace builds were
+not separately timed and remain dominated by compiling `iced`/`wgpu`.
+
 ## How to reproduce
 
 Run from the repository root on a machine with the same toolchain. The M11.1 persistent
@@ -465,6 +579,9 @@ Quality checks for the bench targets:
 ```bash
 cargo fmt --all -- --check
 RUSTFLAGS="-D warnings" cargo clippy -p flowsurface-exchange -p flowsurface-data --benches --all-features --locked -- -D warnings
+cargo test --test workspace_architecture --locked
+cargo test -p flowsurface-cache --locked
+cargo test -p flowsurface-gex --locked
 ```
 
 ## Caveats

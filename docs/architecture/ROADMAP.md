@@ -2,16 +2,18 @@
 
 Living tracker for the enterprise refactoring of Flowdepth. Started from `931e6bd` on branch
 `refactor/enterprise-reengineering`. Currently realigned with `origin/develop` at `af06eb9`
-(M8, merge commit `338343f`). Latest verified code commit: `8932952` (M12 Done & Verified (automated
-cross-platform qualification; manual GUI smoke test pending human execution)).
-M12 local 11-command Windows quality gate passed on `8932952` (Windows x64,
-`rustc 1.95.0`, `RUSTFLAGS="-D warnings"`: 694 default / 673 all-features /
-6 doctests / 9+27 indicators). Checkpoint `Refactor CI` run `52342082838` on
-`8f8a9d2` passed Linux `ubuntu-latest`, macOS `macos-15-intel`, and Windows
-`windows-latest`. Final M12 `Refactor CI` run `52361919885` on `8932952` passed
-Linux `ubuntu-latest` (job `161955794319`, 5m15s), macOS `macos-15-intel`
-(job `161955794350`, 15m01s), and Windows `windows-latest` (job
-`161955793693`, 9m58s). M11.1 was qualified at `36b4a35`.
+(M8, merge commit `338343f`). Latest verified code commit: `6ca3a05` (M13 code complete: 4 atomic
+commits `c3f8276`, `dfc88d4`, `fb6b6d3`, `6ca3a05`; M13A–M13E APPROVED; M13F documentation
+updates in the working tree, not yet committed). M13 local 11-command Windows quality gate passed
+on `6ca3a05` (Windows x64, `rustc 1.95.0`, `RUSTFLAGS="-D warnings"`: 697 default / 676
+all-features / 6 doctests / 9+27 indicators; standalone `flowsurface-cache` 32/32 and
+`flowsurface-gex` 47/47 tests). `Refactor CI` run `52382916696` on `6ca3a05` passed Linux
+`ubuntu-latest` (job `162037061709`, 8m12s), Windows `windows-latest` (job `162037060907`,
+15m03s), and macOS `macos-15-intel` (job `162037059193`, 16m18s; rerun after the initial queued
+job `162027771508` was cancelled in the runner queue before starting any step). M13 is Done &
+Verified (automated cross-platform qualification; manual GUI smoke test pending human execution).
+M12 was qualified at `8932952` (final `Refactor CI` run
+`52361919885` passed Linux, macOS, and Windows); M11.1 was qualified at `36b4a35`.
 Upstream reference: `upstream/main` at `1db6b67` (tag `v0.9.1`).
 
 Status values: `Planned`, `In progress`, `Done`, `Done & Verified`, `Blocked`.
@@ -34,6 +36,7 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md), [UPSTRE
 | M11 | Final qualification and upstream compatibility (Phase II) | `495b6f1`, `88a45dd` | Final validation, architecture/ADR/benchmark docs and upstream sync; isolated merge-tree simulation against `upstream/main` at `1db6b67` (tag `v0.9.1`); local 11-command gate on `49fd1e3` (659 passed default / 647 all-features, 0 failed; 6 doctests; 9 core + 27 catalog); [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) and runbook | Local Windows qualification complete; upstream compatibility report against `1db6b67` current; release checklist complete; final cross-platform `Refactor CI` run `52123977769` passed on Linux, macOS, and Windows; optional manual GUI check pending human execution | Done & Verified (automated qualification; manual GUI smoke test pending human execution) |
 | M11.1 | Final stabilization and acceptance (Phase II) | `ea8ae11`, `b75b742`, `c2d2a46`, `fcf104f`, `64ef482`, `4078fa9`, `e13d330`, `3d63d7c`, `4ce0429`, `495b6f1`, `88a45dd`, `36b4a35` | Bounded WS critical queues and Binance multi-market trade isolation; GEX async cache recovery; bounded cache worker shutdown/restart flush; end-to-end depth discontinuity propagation; persistent-instance soak benchmarks; `develop-ci.yml` default-features Clippy/tests/doctests; final qualification docs and Windows CI reservation-test sync | Tasks 1–8 verified; local 11-command gate on `3d63d7c` passed (688 default / 667 all-features, 0 failed; 6 doctests; 9 core + 27 catalog); final post-M11.1 `Refactor CI` run `52123977769` on `36b4a35` passed Linux, macOS, and Windows; upstream merge-tree remains 118 notices vs `origin/develop` 115 (+3, zero new by M11.1); optional manual GUI smoke test pending human execution | Done & Verified (automated cross-platform qualification; manual GUI smoke test pending human execution) |
 | M12 | Deep architectural decomposition and decoupling (Phase II) | `628e691`, `7ed758a`, `4413e44`, `1e6ce6f`, `c6b35d9`, `8d311ff`, `588d2bb`, `66e029b`, `1f248d1`, `db7002f`, `35f21a8`, `4ac47c1`, `5ad5f63`, `a96f98d`, `8f8a9d2`, `f05598e`, `5e0797d`, `b614e73`, `621bf7d`, `3b33c9c`, `20e3248`, `8932952` | Decompose `ws`, `persistent_cache`, `dashboard`, `pane`, GEX `coordinator`, `fetcher`, `kline`, `heatmap`, and `app` into facades/adjacent submodules with explicit state owners; typed GEX cache read errors and invalid state (M12C-0); `TradeFetchTracker`, coordinator state owners, `app/state.rs` (8 concrete state groups, zero `&mut Flowsurface` handlers); workspace visibility/helper cleanup; zero new Cargo crates | Local 11-command gate on `8932952` passed (694 default / 673 all-features, 0 failed, 6 doctests, 9 core + 27 catalog); checkpoint `Refactor CI` run `52342082838` on `8f8a9d2` passed Linux, macOS, and Windows; final M12 run `52361919885` on `8932952` passed Linux `ubuntu-latest`, macOS `macos-15-intel` (job `161955794350`, 15m01s), and Windows `windows-latest`; upstream merge-tree stays 116 conflicting paths / 118 notices vs `origin/develop` 113 / 115 (+3, zero new by M12); `Cargo.lock`, `indicator-engine/`, and indicator sources unchanged; manual GUI smoke test pending human execution | Done & Verified (automated cross-platform qualification; manual GUI smoke test pending human execution) |
+| M13 | Cargo workspace extraction of `flowsurface-cache` and `flowsurface-gex` (Phase II) | `c3f8276`, `dfc88d4`, `fb6b6d3`, `6ca3a05` | Extract `cache/` (`flowsurface-cache`) and `gex/` (`flowsurface-gex`) workspace crates behind pure compatibility facades; single-authority cache/GEX statics and workers; narrow public APIs; opt-in `test-support` gated in dev-dependencies; root integration test `tests/workspace_architecture.rs`; zero external dependency churn; M13A read-only 3-round interleaved A/B investigation | Local 11-command gate on `6ca3a05` passed (697 default / 676 all-features, 0 failed, 6 doctests, 9 core + 27 catalog; standalone cache 32/32, gex 47/47); `Refactor CI` run `52382916696` passed Linux `ubuntu-latest` (job `162037061709`, 8m12s), Windows `windows-latest` (job `162037060907`, 15m03s), and macOS `macos-15-intel` (job `162037059193`, 16m18s; rerun after initial queued job `162027771508` was cancelled before starting); upstream merge-tree stays 116 conflicting paths / 118 notices vs `origin/develop` 113 / 115 (zero new by M13; merge tree OID `043008013d57c357bb840a9ffa253e485fa601b7`); `indicator-engine/` and indicator sources unchanged; `Cargo.lock` adds only the two local workspace packages with zero external dependency changes; manual GUI smoke test pending human execution | Done & Verified (automated cross-platform qualification; manual GUI smoke test pending human execution) |
 
 ## Milestone 1 — detailed checklist (Done & Verified)
 
@@ -265,14 +268,25 @@ Freebuff persistent conversation IDs are listed in [TODO.md](../../TODO.md) and 
 - [x] **Cross-platform checkpoint:** `Refactor CI` run `52342082838` on `8f8a9d2` (through M12G1) passed Linux `ubuntu-latest`, macOS `macos-15-intel`, and Windows `windows-latest`.
 - [x] **Final M12 cross-platform CI — Linux and Windows:** `Refactor CI` run `52361919885` on `8932952` passed `ubuntu-latest` (job `161955794319`, 5m15s) and `windows-latest` (job `161955793693`, 9m58s).
 - [x] **Final M12 cross-platform CI — macOS:** `Refactor CI` run `52361919885` on `8932952` passed `macos-15-intel` (job `161955794350`, 15m01s).
-- [x] **M12K documentation and final qualification — Done & Verified (automated cross-platform qualification; manual GUI smoke test pending human execution):** synchronized [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARKS.md), [ADR.md](ADR.md) (ADR-16), [UPSTREAM.md](UPSTREAM.md), [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md), [ROADMAP.md](ROADMAP.md), and [TODO.md](../../TODO.md) in the working tree (not yet committed); final M12 `Refactor CI` run `52361919885` passed Linux, macOS, and Windows; manual GUI smoke test still requires human execution per `AGENTS.md`.
+- [x] **M12K documentation and final qualification — Done & Verified (automated cross-platform qualification; manual GUI smoke test pending human execution):** synchronized [ARCHITECTURE.md](ARCHITECTURE.md), [BENCHMARKS.md](BENCHMARKS.md), [ADR.md](ADR.md) (ADR-16), [UPSTREAM.md](UPSTREAM.md), [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md), [ROADMAP.md](ROADMAP.md), and [TODO.md](../../TODO.md) (committed in `00afd48`); final M12 `Refactor CI` run `52361919885` passed Linux, macOS, and Windows; manual GUI smoke test still requires human execution per `AGENTS.md`.
 
-**M13 candidate cargo crates (design input only — zero crates created in M12; details in [ARCHITECTURE.md](ARCHITECTURE.md)):**
+### Milestone 13 — detailed checklist — Done & Verified (automated cross-platform qualification; manual GUI smoke test pending human execution)
 
-- **#1 Strong candidate — `flowsurface-cache`:** `src/connector/persistent_cache*` (7 prod files, 2,745 prod + 1,972 test LOC); zero binary `crate::` / `iced` / `wgpu` deps; only `exchange`, `data`, `redb`, `bincode`, `tokio`; zero upstream conflicts; enables headless CLI/soak/cache-repair tools and faster incremental builds without compiling `iced`/`wgpu`.
-- **#2 Strong candidate — `flowsurface-gex`:** `src/connector/gex*` (10 prod files + 2,864 test LOC); zero `iced` / `wgpu` deps; only binary dep is `persistent_cache` (zero binary coupling once `flowsurface-cache` exists); zero upstream conflicts; enables headless GEX coordinator testing and collectors.
-- **#3 Conditional — `flowsurface-connector` (or fold `market`/`iceberg` into `data`):** `connector/{market,iceberg}.rs` + `market_service.rs` have zero `crate::` / `iced` deps; `fetcher/{format,policy,types,handler}.rs` have zero `iced` deps, while `fetcher/{request,oi,kline,trades}.rs` couple only to `iced::Task`/`sipper` (move behind a tokio channel with a thin `src/connector/fetcher.rs` facade to preserve upstream path compatibility).
-- **Keep in place (do not extract in M13):** `ws/*` (already in `flowsurface-exchange`; requires `exchange-types` extraction first and adds upstream churn), `dashboard/{stream_index,backfill}.rs` and `pane/*` (coupled to `iced::widget::pane_grid` and upstream dashboard), `kline/{state,fetch,render}` and `heatmap/{state,render}` (coupled to chart widgets/upstream paths), and `app/*` (binary shell by definition).
+Freebuff persistent conversation IDs: `2026-12-28T19-36-12.881Z` (M13A–M13D); `2026-12-28T20-42-21.214Z` (M13E, M13F docs)
+
+M13 extracted `flowsurface-cache` (`cache/`) and `flowsurface-gex` (`gex/`) as workspace crates behind pure compatibility facades. The conditional `flowsurface-connector` candidate (or folding `market`/`iceberg` into `data`) and the explicitly keep-in-place paths (`ws/*`, `dashboard/{stream_index,backfill}.rs`, `pane/*`, `kline/*`, `heatmap/*`, `app/*`) were not extracted in M13.
+
+- [x] **M13A — read-only baseline and dependency discovery (no commit)** — `APPROVED`; 3-round strictly interleaved A/B benchmarks (M11.1 `3d63d7c` vs M12 `8932952`) proved all 6 previously reported discrepancies converge within host noise (−0.49% to +3.91% median-of-3) with identical soak/queue/memory invariants; verified transitive `iced_core` dependency through `flowsurface-data`.
+- [x] **M13B — `c3f8276` `refactor(cache): extract flowsurface-cache workspace crate`** — `APPROVED` (first pass); `cache/` with `lib,codec,coverage,database,error,gex,worker,tests`; single authoritative owner of `CACHE`, `CACHE_EPOCH`, `CACHE_WORKER`, `market.redb` schema 3 / `FSCACHE1`; opt-in `test-support` feature (`#[doc(hidden)]`); pure re-export facade in `src/connector/persistent_cache.rs` (20 lines, pruned to 14 lines in M13C); `redb`, `bincode`, `tokio` promoted to `[workspace.dependencies]`; direct `redb`/`bincode` removed from root binary; 32/32 standalone tests.
+- [x] **M13C — `dfc88d4` `refactor(gex): extract flowsurface-gex workspace crate`** — `APPROVED` (first pass); `gex/` with `lib,coordinator,coordinator/{cache_load,chain,derive,failure,proxy,quantwheel},fetch,persistence,tests`; reuses `flowsurface-cache` and `flowsurface-data`; owns `GexDataCoordinator`, provider state owners, `gex_option_chain_v1.json` schema 1 atomic writer, `GEX_WRITER`, `NEXT_PERSISTENCE_OWNER`, `NEXT_PERSISTENCE_EPOCH`, `TEMP_FILE_SEQUENCE`; pure 8-line re-export facade in `src/connector/gex.rs`; 47/47 standalone tests.
+- [x] **M13D — `fb6b6d3` `refactor(workspace): narrow cache and gex public APIs`** — `APPROVED` (first pass); narrowed `MarketDataCache::clear_all` to `pub(super)`, narrowed `GexDataCoordinator::new` and internal fetch/persistence fields/constants to `pub(crate)`, moved test-only coordinator/persistence methods to `#[cfg(test)]`, removed dead `quantwheel_expiry_filter`; verified default and `--all-features` feature propagation (`unbounded-channel`, `test-support`, `debug`).
+- [x] **M13E — `6ca3a05` `test(architecture): enforce M13 workspace dependency and facade invariants`** — `APPROVED` (first pass); added zero-new-dependency root integration test `tests/workspace_architecture.rs` with 3 tests (`workspace_dependency_boundaries_and_acyclicity`, `compatibility_facades_contain_no_duplicated_implementation`, `extracted_crates_keep_internal_modules_and_singletons_private`).
+- [x] **Local qualification on `6ca3a05` (Windows x64, `rustc 1.95.0`, `RUSTFLAGS="-D warnings"`):** 11-command workspace gate passed (697 default tests passed / 0 failed / 13 ignored; 676 all-features tests passed / 0 failed / 12 ignored; 6 doctests; 9/9 core + 27/27 catalog `.ind` sources; standalone `flowsurface-cache` 32/32 and `flowsurface-gex` 47/47 tests); release benchmarks, soak, and measured crate build times recorded in [BENCHMARKS.md](BENCHMARKS.md).
+- [x] **Compatibility invariants:** `git diff 00afd48..6ca3a05 -- Cargo.lock` adds only the two new local workspace packages (`flowsurface-cache`, `flowsurface-gex`) and updates the `flowsurface` dependency list; zero external dependencies added, upgraded, or removed. `indicator-engine/`, `data/indicators/sources`, and `indicators/sources` are unchanged vs `origin/develop` (`af06eb9`); saved-state v1, `market.redb` schema 3 / `FSCACHE1`, `gex_option_chain_v1.json` schema 1, template v1, indicator catalog v1, and `FLOWSURFACE_DATA_PATH` preserved.
+- [x] **Upstream merge-tree at `6ca3a05` vs `upstream/main` (`1db6b67`, tag `v0.9.1`):** merge tree OID `043008013d57c357bb840a9ffa253e485fa601b7`; 116 conflicting paths / 118 notices (60 content, 5 add/add, 51 modify/delete, 2 other) vs `origin/develop` `af06eb9` (113 / 115) and M12 `8932952` (116 / 118); zero new conflicts introduced by M13; `cache/`, `gex/`, and `tests/workspace_architecture.rs` do not conflict with `upstream/main`.
+- [x] **M13 cross-platform CI (`Refactor CI` run `52382916696` on `6ca3a05`):** Linux `ubuntu-latest` (job `162037061709`, 8m12s) passed; Windows `windows-latest` (job `162037060907`, 15m03s) passed; macOS `macos-15-intel` (job `162037059193`, 16m18s) passed on its rerun after initial queued job `162027771508` was cancelled in the runner queue before starting any step; M13 is Done & Verified (automated cross-platform qualification; manual GUI smoke test pending human execution).
+- [ ] **M13F documentation synchronization:** 7 documentation files updated in the working tree (not yet committed), pending AGY review.
+- [ ] Optional manual GUI smoke test still requires human execution per `AGENTS.md`.
 
 ## Decisions
 
@@ -299,6 +313,7 @@ Freebuff persistent conversation IDs are listed in [TODO.md](../../TODO.md) and 
 | D19 | 2026-12-23 | Use `std::thread::spawn` + `tokio::sync::oneshot` for cache/GEX blocking work instead of adding Tokio runtime features; GEX snapshots share `Arc<RawOptionChainSnapshot>` in the background save request; heatmap pause buffer stores `Arc<Depth>` capped at 2,048 entries | Avoids `Cargo.lock` changes and keeps UI/async executor threads free of blocking I/O while bounding paused depth memory |
 | D20 | 2026-12-23 | Keep upstream-owned paths (`src/chart/kline.rs`, `src/screen/dashboard.rs`, `data/src/lib.rs`) and add Flowdepth modules under adjacent paths; accept the measured `data/src/lib.rs` merge conflict | Keeps public APIs and upstream history stable while making the only added merge-tree conflict an explicit, documented re-export seam (61 → 62 conflicts) |
 | D21 | 2026-12-23 | Realign with `origin/develop` `af06eb9`: write live data into `MarketData`/`TickerStore` first, pull-sync only `StreamIndex::subscribers` panes, cache `MarketPolicy` in `StreamCache`, keep popouts registered through `PaneKey::popout`/`reconcile_panes`, and preserve the `src/app/` handlers and kline overlay modules | Integrates upstream unified chart, partial-coverage fetches and native docking without losing FlowDepth routing/caching or blocking redb offload; `Deferred<T>` is not present in `af06eb9`, so `modal::settings::Settings` plain fields are used |
+| D22 | 2026-12-28 | Extract `flowsurface-cache` (`cache/`) and `flowsurface-gex` (`gex/`) as workspace crates behind pure compatibility facades; gate test hooks behind an opt-in `test-support` feature enabled only in dev-dependencies; keep `Cargo.lock` external dependencies unchanged | Compiler-enforced boundaries, single-authority cache/GEX statics and workers, private crate internals, headless crate tests, and 7.3x/4.8x faster incremental cache/GEX test builds without new external dependencies or new upstream conflicts |
 
 ## Open questions and follow-ups
 
@@ -310,6 +325,8 @@ Freebuff persistent conversation IDs are listed in [TODO.md](../../TODO.md) and 
 - Post-M7: port upstream `KlineChart` rewrite features (presets, catalog browser, multi-ticker Time and Sales, shader heatmap studies) and add fuzz/property-test suites.
 - Post-M9A: validate native popout docking/redocking paths and non-Windows builds.
 - Post-M9A: upstream `af06eb9` has no `Deferred<T>` type; revisit if upstream adds one.
+- M13: macOS `Refactor CI` rerun verified for run `52382916696` on `6ca3a05` (job `162037059193`, 16m18s; after initial queued job `162027771508` was cancelled before starting any step; Linux, Windows, and macOS all passed); the M13 documentation pack can proceed to review and commit.
+- Post-M13: conditional extraction candidates (`flowsurface-connector` or folding `market`/`iceberg` into `data`) were not part of M13; they remain design options.
 
 ## Change log
 
@@ -388,3 +405,20 @@ Freebuff persistent conversation IDs are listed in [TODO.md](../../TODO.md) and 
   vs `origin/develop` 113 / 115 (+3, zero new by M12); `Cargo.lock`, `indicator-engine/`,
   `data/indicators/sources`, and `indicators/sources` unchanged vs `af06eb9`; manual GUI
   smoke test pending human execution.
+- 2026-12-28 — M13 Done & Verified at `6ca3a05` (automated cross-platform
+  qualification; manual GUI smoke test pending human execution): 4 atomic commits
+  `c3f8276`, `dfc88d4`, `fb6b6d3`, `6ca3a05`; M13A baseline + M13B–M13E
+  `APPROVED`; extracted `flowsurface-cache` (`cache/`) and `flowsurface-gex`
+  (`gex/`) workspace crates behind pure compatibility facades, narrowed public
+  APIs, and added `tests/workspace_architecture.rs`; local 11-command gate
+  passed (697 default / 676 all-features / 6 doctests / 9 core + 27 catalog;
+  standalone cache 32/32, gex 47/47); `Refactor CI` run `52382916696` passed
+  Linux `ubuntu-latest` (job `162037061709`, 8m12s), Windows `windows-latest`
+  (job `162037060907`, 15m03s), and macOS `macos-15-intel` (job `162037059193`,
+  16m18s; rerun after initial queued job `162027771508` was cancelled before
+  starting any step); upstream merge-tree at
+  `6ca3a05` remains 116 conflicting paths / 118 notices (zero new by M13;
+  merge tree OID `043008013d57c357bb840a9ffa253e485fa601b7`); `Cargo.lock` adds
+  only the two local workspace packages with zero external dependency changes;
+  `indicator-engine/` and indicator sources unchanged; M13F docs synchronized in
+  the working tree (not yet committed).
