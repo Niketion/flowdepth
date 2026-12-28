@@ -980,12 +980,7 @@ impl State {
                 modal_btn_style(Modal::Settings),
             ));
         }
-        if !treat_as_starter
-            && matches!(
-                &self.content,
-                Content::Heatmap { .. } | Content::Kline { .. } | Content::ShaderHeatmap { .. }
-            )
-        {
+        if self.supports_indicator_modal() {
             buttons = buttons.push(button_with_tooltip(
                 crate::indicators::toolbar_icon(),
                 show_modal(Modal::Indicators),

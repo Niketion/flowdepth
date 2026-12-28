@@ -213,12 +213,14 @@ pub(crate) fn dock_receiver_active(
     window_state: &WindowState,
     workspace: &WorkspaceState,
     confirm_dialog: Option<&screen::ConfirmDialog<Message>>,
+    command_palette_open: bool,
 ) -> bool {
     window_state.windowing_mode.allows_native_popout()
         && !window_state.closing_main_window
         && !window_state.startup_loading.is_active()
         && workspace.sidebar.active_menu().is_none()
         && confirm_dialog.is_none()
+        && !command_palette_open
 }
 
 #[cfg(target_os = "windows")]
@@ -293,6 +295,7 @@ pub(crate) fn handle_dock_peer_offer(
     docking: &mut DockingState,
     workspace: &mut WorkspaceState,
     confirm_dialog: Option<&screen::ConfirmDialog<Message>>,
+    command_palette_open: bool,
     incoming: window::docking::peer::Incoming,
 ) -> Task<Message> {
     use window::docking::peer::Receipt;
@@ -305,7 +308,12 @@ pub(crate) fn handle_dock_peer_offer(
         .layout_manager
         .active_layout_id()
         .map(|id| id.unique);
-    let can_import = dock_receiver_active(window_state, workspace, confirm_dialog);
+    let can_import = dock_receiver_active(
+        window_state,
+        workspace,
+        confirm_dialog,
+        command_palette_open,
+    );
     let main = window_state.main_window.id;
     let receipt = docking.dock_receipts.import(offer.id, || {
         let layout = active_layout

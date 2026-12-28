@@ -293,6 +293,7 @@ enum Message {
     RestartRequested(Option<HashMap<window::Id, WindowSpec>>),
     SaveStateRequested(HashMap<window::Id, WindowSpec>),
     GoBack,
+    CommandPalette(modal::command_palette::Message),
     DataFolderRequested,
     OpenUrlRequested(Cow<'static, str>),
     ThemeSelected(iced_core::Theme),
@@ -317,6 +318,40 @@ enum Message {
     TemplateImported(Result<Option<Vec<u8>>, String>),
     TemplateExported(Result<Option<String>, String>),
     AudioStream(modal::audio::Message),
+}
+
+fn command_palette_context<'a>(
+    workspace: &'a app::state::WorkspaceState,
+    main_window: window::Id,
+    debug_terminal_enabled: bool,
+) -> modal::command_palette::PaletteContext<'a> {
+    let dashboard = workspace.active_dashboard();
+    let focused = dashboard.focus.and_then(|(window, pane)| {
+        dashboard
+            .get_pane(main_window, window, pane)
+            .map(|state| (window, pane, state))
+    });
+    let focused_main_pane = focused
+        .as_ref()
+        .and_then(|(window, pane, _)| (*window == main_window).then_some(*pane));
+    let can_toggle_maximize = focused_main_pane.is_some() && dashboard.panes.len() > 1;
+    let focused_is_maximized = focused_main_pane.is_some() && dashboard.panes.maximized().is_some();
+    let can_open_indicators = focused
+        .as_ref()
+        .is_some_and(|(_, _, state)| state.supports_indicator_modal());
+
+    modal::command_palette::PaletteContext {
+        layouts: &workspace.layout_manager.layouts,
+        active_layout: workspace
+            .layout_manager
+            .active_layout_id()
+            .map(|layout| layout.unique),
+        tickers: workspace.sidebar.tickers_info(),
+        can_toggle_maximize,
+        focused_is_maximized,
+        can_open_indicators,
+        debug_terminal_enabled,
+    }
 }
 
 impl Flowsurface {
@@ -465,6 +500,7 @@ impl Flowsurface {
                 gex_monitor_client,
             },
             modals: app::state::ModalState {
+                command_palette: modal::command_palette::CommandPalette::default(),
                 confirm_dialog: None,
                 startup_warning,
                 theme_editor: ThemeEditor::new(saved_state.custom_theme),
@@ -645,6 +681,7 @@ impl Flowsurface {
                 &mut self.docking,
                 &mut self.workspace,
                 self.modals.confirm_dialog.as_ref(),
+                self.modals.command_palette.is_open(),
                 offer,
             ),
             #[cfg(target_os = "windows")]
@@ -704,11 +741,38 @@ impl Flowsurface {
                     app::layout_window::RestartOutcome::Restart => self.restart(),
                 }
             }
-            Message::GoBack => app::layout_window::handle_go_back(
-                &mut self.workspace,
-                &mut self.modals.confirm_dialog,
-                self.window.main_window.id,
-            ),
+            Message::GoBack => {
+                if self.modals.command_palette.is_open() {
+                    self.modals.command_palette.close();
+                    Task::none()
+                } else {
+                    app::layout_window::handle_go_back(
+                        &mut self.workspace,
+                        &mut self.modals.confirm_dialog,
+                        self.window.main_window.id,
+                    )
+                }
+            }
+            Message::CommandPalette(message) => {
+                let ctx = command_palette_context(
+                    &self.workspace,
+                    self.window.main_window.id,
+                    self.modals.debug_terminal.enabled(),
+                );
+                let (task, action) = self.modals.command_palette.update(message, &ctx);
+                drop(ctx);
+                let action_task = match action {
+                    Some(action) => app::modals::handle_command_palette(
+                        &mut self.workspace,
+                        self.modals.debug_terminal.enabled(),
+                        &self.market.data_sources,
+                        &self.window,
+                        action,
+                    ),
+                    None => Task::none(),
+                };
+                Task::batch([task, action_task])
+            }
             Message::ThemeSelected(theme) => app::layout_window::handle_theme_selected(
                 &mut self.workspace,
                 self.window.main_window.id,
@@ -1174,6 +1238,21 @@ impl Flowsurface {
                 content
             };
 
+        let content = if self.modals.command_palette.is_open() {
+            let ctx = command_palette_context(
+                &self.workspace,
+                self.window.main_window.id,
+                self.modals.debug_terminal.enabled(),
+            );
+            main_dialog_modal(
+                content,
+                self.modals.command_palette.view(&ctx),
+                Message::CommandPalette(modal::command_palette::Message::Close),
+            )
+        } else {
+            content
+        };
+
         let content = toast::Manager::new(
             content,
             self.notifications.toasts(),
@@ -1347,35 +1426,63 @@ impl Flowsurface {
             Subscription::none()
         };
 
-        let hotkeys = keyboard::listen().filter_map(|event| {
-            let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
-                return None;
-            };
-            match key {
-                keyboard::Key::Named(keyboard::key::Named::Escape) => Some(Message::GoBack),
-                keyboard::Key::Character(value)
-                    if modifiers.control()
-                        && !modifiers.shift()
-                        && value.eq_ignore_ascii_case("k") =>
-                {
-                    Some(Message::Sidebar(dashboard::sidebar::Message::TickersTable(
-                        dashboard::tickers_table::Message::ToggleTable,
-                    )))
+        let palette_open = self.modals.command_palette.is_open();
+        let hotkeys = keyboard::listen()
+            .with(palette_open)
+            .filter_map(|(palette_open, event)| {
+                let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
+                    return None;
+                };
+                if palette_open {
+                    return match key {
+                        keyboard::Key::Named(keyboard::key::Named::Escape) => Some(Message::GoBack),
+                        keyboard::Key::Named(keyboard::key::Named::ArrowUp) => {
+                            Some(Message::CommandPalette(
+                                modal::command_palette::Message::MoveSelection(-1),
+                            ))
+                        }
+                        keyboard::Key::Named(keyboard::key::Named::ArrowDown) => {
+                            Some(Message::CommandPalette(
+                                modal::command_palette::Message::MoveSelection(1),
+                            ))
+                        }
+                        keyboard::Key::Character(value)
+                            if modifiers.command()
+                                && !modifiers.shift()
+                                && value.eq_ignore_ascii_case("k") =>
+                        {
+                            Some(Message::CommandPalette(
+                                modal::command_palette::Message::Toggle,
+                            ))
+                        }
+                        _ => None,
+                    };
                 }
-                keyboard::Key::Character(value)
-                    if modifiers.control()
-                        && modifiers.shift()
-                        && value.eq_ignore_ascii_case("a") =>
-                {
-                    Some(Message::Sidebar(
-                        dashboard::sidebar::Message::ToggleSidebarMenu(Some(
-                            sidebar::Menu::AddView,
-                        )),
-                    ))
+                match key {
+                    keyboard::Key::Named(keyboard::key::Named::Escape) => Some(Message::GoBack),
+                    keyboard::Key::Character(value)
+                        if modifiers.command()
+                            && !modifiers.shift()
+                            && value.eq_ignore_ascii_case("k") =>
+                    {
+                        Some(Message::CommandPalette(
+                            modal::command_palette::Message::Toggle,
+                        ))
+                    }
+                    keyboard::Key::Character(value)
+                        if modifiers.control()
+                            && modifiers.shift()
+                            && value.eq_ignore_ascii_case("a") =>
+                    {
+                        Some(Message::Sidebar(
+                            dashboard::sidebar::Message::ToggleSidebarMenu(Some(
+                                sidebar::Menu::AddView,
+                            )),
+                        ))
+                    }
+                    _ => None,
                 }
-                _ => None,
-            }
-        });
+            });
 
         Subscription::batch(vec![
             exchange_streams,
@@ -1401,6 +1508,7 @@ impl Flowsurface {
             &self.window,
             &self.workspace,
             self.modals.confirm_dialog.as_ref(),
+            self.modals.command_palette.is_open(),
         )
     }
 

@@ -305,7 +305,7 @@ impl Sidebar {
             button_with_tooltip(
                 rail_icon(Icon::Search, is_table_open),
                 Message::TickersTable(super::tickers_table::Message::ToggleTable),
-                Some("Markets (Ctrl+K)"),
+                Some("Markets"),
                 tooltip_position,
                 move |theme, status| rail_button_style(theme, status, is_table_open),
             )

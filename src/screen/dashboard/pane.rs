@@ -130,6 +130,15 @@ impl State {
         Self::default()
     }
 
+    pub fn supports_indicator_modal(&self) -> bool {
+        !matches!(self.content, Content::Starter)
+            && self.content.initialized()
+            && matches!(
+                &self.content,
+                Content::Heatmap { .. } | Content::Kline { .. } | Content::ShaderHeatmap { .. }
+            )
+    }
+
     pub fn from_config(
         content: Content,
         streams: Vec<PersistStreamKind>,

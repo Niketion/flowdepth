@@ -504,9 +504,13 @@ pub fn header_view<'a>(ctx: HeaderContext<'a>) -> Element<'a, crate::Message> {
                 .size(text_size::SMALL)
                 .style(style::title_text),
             container(
-                style::mono_text("Ctrl+K")
-                    .size(text_size::TINY)
-                    .style(style::secondary_text),
+                style::mono_text(if cfg!(target_os = "macos") {
+                    "Cmd+K"
+                } else {
+                    "Ctrl+K"
+                })
+                .size(text_size::TINY)
+                .style(style::secondary_text),
             )
             .padding(padding::top(1.0).bottom(1.0).left(4.0).right(4.0))
             .style(|theme: &Theme| {
@@ -527,7 +531,9 @@ pub fn header_view<'a>(ctx: HeaderContext<'a>) -> Element<'a, crate::Message> {
     )
     .padding(padding::top(3.0).bottom(3.0).left(7.0).right(9.0))
     .style(pill_button_style)
-    .on_press(toggle_markets_message());
+    .on_press(Message::CommandPalette(
+        crate::modal::command_palette::Message::Toggle,
+    ));
 
     let connection_label =
         format_connectivity_label(connectivity_phase, connected_streams, expected_streams);

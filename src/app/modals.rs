@@ -15,7 +15,10 @@ use crate::{
         network_editor::{self, NetworkEditor},
     },
     notify::Notifications,
-    screen,
+    screen::{
+        self,
+        dashboard::{self, pane},
+    },
     widget::toast::Toast,
     window,
 };
@@ -376,4 +379,84 @@ pub(crate) fn handle_sidebar(
     }
 
     task.map(Message::Sidebar)
+}
+
+/// Runs a command selected from the command palette through the application's
+/// existing handlers and dashboard routing.
+pub(crate) fn handle_command_palette(
+    workspace: &mut WorkspaceState,
+    debug_terminal_enabled: bool,
+    data_sources: &Arc<DataSources>,
+    window_state: &WindowState,
+    action: modal::command_palette::CommandAction,
+) -> Task<Message> {
+    use modal::command_palette::CommandAction;
+
+    match action {
+        CommandAction::AddView(kind) => Task::done(Message::Sidebar(
+            dashboard::sidebar::Message::AddViewSelected(kind),
+        )),
+        CommandAction::SelectLayout(layout_id) => Task::done(Message::Layouts(
+            modal::layout_manager::Message::SelectActive(layout_id),
+        )),
+        CommandAction::CreatePreset(preset) => Task::done(Message::Layouts(
+            modal::layout_manager::Message::CreateFromPreset(preset),
+        )),
+        CommandAction::SwitchMarket(ticker_info) => {
+            let main_window = window_state.main_window.id;
+            workspace
+                .active_dashboard_mut()
+                .switch_tickers_in_group(&data_sources.exchange, main_window, ticker_info)
+                .map(|event| Message::Dashboard {
+                    layout_id: None,
+                    event,
+                })
+        }
+        CommandAction::OpenMenu(menu) => Task::done(Message::Sidebar(
+            dashboard::sidebar::Message::ToggleSidebarMenu(Some(menu)),
+        )),
+        CommandAction::ToggleMarkets => {
+            Task::done(Message::Sidebar(dashboard::sidebar::Message::TickersTable(
+                dashboard::tickers_table::Message::ToggleTable,
+            )))
+        }
+        CommandAction::ToggleDebugTerminal => {
+            Task::done(Message::ToggleDebugTerminal(!debug_terminal_enabled))
+        }
+        CommandAction::ToggleFocusedPaneMaximize => {
+            let main_window = window_state.main_window.id;
+            let dashboard = workspace.active_dashboard();
+            let Some((window, pane_id)) = dashboard.focus else {
+                return Task::none();
+            };
+            if window != main_window {
+                return Task::none();
+            }
+            let message = if dashboard.panes.maximized().is_some() {
+                pane::Message::Restore
+            } else {
+                pane::Message::MaximizePane(pane_id)
+            };
+            Task::done(Message::Dashboard {
+                layout_id: None,
+                event: dashboard::Message::Pane(window, message),
+            })
+        }
+        CommandAction::OpenFocusedPaneIndicators => {
+            let dashboard = workspace.active_dashboard();
+            let Some((window, pane_id)) = dashboard.focus else {
+                return Task::none();
+            };
+            Task::done(Message::Dashboard {
+                layout_id: None,
+                event: dashboard::Message::Pane(
+                    window,
+                    pane::Message::PaneEvent(
+                        pane_id,
+                        pane::Event::ShowModal(modal::pane::Modal::Indicators),
+                    ),
+                ),
+            })
+        }
+    }
 }

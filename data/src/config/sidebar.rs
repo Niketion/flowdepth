@@ -63,7 +63,7 @@ impl std::fmt::Display for Position {
     }
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Deserialize, Serialize)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub enum Menu {
     AddView,
     Layout,
