@@ -24,6 +24,8 @@ mod version;
 mod widget;
 mod window;
 mod windowing;
+#[cfg(test)]
+mod ui_verification;
 
 use connector::client::DataSources;
 use data::{layout::WindowSpec, sidebar};
