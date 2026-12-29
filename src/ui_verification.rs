@@ -2014,6 +2014,7 @@ fn render_m14_1_visual_qualification_snapshots() {
         .block_on(<iced::Renderer as iced::advanced::renderer::Headless>::new(
             iced::advanced::renderer::Settings {
                 default_text_size: iced::Pixels(12.0),
+                default_font: crate::style::UI_FONT,
                 ..Default::default()
             },
             Some("wgpu"),
@@ -2023,6 +2024,13 @@ fn render_m14_1_visual_qualification_snapshots() {
         let mut fonts = iced_wgpu::graphics::text::font_system()
             .write()
             .expect("font system");
+        fonts.load_font(std::borrow::Cow::Borrowed(
+            crate::style::INTER_REGULAR_BYTES,
+        ));
+        fonts.load_font(std::borrow::Cow::Borrowed(crate::style::INTER_MEDIUM_BYTES));
+        fonts.load_font(std::borrow::Cow::Borrowed(
+            crate::style::INTER_SEMIBOLD_BYTES,
+        ));
         fonts.load_font(std::borrow::Cow::Borrowed(crate::style::AZERET_MONO_BYTES));
         fonts.load_font(std::borrow::Cow::Borrowed(crate::style::ICONS_BYTES));
     }
@@ -2192,6 +2200,7 @@ fn render_m14_2_visual_snapshots() {
         .block_on(<iced::Renderer as iced::advanced::renderer::Headless>::new(
             iced::advanced::renderer::Settings {
                 default_text_size: iced::Pixels(12.0),
+                default_font: crate::style::UI_FONT,
                 ..Default::default()
             },
             Some("wgpu"),
@@ -2201,6 +2210,13 @@ fn render_m14_2_visual_snapshots() {
         let mut fonts = iced_wgpu::graphics::text::font_system()
             .write()
             .expect("font system");
+        fonts.load_font(std::borrow::Cow::Borrowed(
+            crate::style::INTER_REGULAR_BYTES,
+        ));
+        fonts.load_font(std::borrow::Cow::Borrowed(crate::style::INTER_MEDIUM_BYTES));
+        fonts.load_font(std::borrow::Cow::Borrowed(
+            crate::style::INTER_SEMIBOLD_BYTES,
+        ));
         fonts.load_font(std::borrow::Cow::Borrowed(crate::style::AZERET_MONO_BYTES));
         fonts.load_font(std::borrow::Cow::Borrowed(crate::style::ICONS_BYTES));
     }

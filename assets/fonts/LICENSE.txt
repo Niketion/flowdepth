@@ -19,3 +19,13 @@ Font license info
    Homepage:  http://www.entypo.com
 
 
+## Inter
+
+   Copyright (C) 2016 The Inter Project Authors (https://github.com/rsms/inter)
+
+   Author:    Rasmus Andersson
+   License:   SIL Open Font License, Version 1.1 (https://openfontlicense.org)
+   Homepage:  https://rsms.me/inter/
+
+   This Font Software is licensed under the SIL Open Font License, Version 1.1.
+   This license is available with a FAQ at: https://openfontlicense.org

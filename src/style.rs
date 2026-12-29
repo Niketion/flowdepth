@@ -17,17 +17,69 @@ pub const AZERET_MONO: Font = Font {
     style: iced::font::Style::Normal,
 };
 
+pub const INTER_REGULAR_BYTES: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
+pub const INTER_MEDIUM_BYTES: &[u8] = include_bytes!("../assets/fonts/Inter-Medium.ttf");
+pub const INTER_SEMIBOLD_BYTES: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
+
+pub const UI_FONT: Font = Font {
+    family: Family::Name("Inter"),
+    weight: Weight::Normal,
+    stretch: Stretch::Normal,
+    style: iced::font::Style::Normal,
+};
+
+pub const UI_FONT_MEDIUM: Font = Font {
+    family: Family::Name("Inter"),
+    weight: Weight::Medium,
+    stretch: Stretch::Normal,
+    style: iced::font::Style::Normal,
+};
+
+pub const UI_FONT_SEMIBOLD: Font = Font {
+    family: Family::Name("Inter"),
+    weight: Weight::Semibold,
+    stretch: Stretch::Normal,
+    style: iced::font::Style::Normal,
+};
+
+pub const UI_FONT_BOLD: Font = Font {
+    family: Family::Name("Inter"),
+    weight: Weight::Bold,
+    stretch: Stretch::Normal,
+    style: iced::font::Style::Normal,
+};
+
 pub const TITLE_PADDING_TOP: f32 = if cfg!(target_os = "macos") { 20.0 } else { 0.0 };
 
 pub mod text_size {
+    pub const META: f32 = 10.5;
     pub const SMALL: f32 = 11.0;
+    pub const TABLE_LABEL: f32 = 11.0;
     pub const BODY: f32 = 12.0;
+    pub const CONTROL: f32 = 12.0;
     pub const SECTION: f32 = 14.0;
     pub const TITLE: f32 = 16.0;
 
     pub const TINY: f32 = SMALL - 1.0;
     pub const EMPHASIS: f32 = BODY + 1.0;
+    pub const PANE_TITLE: f32 = 13.5;
+    pub const SETTINGS_SECTION: f32 = 15.0;
+    pub const BRAND: f32 = 16.5;
+    pub const SETTINGS_TITLE: f32 = 22.0;
 }
+
+const _: [Font; 4] = [UI_FONT, UI_FONT_MEDIUM, UI_FONT_SEMIBOLD, UI_FONT_BOLD];
+
+const _: () = {
+    assert!(text_size::META < text_size::TABLE_LABEL);
+    assert!(text_size::TABLE_LABEL <= text_size::CONTROL);
+    assert!(text_size::CONTROL <= text_size::PANE_TITLE);
+    assert!(text_size::PANE_TITLE < text_size::SECTION);
+    assert!(text_size::SECTION < text_size::SETTINGS_SECTION);
+    assert!(text_size::SETTINGS_SECTION < text_size::TITLE);
+    assert!(text_size::TITLE < text_size::BRAND);
+    assert!(text_size::BRAND < text_size::SETTINGS_TITLE);
+};
 
 pub mod tokens;
 pub use tokens::{UiTokens, radius, readable_text_on, sizing, spacing};

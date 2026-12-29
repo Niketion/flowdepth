@@ -108,13 +108,15 @@ fn main() {
     let daemon = iced::daemon(Flowsurface::new, Flowsurface::update, Flowsurface::view)
         .settings(iced::Settings {
             antialiasing: true,
-            fonts: vec![
-                Cow::Borrowed(style::AZERET_MONO_BYTES),
-                Cow::Borrowed(style::ICONS_BYTES),
-            ],
             default_text_size: style::text_size::BODY.into(),
             ..Default::default()
         })
+        .font(style::INTER_REGULAR_BYTES)
+        .font(style::INTER_MEDIUM_BYTES)
+        .font(style::INTER_SEMIBOLD_BYTES)
+        .font(style::AZERET_MONO_BYTES)
+        .font(style::ICONS_BYTES)
+        .default_font(style::UI_FONT)
         .title(Flowsurface::title)
         .theme(Flowsurface::theme)
         .scale_factor(Flowsurface::scale_factor)
