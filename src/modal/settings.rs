@@ -9,7 +9,7 @@ use data::{
     sidebar,
 };
 use iced::{
-    Alignment, Element,
+    Alignment, Border, Element,
     widget::{
         button, column, container, row, scrollable, text, tooltip::Position as TooltipPosition,
     },
@@ -46,9 +46,11 @@ impl Settings {
             })
         };
 
-        let toggle_theme_editor = button(text("Theme editor")).on_press(Message::Sidebar(
-            dashboard::sidebar::Message::ToggleSidebarMenu(Some(sidebar::Menu::ThemeEditor)),
-        ));
+        let toggle_theme_editor = button(text("Theme editor"))
+            .style(neutral_button_style)
+            .on_press(Message::Sidebar(
+                dashboard::sidebar::Message::ToggleSidebarMenu(Some(sidebar::Menu::ThemeEditor)),
+            ));
 
         let timezone_picklist = pick_list(
             [data::UserTimezone::Utc, data::UserTimezone::Local],
@@ -167,16 +169,18 @@ impl Settings {
 
             let decrease_btn = if current_value > data::config::MIN_SCALE {
                 button(text("-"))
+                    .style(neutral_button_style)
                     .on_press(Message::ScaleFactorChanged((current_value - 0.1).into()))
             } else {
-                button(text("-"))
+                button(text("-")).style(neutral_button_style)
             };
 
             let increase_btn = if current_value < data::config::MAX_SCALE {
                 button(text("+"))
+                    .style(neutral_button_style)
                     .on_press(Message::ScaleFactorChanged((current_value + 0.1).into()))
             } else {
-                button(text("+"))
+                button(text("+")).style(neutral_button_style)
             };
 
             container(
@@ -206,7 +210,9 @@ impl Settings {
         };
 
         let open_data_folder = {
-            let button = button(text("Open data folder")).on_press(Message::DataFolderRequested);
+            let button = button(text("Open data folder"))
+                .style(neutral_button_style)
+                .on_press(Message::DataFolderRequested);
 
             tooltip(
                 button,
@@ -216,8 +222,9 @@ impl Settings {
         };
 
         let invalidate_market_data_cache = {
-            let clear_button = button(text("Invalidate market-data cache")).on_press(
-                Message::ToggleDialogModal(Some(
+            let clear_button = button(text("Invalidate market-data cache"))
+                .style(danger_outlined_button_style)
+                .on_press(Message::ToggleDialogModal(Some(
                     screen::ConfirmDialog::new(
                         "This deletes all cached market data and restarts indicator analysis. Continue?"
                             .to_string(),
@@ -326,5 +333,59 @@ impl Settings {
             .padding(24)
             .style(style::dashboard_modal)
             .into()
+    }
+}
+
+fn neutral_button_style(theme: &iced_core::Theme, status: button::Status) -> button::Style {
+    let tokens = style::UiTokens::from_theme(theme);
+    let (background, border, text_color) = match status {
+        button::Status::Active => (tokens.input_bg, tokens.border_default, tokens.text_primary),
+        button::Status::Hovered => (
+            tokens.elevated_bg,
+            tokens.border_strong,
+            tokens.text_primary,
+        ),
+        button::Status::Pressed => (tokens.elevated_bg, tokens.accent, tokens.text_primary),
+        button::Status::Disabled => (tokens.input_bg, tokens.border_subtle, tokens.text_disabled),
+    };
+
+    button::Style {
+        text_color,
+        background: Some(background.into()),
+        border: Border {
+            width: 1.0,
+            radius: style::radius::SM.into(),
+            color: border,
+        },
+        ..Default::default()
+    }
+}
+
+fn danger_outlined_button_style(theme: &iced_core::Theme, status: button::Status) -> button::Style {
+    let tokens = style::UiTokens::from_theme(theme);
+    let (background, border, text_color) = match status {
+        button::Status::Active => (
+            tokens.negative_subtle,
+            tokens.negative.scale_alpha(0.65),
+            tokens.negative,
+        ),
+        button::Status::Hovered => (tokens.negative_subtle, tokens.negative, tokens.negative),
+        button::Status::Pressed => (
+            tokens.negative_subtle.scale_alpha(0.75),
+            tokens.negative,
+            tokens.negative,
+        ),
+        button::Status::Disabled => (tokens.input_bg, tokens.border_subtle, tokens.text_disabled),
+    };
+
+    button::Style {
+        text_color,
+        background: Some(background.into()),
+        border: Border {
+            width: 1.0,
+            radius: style::radius::SM.into(),
+            color: border,
+        },
+        ..Default::default()
     }
 }

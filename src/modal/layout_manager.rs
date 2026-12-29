@@ -323,18 +323,24 @@ impl LayoutManager {
 
         let is_edit_mode = self.edit_mode != Editing::None;
 
+        let header_button_padding = padding::top(4).bottom(4).left(8).right(8);
+
         let edit_btn = if is_edit_mode {
             button(icon_text(style::Icon::Return, 12))
                 .on_press(Message::ToggleEditMode(Editing::Preview))
         } else {
-            button(text("Edit")).on_press(Message::ToggleEditMode(Editing::Preview))
-        };
+            button(text("Edit").size(style::text_size::BODY))
+                .on_press(Message::ToggleEditMode(Editing::Preview))
+        }
+        .padding(header_button_padding)
+        .style(move |theme, status| style::button::modifier(theme, status, is_edit_mode));
 
         content = content.push(row![
             tooltip(
-                button(text("+").size(crate::style::text_size::TITLE))
-                    .style(|theme, status| {
-                        style::button::transparent(theme, status, self.add_menu_open)
+                button(text("+").size(style::text_size::BODY))
+                    .padding(header_button_padding)
+                    .style(move |theme, status| {
+                        style::button::modifier(theme, status, self.add_menu_open)
                     })
                     .on_press(Message::ToggleAddMenu),
                 Some("Save or create template"),
@@ -346,7 +352,9 @@ impl LayoutManager {
             } else {
                 row![
                     tooltip(
-                        button("i").style(style::button::info),
+                        button(text("i").size(style::text_size::BODY))
+                            .padding(header_button_padding)
+                            .style(|theme, status| style::button::modifier(theme, status, false)),
                         Some("Layouts won't be saved if app exits abruptly"),
                         TooltipPosition::Top,
                     ),
@@ -501,7 +509,8 @@ impl LayoutManager {
                             .push(confirm_btn)
                             .push(cancel_btn);
                     } else {
-                        layout_row = layout_row.push(create_layout_button(layout_id, None));
+                        layout_row =
+                            layout_row.push(create_layout_button(layout_id, None, is_active));
                     }
                 }
                 Editing::Renaming(renaming_id, name) => {
@@ -516,12 +525,13 @@ impl LayoutManager {
                             .push(center(input_box).padding(padding::left(4)))
                             .push(cancel_btn);
                     } else {
-                        layout_row = layout_row.push(create_layout_button(layout_id, None));
+                        layout_row =
+                            layout_row.push(create_layout_button(layout_id, None, is_active));
                     }
                 }
                 Editing::Preview => {
                     layout_row = layout_row
-                        .push(create_layout_button(layout_id, None))
+                        .push(create_layout_button(layout_id, None, is_active))
                         .push(create_clone_button(layout_id))
                         .push(create_rename_button(layout_id));
 
@@ -537,6 +547,7 @@ impl LayoutManager {
                         } else {
                             Some(Message::SelectActive(layout_id.unique))
                         },
+                        is_active,
                     ));
                 }
             }
@@ -588,6 +599,20 @@ impl LayoutManager {
 
         content = content.push(layouts_list);
 
+        if self.edit_mode == Editing::None {
+            let mut presets = column![].spacing(style::spacing::XS);
+            for preset in WorkspacePreset::ALL {
+                presets = presets.push(compact_preset_button(preset));
+            }
+            content = content.push(
+                column![
+                    text("Workspace presets").size(style::text_size::SECTION),
+                    presets,
+                ]
+                .spacing(style::spacing::XS),
+            );
+        }
+
         if self.edit_mode != Editing::None {
             content = content.push(
                 button(text("Add layout"))
@@ -605,6 +630,46 @@ impl LayoutManager {
         )
         .into()
     }
+}
+
+fn compact_preset_button<'a>(preset: WorkspacePreset) -> Element<'a, Message> {
+    button(
+        row![
+            text(preset.short_name()).size(style::text_size::BODY),
+            space::horizontal(),
+            icon_text(Icon::Clone, 11).style(style::secondary_text),
+        ]
+        .align_y(iced::Alignment::Center),
+    )
+    .width(iced::Length::Fill)
+    .padding(padding::top(5).bottom(5).left(8).right(8))
+    .style(|theme, status| {
+        let tokens = UiTokens::from_theme(theme);
+        let (background, border, text_color) = match status {
+            button::Status::Pressed => (
+                tokens.selection_bg,
+                tokens.accent_pressed,
+                tokens.text_primary,
+            ),
+            button::Status::Hovered => (tokens.accent_subtle, tokens.accent, tokens.accent),
+            button::Status::Disabled => {
+                (tokens.input_bg, tokens.border_subtle, tokens.text_disabled)
+            }
+            button::Status::Active => (tokens.input_bg, tokens.border_default, tokens.text_primary),
+        };
+        button::Style {
+            text_color,
+            background: Some(background.into()),
+            border: iced::Border {
+                width: 1.0,
+                radius: style::radius::SM.into(),
+                color: border,
+            },
+            ..Default::default()
+        }
+    })
+    .on_press(Message::CreateFromPreset(preset))
+    .into()
 }
 
 fn preset_button<'a>(preset: WorkspacePreset) -> button::Button<'a, Message> {
@@ -698,10 +763,21 @@ fn create_confirm_delete_buttons<'a>(
     (confirm, cancel)
 }
 
-fn create_layout_button<'a>(layout: &LayoutId, on_press: Option<Message>) -> Element<'a, Message> {
+fn create_layout_button<'a>(
+    layout: &LayoutId,
+    on_press: Option<Message>,
+    is_active: bool,
+) -> Element<'a, Message> {
     let mut layout_btn = button(text(layout.name.clone()).align_y(iced::Alignment::Center))
         .width(iced::Length::Fill)
-        .style(style::button::layout_name);
+        .style(move |theme, status| {
+            let tokens = UiTokens::from_theme(theme);
+            let mut style = style::button::layout_name(theme, status);
+            if is_active || status == button::Status::Disabled {
+                style.text_color = tokens.text_primary;
+            }
+            style
+        });
 
     if let Some(msg) = on_press {
         layout_btn = layout_btn.on_press(msg);

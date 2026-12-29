@@ -341,19 +341,18 @@ impl Modifier {
             | ModifierKind::Orderbook(basis, ticksize) => (Some(basis), Some(ticksize)),
         };
 
-        let create_button = |content: iced::widget::text::Text<'a>,
-                             msg: Option<Message>,
-                             is_selected: bool| {
-            let btn = button(content.align_x(iced::Alignment::Center))
-                .width(Length::Fill)
-                .style(move |theme, status| style::button::menu_body(theme, status, is_selected));
+        let create_button =
+            |content: iced::widget::text::Text<'a>, msg: Option<Message>, is_selected: bool| {
+                let btn = button(content.align_x(iced::Alignment::Center))
+                    .width(Length::Fill)
+                    .style(move |theme, status| option_button_style(theme, status, is_selected));
 
-            if let Some(msg) = msg {
-                btn.on_press(msg)
-            } else {
-                btn
-            }
-        };
+                if let Some(msg) = msg {
+                    btn.on_press(msg)
+                } else {
+                    btn
+                }
+            };
 
         match self.view_mode {
             ViewMode::BasisSelection => {
@@ -381,7 +380,7 @@ impl Modifier {
                             let tab_button =
                                 |content: iced::widget::text::Text<'a>,
                                  msg: Option<Message>,
-                                 active: bool,
+                                 selected: bool,
                                  checkmark: bool| {
                                     let content = if checkmark {
                                         row![
@@ -395,7 +394,7 @@ impl Modifier {
                                     .width(Length::Fill);
 
                                     let btn = button(content).style(move |theme, status| {
-                                        style::button::transparent(theme, status, active)
+                                        option_button_style(theme, status, selected)
                                     });
 
                                     if let Some(msg) = msg {
@@ -413,7 +412,7 @@ impl Modifier {
                                     } else {
                                         Some(Message::TabSelected(SelectedTab::Timeframe))
                                     },
-                                    !timeframe_tab_is_selected,
+                                    timeframe_tab_is_selected,
                                     is_timeframe_selected,
                                 ),
                                 tab_button(
@@ -439,7 +438,7 @@ impl Modifier {
                                         };
                                         Some(Message::TabSelected(tick_count_tab))
                                     },
-                                    !tick_count_tab_is_selected,
+                                    tick_count_tab_is_selected,
                                     !is_timeframe_selected,
                                 ),
                             ]
@@ -617,6 +616,53 @@ impl Modifier {
                 }
             }
         }
+    }
+}
+
+fn option_button_style(
+    theme: &iced::Theme,
+    status: button::Status,
+    is_selected: bool,
+) -> button::Style {
+    let tokens = style::UiTokens::from_theme(theme);
+
+    if is_selected {
+        return button::Style {
+            text_color: tokens.accent,
+            background: Some(tokens.accent_subtle.into()),
+            border: iced::Border {
+                width: 1.0,
+                radius: style::radius::SM.into(),
+                color: tokens.accent,
+            },
+            ..Default::default()
+        };
+    }
+
+    let (background, border, text_color) = match status {
+        button::Status::Pressed => (
+            tokens.selection_bg,
+            tokens.accent_pressed,
+            tokens.text_primary,
+        ),
+        button::Status::Hovered => (
+            tokens.accent_subtle,
+            tokens.accent_hover,
+            tokens.text_primary,
+        ),
+        button::Status::Disabled => (tokens.input_bg, tokens.border_subtle, tokens.text_disabled),
+        button::Status::Active => (tokens.panel_bg, tokens.border_default, tokens.text_primary),
+    };
+
+    button::Style {
+        text_color,
+        background: Some(background.into()),
+        border: iced::Border {
+            width: 1.0,
+            radius: style::radius::SM.into(),
+            color: border,
+        },
+        ..Default::default()
     }
 }
 

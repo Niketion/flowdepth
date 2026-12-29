@@ -21,6 +21,7 @@ const ENTRY_HEIGHT: f32 = 46.0;
 const EMPTY_LIST_HEIGHT: f32 = 96.0;
 const QUERY_MARKET_LIMIT: usize = 24;
 const EMPTY_QUERY_MARKET_LIMIT: usize = 6;
+const ADD_VIEW_SHORTCUT: &str = "Ctrl+Shift+A";
 
 const CATEGORY_APPLICATION: &str = "Application";
 const CATEGORY_PANELS: &str = "Panels";
@@ -254,6 +255,8 @@ fn entry_row<'a>(entry: &CommandEntry, selected: bool) -> Element<'a, crate::Mes
             .size(text_size::TINY)
             .style(style::secondary_text),
     )
+    .width(Length::Fixed(78.0))
+    .align_x(Alignment::Center)
     .padding(padding::top(1.0).bottom(1.0).left(5.0).right(5.0))
     .style(|theme: &Theme| {
         let tokens = UiTokens::from_theme(theme);
@@ -417,6 +420,14 @@ pub fn matching_entries(ctx: &PaletteContext<'_>, query: &str) -> Vec<CommandEnt
             action: CommandAction::OpenFocusedPaneIndicators,
         });
     }
+
+    entries.push(CommandEntry {
+        category: CATEGORY_VIEWS,
+        title: "Add View Menu".to_string(),
+        subtitle: "Open the add view menu".to_string(),
+        shortcut: Some(ADD_VIEW_SHORTCUT),
+        action: CommandAction::OpenMenu(sidebar::Menu::AddView),
+    });
 
     for kind in ContentKind::ADDABLE {
         entries.push(CommandEntry {
