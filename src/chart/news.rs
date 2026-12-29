@@ -126,6 +126,139 @@ impl NewsTracker {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn seed_visual_fixture(&mut self) {
+        use data::news::reaction::{Candle, Reading, Response};
+
+        const FETCHED_AT: i64 = 1_735_689_600;
+
+        self.loading = false;
+        self.fetched = Some(FETCHED_AT);
+        self.pending.clear();
+        self.sources = [
+            ("Decrypt", "Feed reachable, 42 items parsed"),
+            ("Cointelegraph", "Feed reachable, 36 items parsed"),
+            ("CoinDesk", "Feed reachable, 28 items parsed"),
+        ]
+        .into_iter()
+        .map(|(name, status)| SourceState {
+            name: name.into(),
+            status: status.into(),
+            healthy: true,
+            configured: true,
+            last_success: Some(FETCHED_AT),
+        })
+        .collect();
+        self.articles = vec![
+            Article {
+                title: "Bitcoin climbs as spot ETF inflows hit a six-week high".into(),
+                url: "https://decrypt.co/visual/bitcoin-etf-inflows".into(),
+                source: "Decrypt".into(),
+                provider: "Decrypt".into(),
+                published: FETCHED_AT - 180,
+                assets: vec!["BTC".into()],
+                category: "Markets".into(),
+                impact: 92,
+                reason: "High-impact Bitcoin ETF flow headline".into(),
+            },
+            Article {
+                title: "Ethereum staking yields tighten as validator exits queue".into(),
+                url: "https://cointelegraph.com/visual/ethereum-staking-yields".into(),
+                source: "Cointelegraph".into(),
+                provider: "Cointelegraph".into(),
+                published: FETCHED_AT - 320,
+                assets: vec!["ETH".into()],
+                category: "Markets".into(),
+                impact: 86,
+                reason: "Ethereum validator queue and staking yield update".into(),
+            },
+            Article {
+                title: "Bitcoin miners hold record reserves into next difficulty adjustment".into(),
+                url: "https://coindesk.com/visual/bitcoin-miner-reserves".into(),
+                source: "CoinDesk".into(),
+                provider: "CoinDesk".into(),
+                published: FETCHED_AT - 540,
+                assets: vec!["BTC".into()],
+                category: "On-Chain".into(),
+                impact: 84,
+                reason: "Bitcoin miner reserve data released".into(),
+            },
+            Article {
+                title: "Ethereum layer-two activity reaches new monthly high".into(),
+                url: "https://decrypt.co/visual/ethereum-layer-two-activity".into(),
+                source: "Decrypt".into(),
+                provider: "Decrypt".into(),
+                published: FETCHED_AT - 760,
+                assets: vec!["ETH".into()],
+                category: "Technology".into(),
+                impact: 82,
+                reason: "Ethereum layer-two throughput and fee update".into(),
+            },
+            Article {
+                title: "Regulators outline new crypto custody rules for exchanges".into(),
+                url: "https://coindesk.com/visual/crypto-custody-rules".into(),
+                source: "CoinDesk".into(),
+                provider: "CoinDesk".into(),
+                published: FETCHED_AT - 980,
+                assets: vec!["BTC".into()],
+                category: "Regulation".into(),
+                impact: 88,
+                reason: "Crypto custody rule proposal published".into(),
+            },
+            Article {
+                title: "Ethereum developers confirm next network upgrade timeline".into(),
+                url: "https://cointelegraph.com/visual/ethereum-upgrade-timeline".into(),
+                source: "Cointelegraph".into(),
+                provider: "Cointelegraph".into(),
+                published: FETCHED_AT - 1_220,
+                assets: vec!["ETH".into()],
+                category: "Technology".into(),
+                impact: 90,
+                reason: "Ethereum network upgrade scheduling update".into(),
+            },
+        ];
+
+        let snapshots: [(&str, [f64; 3], f64); 6] = [
+            ("BTC", [-0.31, -1.08, -2.34], 49_000.0),
+            ("ETH", [0.09, 0.27, 0.84], 3_080.0),
+            ("BTC", [-0.22, -0.67, -1.15], 49_050.0),
+            ("ETH", [-0.14, -0.52, -1.28], 3_075.0),
+            ("BTC", [0.48, 0.92, 1.71], 49_100.0),
+            ("ETH", [0.61, 1.14, 2.36], 3_090.0),
+        ];
+        self.feed_reactions.clear();
+        for (article, (asset, readings, baseline_price)) in self.articles.iter().zip(snapshots) {
+            let request = Self::feed_request(article);
+            let published_ms = article.published * 1_000;
+            let response = Response {
+                baseline: Candle {
+                    open_ms: published_ms - 60_000,
+                    close_ms: published_ms - 1_000,
+                    price: baseline_price,
+                },
+                readings: readings.map(Reading::Observed),
+                path: vec![
+                    (0.0, 0.0),
+                    (300.0, readings[0]),
+                    (3_600.0, readings[1]),
+                    (86_400.0, readings[2]),
+                ],
+            };
+            self.feed_reactions.insert(
+                request,
+                Ok(Box::new(reaction::Snapshot {
+                    asset: asset.into(),
+                    pair: format!("{asset}USDT"),
+                    published: article.published,
+                    fetched: FETCHED_AT,
+                    response,
+                    benchmark: None,
+                    benchmark_error: None,
+                })),
+            );
+        }
+    }
+
     fn merge(&mut self, articles: Vec<Article>) {
         let incoming: HashSet<_> = articles.iter().map(|a| canonical_url(&a.url)).collect();
         self.articles

@@ -110,7 +110,7 @@ pub struct Dashboard {
     layout_id: uuid::Uuid,
     /// Reconnect-backfill state and policy.
     backfill: BackfillTracker,
-    market: crate::connector::market::MarketData,
+    pub(crate) market: crate::connector::market::MarketData,
     trade_fetches: TradeFetchTracker,
 }
 

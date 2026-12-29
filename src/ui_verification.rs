@@ -1439,19 +1439,74 @@ fn visual_configure_kline_bounds(
     use crate::chart::Chart as _;
 
     crate::chart::update(chart, &crate::chart::Message::BoundsChanged(bounds));
-    if matches!(chart.kind(), KlineChartKind::Candles) {
-        let target = ((bounds.width - 90.0).max(60.0) / bars.max(1) as f32).clamp(1.0, 16.0);
-        let current = 4.0f32;
-        if (target - current).abs() > 0.05 {
-            let delta = (target / current - 1.0) * 20.0;
-            crate::chart::update(chart, &crate::chart::Message::XScaling(delta, 0.0, false));
-        }
-        let coords = chart.autoscaled_coords();
-        crate::chart::update(
-            chart,
-            &crate::chart::Message::Translated(iced::Vector::new(coords.x, 0.0)),
-        );
+    let (target, current) = match chart.kind() {
+        KlineChartKind::Candles => (
+            ((bounds.width - 90.0).max(60.0) / bars.max(1) as f32).clamp(1.0, 16.0),
+            4.0,
+        ),
+        KlineChartKind::Footprint { .. } => (
+            ((bounds.width - 140.0).max(60.0) / 5.5).clamp(80.0, 360.0),
+            80.0,
+        ),
+    };
+    if (target - current).abs() > 0.05 {
+        let delta = (target / current - 1.0) * 20.0;
+        crate::chart::update(chart, &crate::chart::Message::XScaling(delta, 0.0, false));
     }
+    let coords = chart.autoscaled_coords();
+    crate::chart::update(
+        chart,
+        &crate::chart::Message::Translated(iced::Vector::new(coords.x, 0.0)),
+    );
+}
+
+fn visual_tick_aligned_depth(base: f64, step: f64, levels: usize) -> exchange::depth::Depth {
+    let mut depth = exchange::depth::Depth::default();
+    if !(step.is_finite() && step > 0.0) {
+        return depth;
+    }
+    let anchor = (base / step).round() * step;
+    for level in 1..=levels {
+        let offset = level as f64 * step;
+        let bid_qty = if level == 5 {
+            12.0
+        } else {
+            0.5 + ((level * 7 + 3) % 11) as f64 * 0.72
+        };
+        let ask_qty = if level == 7 {
+            11.5
+        } else {
+            0.5 + ((level * 5 + 1) % 10) as f64 * 0.78
+        };
+        depth
+            .bids
+            .insert(Price::from_f64(anchor - offset), Qty::from_f64(bid_qty));
+        depth
+            .asks
+            .insert(Price::from_f64(anchor + offset), Qty::from_f64(ask_qty));
+    }
+    depth
+}
+
+fn visual_tick_aligned_trades(
+    base: f64,
+    step: exchange::unit::PriceStep,
+    end_ms: u64,
+    count: usize,
+) -> Vec<exchange::Trade> {
+    let anchor = Price::from_f64(base).round_to_step(step);
+    (0..count)
+        .map(|index| {
+            let offset_steps = (index * 7 % 9) as i64 - 4;
+            exchange::Trade {
+                id: Some(index as u64 + 1),
+                time: exchange::UnixMs::new(end_ms.saturating_sub((count - index) as u64 * 1_000)),
+                is_sell: index % 2 == 0,
+                price: anchor.add_steps(offset_steps, step),
+                qty: Qty::from_f64(0.25 + ((index * 3) % 5) as f64 * 0.15),
+            }
+        })
+        .collect()
 }
 
 fn visual_synthetic_depth(base: f64) -> exchange::depth::Depth {
@@ -1520,7 +1575,13 @@ fn visual_prime_dashboard(dashboard: &mut Dashboard, logical_w: f32, logical_h: 
             }
             continue;
         }
-        if matches!(kind, ContentKind::Starter | ContentKind::NewsTracker) {
+        if kind == ContentKind::NewsTracker {
+            if let pane::Content::News(news) = &mut pane.content {
+                news.seed_visual_fixture();
+            }
+            continue;
+        }
+        if kind == ContentKind::Starter {
             continue;
         }
         let persisted = match &pane.streams {
@@ -1602,6 +1663,33 @@ fn visual_prime_dashboard(dashboard: &mut Dashboard, logical_w: f32, logical_h: 
                     )),
                     bars.len(),
                 );
+                if is_footprint {
+                    let tick = chart.tick_size();
+                    let interval = timeframe.to_milliseconds();
+                    let recent = &bars[bars.len().saturating_sub(8)..];
+                    let mut fp_trades = Vec::with_capacity(recent.len() * 25);
+                    for (bar_offset, bar) in recent.iter().enumerate() {
+                        let low = bar.low.to_f64();
+                        let high = bar.high.to_f64();
+                        let bar_start = bar.time.as_u64();
+                        for index in 0..25usize {
+                            let fraction = ((index * 7 + 3) % 11) as f64 / 10.0;
+                            let price = low + (high - low) * fraction;
+                            let time = bar_start
+                                + (index as u64 * interval / 25).min(interval.saturating_sub(1));
+                            fp_trades.push(exchange::Trade {
+                                id: Some((bar_offset * 25 + index) as u64 + 1),
+                                time: exchange::UnixMs::new(time),
+                                is_sell: (index + bar_offset) % 2 == 0,
+                                price: Price::from_f64(price).round_to_step(tick),
+                                qty: Qty::from_f64(
+                                    0.05 + ((index * 3 + bar_offset) % 9) as f64 * 0.12,
+                                ),
+                            });
+                        }
+                    }
+                    chart.insert_trades(&fp_trades);
+                }
             }
             continue;
         }
@@ -1610,6 +1698,14 @@ fn visual_prime_dashboard(dashboard: &mut Dashboard, logical_w: f32, logical_h: 
             let bars = visual_candles(info, timeframe, end, 100, base, base * 0.025);
             pane.insert_hist_klines(None, timeframe, info, &bars);
             pane.insert_hist_klines(Some(Uuid::new_v4()), timeframe, info, &bars);
+            if let pane::Content::Comparison(Some(chart)) = &mut pane.content {
+                let eth_info = market_info("ETHUSDT");
+                chart.add_ticker(&eth_info);
+                let eth_base = visual_base_price("ETHUSDT");
+                let eth_bars =
+                    visual_candles(eth_info, timeframe, end, 100, eth_base, eth_base * 0.025);
+                chart.insert_history(Uuid::new_v4(), eth_info, &eth_bars);
+            }
             continue;
         }
         match &mut pane.content {
@@ -1617,19 +1713,31 @@ fn visual_prime_dashboard(dashboard: &mut Dashboard, logical_w: f32, logical_h: 
                 chart: Some(shader),
                 ..
             } => {
-                let depth = visual_synthetic_depth(base);
+                let step = (base * 0.0001).max(0.05);
                 let trades = visual_synthetic_trades(base, end, 24);
-                for offset in 0..12u64 {
-                    let t = end.saturating_sub((11 - offset) * 500);
+                for offset in 0..60u64 {
+                    let t = end.saturating_sub((59 - offset) * 500);
+                    let depth = visual_tick_aligned_depth(base, step, 32);
                     shader.insert_depth(&depth, exchange::UnixMs::new(t));
                     shader.insert_trades(&trades, exchange::UnixMs::new(t));
                 }
             }
             pane::Content::Ladder(Some(ladder)) => {
-                let depth = visual_synthetic_depth(base);
-                let trades = visual_synthetic_trades(base, end, 32);
+                let tick = ladder.tick_size();
+                let depth = visual_tick_aligned_depth(base, tick.to_f64_lossy(), 28);
+                let trades = visual_tick_aligned_trades(base, tick, end, 32);
                 ladder.insert_depth(&depth, exchange::UnixMs::new(end));
                 ladder.insert_trades(&trades);
+            }
+            pane::Content::TimeAndSales(Some(tas)) => {
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(end, |duration| duration.as_millis() as u64);
+                let trades = visual_synthetic_trades(base, now_ms, 30);
+                dashboard
+                    .market
+                    .push_trades(info, trades.into_boxed_slice());
+                tas.sync_live(dashboard.market.store());
             }
             _ => {}
         }
@@ -2068,4 +2176,140 @@ fn render_m14_1_visual_qualification_snapshots() {
             scale,
         );
     }
+}
+
+#[test]
+#[ignore = "requires GPU rendering; set FLOWSURFACE_VISUAL_OUT"]
+fn render_m14_2_visual_snapshots() {
+    let out_dir = PathBuf::from(
+        std::env::var_os("FLOWSURFACE_VISUAL_OUT")
+            .expect("FLOWSURFACE_VISUAL_OUT must point to an output directory"),
+    );
+    std::fs::create_dir_all(&out_dir).expect("create visual qualification output directory");
+    let runtime = tokio::runtime::Runtime::new().expect("create tokio runtime");
+    let _guard = runtime.enter();
+    let mut renderer = runtime
+        .block_on(<iced::Renderer as iced::advanced::renderer::Headless>::new(
+            iced::advanced::renderer::Settings {
+                default_text_size: iced::Pixels(12.0),
+                ..Default::default()
+            },
+            Some("wgpu"),
+        ))
+        .expect("create GPU headless renderer");
+    {
+        let mut fonts = iced_wgpu::graphics::text::font_system()
+            .write()
+            .expect("font system");
+        fonts.load_font(std::borrow::Cow::Borrowed(crate::style::AZERET_MONO_BYTES));
+        fonts.load_font(std::borrow::Cow::Borrowed(crate::style::ICONS_BYTES));
+    }
+
+    let full_cases = [
+        (
+            "m14_2_full_obsidian_1920x1080",
+            1920.0,
+            1080.0,
+            1920u32,
+            1080u32,
+            1.0f32,
+            obsidian_theme(),
+        ),
+        (
+            "m14_2_full_obsidian_1280x720",
+            1280.0,
+            720.0,
+            1280,
+            720,
+            1.0,
+            obsidian_theme(),
+        ),
+        (
+            "m14_2_full_obsidian_2560x1440",
+            2560.0,
+            1440.0,
+            2560,
+            1440,
+            1.0,
+            obsidian_theme(),
+        ),
+        (
+            "m14_2_full_obsidian_1920x1080_dpi125",
+            1920.0,
+            1080.0,
+            2400,
+            1350,
+            1.25,
+            obsidian_theme(),
+        ),
+        (
+            "m14_2_full_classic_1920x1080",
+            1920.0,
+            1080.0,
+            1920,
+            1080,
+            1.0,
+            classic_theme(),
+        ),
+    ];
+    for (stem, logical_w, logical_h, physical_w, physical_h, scale, theme) in full_cases {
+        visual_render_full_workspace(
+            &mut renderer,
+            &theme,
+            &out_dir,
+            stem,
+            logical_w,
+            logical_h,
+            physical_w,
+            physical_h,
+            scale,
+        );
+    }
+
+    let theme = obsidian_theme();
+    let debug_terminal = crate::debug_terminal::State::new(true);
+    let mut debug_view = debug_terminal.view();
+    render_visual_element(
+        &mut renderer,
+        &mut debug_view,
+        &theme,
+        iced::Size::new(1200.0, 720.0),
+        iced::Size::new(1200, 720),
+        1.0,
+        &out_dir,
+        "m14_2_secondary_debug_terminal",
+        iced::mouse::Cursor::Unavailable,
+    );
+
+    let layouts: Vec<crate::layout::Layout> = Vec::new();
+    let tickers: FxHashMap<Ticker, Option<TickerInfo>> = FxHashMap::default();
+    let mut palette = CommandPalette::default();
+    let palette_ctx = PaletteContext {
+        layouts: &layouts,
+        active_layout: None,
+        tickers: &tickers,
+        can_toggle_maximize: true,
+        focused_is_maximized: false,
+        can_open_indicators: true,
+        debug_terminal_enabled: false,
+    };
+    let _ = palette.update(crate::modal::command_palette::Message::Toggle, &palette_ctx);
+    let mut palette_view: Element<'_, crate::Message> =
+        iced::widget::container(palette.view(&palette_ctx))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(iced::Alignment::Center)
+            .align_y(iced::Alignment::Center)
+            .into();
+    render_visual_element(
+        &mut renderer,
+        &mut palette_view,
+        &theme,
+        iced::Size::new(1280.0, 720.0),
+        iced::Size::new(1280, 720),
+        1.0,
+        &out_dir,
+        "m14_2_secondary_command_palette",
+        iced::mouse::Cursor::Unavailable,
+    );
 }
