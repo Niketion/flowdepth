@@ -719,6 +719,15 @@ impl KlineChart {
         )
     }
 
+    fn toolbar_max_height(&self) -> f32 {
+        let height = self.chart.bounds.height;
+        if height < 340.0 {
+            (height - 20.0).max(60.0)
+        } else {
+            height
+        }
+    }
+
     fn floating_panel_size(&self, panel: FloatingPanel) -> (f32, f32) {
         match panel {
             FloatingPanel::Toolbar => (
@@ -727,7 +736,7 @@ impl KlineChart {
                     self.drawings.toolbar_open,
                     !self.drawings.drawings.is_empty(),
                 )
-                .min(self.chart.bounds.height),
+                .min(self.toolbar_max_height()),
             ),
             FloatingPanel::DrawingList => (
                 288.0,
@@ -1016,7 +1025,7 @@ impl KlineChart {
             self.drawings.toolbar_open,
             self.drawings.drawing_list_open,
             !self.drawings.drawings.is_empty(),
-            self.chart.bounds.height,
+            self.toolbar_max_height(),
         );
         let mut layers: Vec<Element<'_, Message>> = vec![
             container(toolbar)
@@ -2097,7 +2106,8 @@ fn toolbar(
             "Volume profile",
         ),
     ];
-    let mut items = column![].spacing(2);
+    let compact = max_height < 340.0;
+    let mut items = column![].spacing(if compact { 1.0 } else { 2.0 });
     let arrow = if open {
         include_bytes!("../../../assets/ui/drawing-toolbar-collapse.svg") as &'static [u8]
     } else {

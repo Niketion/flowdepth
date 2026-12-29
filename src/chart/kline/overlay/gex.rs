@@ -103,7 +103,7 @@ fn draw_gex_proxy_tooltip(frame: &mut canvas::Frame, ctx: &GexTooltipContext<'_>
         "GEX Monitor synthetic zone".to_owned(),
         "Synthetic proxy".to_owned(),
     ];
-    let width = 330.0;
+    let width = gex_tooltip_width(&lines, ctx.bounds.width);
     let height = 12.0 + lines.len() as f32 * 16.0;
     let x = (ctx.cursor.x + 14.0).min((ctx.bounds.width - width - 4.0).max(4.0));
     let y = (ctx.cursor.y + 14.0).min((ctx.bounds.height - height - 4.0).max(4.0));
@@ -120,6 +120,15 @@ fn draw_gex_proxy_tooltip(frame: &mut canvas::Frame, ctx: &GexTooltipContext<'_>
         );
     }
     true
+}
+
+fn gex_tooltip_width(lines: &[String], bounds_width: f32) -> f32 {
+    let max_chars = lines
+        .iter()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(0) as f32;
+    (max_chars * 11.0 * 0.66 + 20.0).clamp(260.0, (bounds_width - 12.0).max(260.0))
 }
 
 fn draw_gex_tooltip_card(
@@ -308,25 +317,38 @@ fn draw_gex_zone_tooltip(frame: &mut canvas::Frame, ctx: &GexTooltipContext<'_>)
         if ctx.config.show_active_projection
             && cursor_time >= projection_start
             && let Some(last) = frames.last()
-            && let Some((zone, band)) = gex_zone_band_hit_test(last, hovered_price)
         {
-            lines = gex_heatmap_tooltip_lines(
-                ctx,
-                GexHeatmapTooltipData {
-                    sign: zone.sign,
-                    strike: band.strike,
-                    lower_price: band.lower_price,
-                    upper_price: band.upper_price,
-                    net_gex_1pct: band.net_gex_1pct,
-                    normalized_strength: band.normalized_strength,
-                    persistence_score: zone.persistence_score,
-                    observed_at: zone.observed_at,
-                    dominant_expiry: zone.dominant_expiry,
-                    gamma_provenance: zone.gamma_provenance,
-                    tag: Some("Projected (active)"),
-                },
+            let projected_runs = data::chart::gex::build_gex_heatmap_runs(
+                std::slice::from_ref(last),
+                ctx.config.level_match_tolerance_percent,
             );
-            resolved = true;
+            if let Some(run) = projected_runs
+                .iter()
+                .filter(|run| hovered_price >= run.lower_price && hovered_price <= run.upper_price)
+                .max_by(|a, b| {
+                    a.normalized_strength
+                        .total_cmp(&b.normalized_strength)
+                        .then_with(|| a.persistence_score.total_cmp(&b.persistence_score))
+                })
+            {
+                lines = gex_heatmap_tooltip_lines(
+                    ctx,
+                    GexHeatmapTooltipData {
+                        sign: run.sign,
+                        strike: run.strike,
+                        lower_price: run.lower_price,
+                        upper_price: run.upper_price,
+                        net_gex_1pct: run.net_gex_1pct,
+                        normalized_strength: run.normalized_strength,
+                        persistence_score: run.persistence_score,
+                        observed_at: run.observed_at,
+                        dominant_expiry: run.dominant_expiry,
+                        gamma_provenance: run.gamma_provenance,
+                        tag: Some("Projected (active)"),
+                    },
+                );
+                resolved = true;
+            }
         }
         if !resolved {
             let runs =
@@ -432,7 +454,7 @@ fn draw_gex_zone_tooltip(frame: &mut canvas::Frame, ctx: &GexTooltipContext<'_>)
             ],
         );
     }
-    let width = if exposure_heatmap { 330.0 } else { 300.0 };
+    let width = gex_tooltip_width(&lines, ctx.bounds.width);
     let height = 12.0 + lines.len() as f32 * 16.0;
     let x = (ctx.cursor.x + 14.0).min((ctx.bounds.width - width - 4.0).max(4.0));
     let y = (ctx.cursor.y + 14.0).min((ctx.bounds.height - height - 4.0).max(4.0));
@@ -825,19 +847,26 @@ fn draw_gex_heatmap_legend<X, Y>(
     let label_size = 9.0f32;
     let swatch = 7.0f32;
     let padding = 10.0f32;
-    let gap = 8.0f32;
-    let text_px = |text: &str, size: f32| text.chars().count() as f32 * size * 0.56;
+    let gap = 10.0f32;
+    let text_px = |text: &str, size: f32| text.chars().count() as f32 * size * 0.66;
     let mut width = padding + text_px(title, title_size) + gap;
-    width += swatch + 3.0 + text_px("+", 10.0) + 6.0;
-    width += swatch + 3.0 + text_px("-", 10.0) + gap;
+    width += swatch + 4.0 + text_px("+", 10.0) + gap;
+    width += swatch + 4.0 + text_px("-", 10.0) + gap;
     width += text_px(palette_label, label_size);
     for (label, _) in &indicators {
         width += gap + text_px(label, label_size);
     }
     width += padding;
     let height = 22.0f32;
-    let x = region.x + px(8.0);
-    let y = region.y + px(8.0);
+    let gutter = if ctx.config.show_current_profile && region.width * ctx.viewport.scaling >= 320.0
+    {
+        region.width * gex_profile_width_percent(ctx.config.current_profile_width_percent) / 100.0
+    } else {
+        0.0
+    };
+    let max_x = region.x + region.width - gutter - px(width + 4.0);
+    let x = (region.x + px(52.0)).min(max_x.max(region.x + px(8.0)));
+    let y = region.y + px(32.0);
     let pill = Path::rectangle(Point::new(x, y), Size::new(px(width), px(height)));
     frame.fill(&pill, ctx.palette.background.base.color.scale_alpha(0.84));
     frame.stroke(
@@ -873,7 +902,7 @@ fn draw_gex_heatmap_legend<X, Y>(
             ),
             color.scale_alpha(0.9),
         );
-        cursor += px(swatch + 3.0);
+        cursor += px(swatch + 4.0);
         draw_cluster_text(
             frame,
             glyph,
@@ -883,7 +912,7 @@ fn draw_gex_heatmap_legend<X, Y>(
             Alignment::Start,
             Alignment::Center,
         );
-        cursor += px(text_px(glyph, 10.0) + if glyph == "+" { 6.0 } else { gap });
+        cursor += px(text_px(glyph, 10.0) + gap);
     }
     draw_cluster_text(
         frame,
@@ -933,13 +962,17 @@ pub(crate) fn draw_gex_overlay_foreground<X, Y>(
     }
     if let Some(proxy) = &snapshot.proxy {
         let region = ctx.viewport.region;
-        let label_offset = if legend_visible { 36.0 } else { 12.0 };
+        let (label_x, label_y) = if legend_visible {
+            (52.0, 62.0)
+        } else {
+            (8.0, 12.0)
+        };
         draw_gex_level_label(
             frame,
             &format!("GEX {} Proxy", proxy.source_symbol),
             Point::new(
-                region.x + ctx.viewport.screen_width_to_world(8.0),
-                region.y + ctx.viewport.screen_width_to_world(label_offset),
+                region.x + ctx.viewport.screen_width_to_world(label_x),
+                region.y + ctx.viewport.screen_width_to_world(label_y),
             ),
             ctx.palette.primary.strong.color,
             ctx.viewport,
@@ -1170,7 +1203,21 @@ fn gex_projection_bounds(
     visible_width: f32,
 ) -> Option<(f32, f32)> {
     let start = last_candle_x.min(plot_right);
-    let end = (start + visible_width * 0.20).min(plot_right);
+    let available = plot_right - start;
+    if !available.is_finite() || available <= 0.0 {
+        return None;
+    }
+    let visible = if visible_width.is_finite() && visible_width > 0.0 {
+        visible_width
+    } else {
+        0.0
+    };
+    let preferred_extension = (visible * 0.20).max(visible * 0.05);
+    let end = if preferred_extension >= available {
+        plot_right
+    } else {
+        start + preferred_extension
+    };
     (end > start).then_some((start, end))
 }
 
@@ -1284,7 +1331,8 @@ fn gex_heatmap_effective_intensity_fields(
     } else {
         1.0
     };
-    let base = (normalized_strength.clamp(0.0, 1.0) * heatmap_intensity).clamp(0.0, 1.0);
+    let shaped = normalized_strength.clamp(0.0, 1.0).powf(0.62);
+    let base = (shaped * heatmap_intensity).clamp(0.0, 1.0);
     let persistence = 0.72 + 0.28 * persistence_score.clamp(0.0, 1.0);
     (base * persistence * gex_heatmap_state_fade(state, missing_buckets)).clamp(0.0, 1.0)
 }
@@ -1308,11 +1356,12 @@ fn gex_heatmap_opacity(config: &GexLevelsConfig) -> f32 {
 }
 
 fn thermal_intensity_color(intensity: f32) -> Color {
-    const STOPS: [(f32, [u8; 3]); 4] = [
-        (0.0, [0x6B, 0x2D, 0x0B]),
-        (0.40, [0xD9, 0x77, 0x24]),
-        (0.75, [0xF5, 0xB9, 0x42]),
-        (1.0, [0xFF, 0xE4, 0x8F]),
+    const STOPS: [(f32, [u8; 3]); 5] = [
+        (0.00, [0x3D, 0x1A, 0x09]),
+        (0.30, [0x8F, 0x3B, 0x12]),
+        (0.60, [0xD9, 0x78, 0x24]),
+        (0.85, [0xF5, 0xBC, 0x42]),
+        (1.00, [0xFF, 0xE8, 0x9E]),
     ];
     let t = intensity.clamp(0.0, 1.0);
     for pair in STOPS.windows(2) {
@@ -1335,7 +1384,7 @@ fn thermal_intensity_color(intensity: f32) -> Color {
             };
         }
     }
-    Color::from_rgb8(0xFF, 0xE4, 0x8F)
+    Color::from_rgb8(0xFF, 0xE8, 0x9E)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1366,7 +1415,7 @@ fn resolve_heatmap_cell_paint(
     };
     GexHeatmapCellColor {
         color,
-        alpha: (opacity * (0.12 + 0.58 * intensity)).clamp(0.0, 1.0),
+        alpha: (opacity * (0.26 + 0.56 * intensity)).clamp(0.0, 1.0),
         intensity,
         sign_cue,
     }
@@ -1379,22 +1428,6 @@ fn resolve_heatmap_cell_color(
 ) -> GexHeatmapCellColor {
     let intensity = gex_heatmap_effective_intensity(run, config);
     resolve_heatmap_cell_paint(run.sign, intensity, config, palette)
-}
-
-fn resolve_heatmap_band_color(
-    zone: &data::chart::gex::GexZone,
-    band: &data::chart::gex::GexZoneBand,
-    config: &GexLevelsConfig,
-    palette: &Palette,
-) -> GexHeatmapCellColor {
-    let intensity = gex_heatmap_effective_intensity_fields(
-        band.normalized_strength,
-        zone.persistence_score,
-        zone.state,
-        zone.missing_buckets,
-        config,
-    );
-    resolve_heatmap_cell_paint(zone.sign, intensity, config, palette)
 }
 
 fn gex_mix_color(a: Color, b: Color, t: f32) -> Color {
@@ -1509,7 +1542,7 @@ fn draw_gex_heatmap_cell(frame: &mut canvas::Frame, palette: &Palette, cell: Gex
                 &Path::rectangle(Point::new(rect.x0, rect.y_top), Size::new(width, height)),
                 fill.scale_alpha((cell.paint.alpha * alpha_scale).clamp(0.0, 1.0)),
             );
-            if cell.palette_mode == GexHeatmapPalette::ThermalIntensity || cell.projected {
+            if cell.projected {
                 edge(
                     frame,
                     rect.x0,
@@ -1517,77 +1550,65 @@ fn draw_gex_heatmap_cell(frame: &mut canvas::Frame, palette: &Palette, cell: Gex
                     rect.y_top,
                     sign_cue,
                     cell.paint.alpha * alpha_scale * 0.9,
-                    cell.projected,
+                    true,
                 );
+            } else if cell.palette_mode == GexHeatmapPalette::ThermalIntensity {
+                edge(frame, rect.x0, rect.x1, rect.y_top, fill, 0.18, false);
             }
         }
         GexHeatmapLod::Layered => {
             frame.fill(
                 &Path::rectangle(Point::new(rect.x0, rect.y_top), Size::new(width, height)),
-                fill.scale_alpha((cell.paint.alpha * 0.42 * alpha_scale).clamp(0.0, 1.0)),
+                fill.scale_alpha((cell.paint.alpha * 0.68 * alpha_scale).clamp(0.0, 1.0)),
             );
-            let core_fraction = if cell.is_peak {
-                0.42
+            let mid_fraction = if cell.is_peak {
+                0.62
             } else {
-                (0.18 + 0.24 * cell.paint.intensity).clamp(0.12, 0.42)
+                (0.48 + 0.14 * cell.paint.intensity).clamp(0.48, 0.62)
             };
-            let core_height = height * core_fraction;
-            let core_top = rect.y_top + (height - core_height) * 0.5;
-            let core_color = if cell.palette_mode == GexHeatmapPalette::ThermalIntensity {
-                if cell.is_peak {
-                    gex_mix_color(fill, Color::WHITE, 0.22)
-                } else {
-                    gex_mix_color(fill, Color::WHITE, 0.08)
-                }
-            } else {
-                gex_mix_color(fill, Color::WHITE, 0.10 + 0.12 * cell.paint.intensity)
-            };
+            let mid_height = height * mid_fraction;
+            let mid_top = rect.y_top + (height - mid_height) * 0.5;
+            let mid_color = gex_mix_color(fill, Color::WHITE, 0.12);
             frame.fill(
-                &Path::rectangle(Point::new(rect.x0, core_top), Size::new(width, core_height)),
-                core_color.scale_alpha((cell.paint.alpha * 0.92 * alpha_scale).clamp(0.0, 1.0)),
+                &Path::rectangle(Point::new(rect.x0, mid_top), Size::new(width, mid_height)),
+                mid_color.scale_alpha((cell.paint.alpha * 0.78 * alpha_scale).clamp(0.0, 1.0)),
             );
-            if cell.is_peak || cell.paint.intensity >= 0.55 {
-                let inner_fraction = if cell.is_peak { 0.18 } else { 0.12 };
-                let inner_height = height * inner_fraction;
-                let inner_top = rect.y_top + (height - inner_height) * 0.5;
-                let inner_color = if cell.palette_mode == GexHeatmapPalette::ThermalIntensity {
-                    gex_mix_color(fill, Color::WHITE, 0.32)
-                } else {
-                    gex_mix_color(fill, Color::WHITE, 0.24)
-                };
+            if cell.is_peak || cell.paint.intensity >= 0.50 {
+                let peak_height = height * 0.22;
+                let peak_top = rect.y_top + (height - peak_height) * 0.5;
+                let peak_color = gex_mix_color(fill, Color::WHITE, 0.28);
                 frame.fill(
-                    &Path::rectangle(
-                        Point::new(rect.x0, inner_top),
-                        Size::new(width, inner_height),
-                    ),
-                    inner_color
-                        .scale_alpha((cell.paint.alpha * 0.62 * alpha_scale).clamp(0.0, 1.0)),
+                    &Path::rectangle(Point::new(rect.x0, peak_top), Size::new(width, peak_height)),
+                    peak_color.scale_alpha((cell.paint.alpha * 0.85 * alpha_scale).clamp(0.0, 1.0)),
                 );
             }
-            let edge_color = if cell.palette_mode == GexHeatmapPalette::ThermalIntensity {
-                sign_cue
-            } else {
-                fill
+            let observed_edge = |frame: &mut canvas::Frame, y: f32| {
+                if cell.projected {
+                    edge(
+                        frame,
+                        rect.x0,
+                        rect.x1,
+                        y,
+                        sign_cue,
+                        cell.paint.alpha * alpha_scale * 0.9,
+                        true,
+                    );
+                } else if cell.palette_mode == GexHeatmapPalette::ThermalIntensity {
+                    edge(frame, rect.x0, rect.x1, y, fill, 0.18, false);
+                } else {
+                    edge(
+                        frame,
+                        rect.x0,
+                        rect.x1,
+                        y,
+                        fill,
+                        cell.paint.alpha * alpha_scale * 0.85,
+                        false,
+                    );
+                }
             };
-            let edge_alpha = (cell.paint.alpha * 0.85 * alpha_scale).clamp(0.0, 1.0);
-            edge(
-                frame,
-                rect.x0,
-                rect.x1,
-                rect.y_top,
-                edge_color,
-                edge_alpha,
-                cell.projected,
-            );
-            edge(
-                frame,
-                rect.x0,
-                rect.x1,
-                rect.y_bottom,
-                edge_color,
-                edge_alpha,
-                cell.projected,
-            );
+            observed_edge(frame, rect.y_top);
+            observed_edge(frame, rect.y_bottom);
         }
     }
 }
@@ -2022,7 +2043,8 @@ fn draw_gex_zone_background_heatmap<X, Y>(
     }
     let region = ctx.viewport.region;
     let scaling = ctx.viewport.scaling;
-    let plot_right = region.x + region.width - gex_profile_gutter(ctx);
+    let region_right = region.x + region.width;
+    let plot_right = region_right - gex_profile_gutter(ctx);
     let time_model = gex_time_model(history, UnixMs::new(ctx.latest_market_data_time));
     let border_width = ctx.viewport.screen_width_to_world(0.75);
     if config.show_historical_zones {
@@ -2035,7 +2057,15 @@ fn draw_gex_zone_background_heatmap<X, Y>(
                 continue;
             };
             let x0 = ctx.mapping.x(run.start.as_u64()).max(region.x);
-            let x1 = ctx.mapping.x(end.as_u64()).min(plot_right);
+            let raw_x1 = ctx.mapping.x(end.as_u64()).min(region_right);
+            // Clip history at the profile gutter, but let a live bucket that
+            // starts at/inside the gutter render behind the translucent profile
+            // instead of being discarded.
+            let x1 = if x0 < plot_right {
+                raw_x1.min(plot_right)
+            } else {
+                raw_x1
+            };
             if x1 <= x0 {
                 continue;
             }
@@ -2072,37 +2102,43 @@ fn draw_gex_zone_background_heatmap<X, Y>(
             );
         }
     }
-    if config.show_active_projection
-        && ctx.freshness == GexFreshness::Fresh
-        && let Some((projection_start, projection_end)) = gex_projection_bounds(
-            ctx.mapping
-                .x(
-                    gex_projection_start_time(time_model, UnixMs::new(ctx.visible_latest_time))
-                        .as_u64(),
-                )
-                .max(region.x),
-            plot_right,
-            region.width,
-        )
-    {
+    if config.show_active_projection && ctx.freshness == GexFreshness::Fresh {
         let frames = cached_gex_zone_frames(history, ctx.bucket_ms, config, ctx.render_cache);
         if let Some(last) = frames.last() {
-            for zone in last.zones.iter() {
-                if zone.upper_price < ctx.visible_low || zone.lower_price > ctx.visible_high {
-                    continue;
-                }
-                for band in zone.bands.iter() {
-                    if band.upper_price < ctx.visible_low || band.lower_price > ctx.visible_high {
+            let live_edge_time = gex_zone_frame_end(last, time_model);
+            let anchor_x = ctx.mapping.x(live_edge_time.as_u64());
+            let projection = if anchor_x >= region.x && anchor_x < region_right {
+                let min_extension = ctx.viewport.screen_width_to_world(4.0);
+                let limit = if anchor_x < plot_right {
+                    if plot_right - anchor_x < min_extension {
+                        region_right
+                    } else {
+                        plot_right
+                    }
+                } else {
+                    region_right
+                };
+                gex_projection_bounds(anchor_x, limit, region.width)
+            } else {
+                None
+            };
+            if let Some((projection_start, projection_end)) = projection {
+                let projected_runs = data::chart::gex::build_gex_heatmap_runs(
+                    std::slice::from_ref(last),
+                    config.level_match_tolerance_percent,
+                );
+                for run in projected_runs.iter() {
+                    if run.upper_price < ctx.visible_low || run.lower_price > ctx.visible_high {
                         continue;
                     }
                     let raw_top = ctx
                         .mapping
-                        .y_f64(band.upper_price)
-                        .min(ctx.mapping.y_f64(band.lower_price));
+                        .y_f64(run.upper_price)
+                        .min(ctx.mapping.y_f64(run.lower_price));
                     let raw_bottom = ctx
                         .mapping
-                        .y_f64(band.upper_price)
-                        .max(ctx.mapping.y_f64(band.lower_price));
+                        .y_f64(run.upper_price)
+                        .max(ctx.mapping.y_f64(run.lower_price));
                     let y_top = raw_top.max(region.y);
                     let y_bottom = raw_bottom.min(region.y + region.height);
                     if y_bottom <= y_top {
@@ -2118,18 +2154,18 @@ fn draw_gex_zone_background_heatmap<X, Y>(
                                 y_top,
                                 y_bottom,
                             },
-                            paint: resolve_heatmap_band_color(zone, band, config, ctx.palette),
+                            paint: resolve_heatmap_cell_color(run, config, ctx.palette),
                             palette_mode: config.heatmap_palette,
-                            is_peak: band.strike == zone.peak_price,
+                            is_peak: run.is_peak,
                             projected: true,
                             lod: gex_heatmap_lod((y_bottom - y_top) * scaling),
                             border_width,
                         },
                     );
                 }
+                draw_gex_projection_marker(frame, ctx, projection_start, projection_end);
             }
         }
-        draw_gex_projection_marker(frame, ctx, projection_start, projection_end);
     }
 }
 

@@ -475,6 +475,14 @@ impl KlineChart {
         chart.cache.crosshair.draw(renderer, bounds_size, |frame| {
             let visible_region = chart.visible_region(bounds_size);
             let visible_range = chart.interval_range(&visible_region);
+            let ohlc_card_x = if matches!(self.kind, KlineChartKind::Candles)
+                && self.drawings.toolbar_position.x < 60.0
+                && self.drawings.toolbar_position.y < 48.0
+            {
+                52.0
+            } else {
+                8.0
+            };
 
             if let Some(cursor_position) = cursor.position_in(bounds) {
                 let (_, rounded_aggregation) = chart.draw_crosshair(
@@ -493,6 +501,8 @@ impl KlineChart {
                         chart.basis,
                         Some(rounded_aggregation),
                         visible_range,
+                        ohlc_card_x,
+                        bounds_size.width,
                     );
                 }
             } else if self.visual_config.data_labels_always_visible {
@@ -504,6 +514,8 @@ impl KlineChart {
                     chart.basis,
                     None,
                     visible_range,
+                    ohlc_card_x,
+                    bounds_size.width,
                 );
             }
         })
@@ -1667,6 +1679,8 @@ fn draw_crosshair_tooltip(
     basis: Basis,
     at_interval: Option<u64>,
     visible_range: (u64, u64),
+    card_x: f32,
+    max_width: f32,
 ) {
     let (visible_earliest, visible_latest) = visible_range;
 
@@ -1780,35 +1794,67 @@ fn draw_crosshair_tooltip(
             (delta_text.as_str(), change_color),
         ];
 
-        const CARD_X: f32 = 8.0;
         const CARD_Y: f32 = 8.0;
         const PADDING_X: f32 = 8.0;
         const PADDING_Y: f32 = 5.0;
         const LABEL_VALUE_GAP: f32 = 3.0;
         const PAIR_GAP: f32 = 8.0;
+        const CARD_MARGIN: f32 = 2.0;
+        const ELLIPSIS: &str = "...";
 
         let text_size = TEXT_SIZE;
         let char_width = mono_char_width(text_size);
-        let mut content_width = 0.0;
-        for (index, (text, _)) in segments.iter().enumerate() {
-            content_width += mono_text_width(text, char_width);
-            if index + 1 < segments.len() {
-                content_width += if index % 2 == 0 {
-                    LABEL_VALUE_GAP
-                } else {
-                    PAIR_GAP
-                };
+        let gap_before = |index: usize| -> f32 {
+            if index == 0 {
+                0.0
+            } else if (index - 1).is_multiple_of(2) {
+                LABEL_VALUE_GAP
+            } else {
+                PAIR_GAP
+            }
+        };
+        let segments_width = |segments: &[(&str, Color)]| -> f32 {
+            segments
+                .iter()
+                .enumerate()
+                .map(|(index, (text, _))| gap_before(index) + mono_text_width(text, char_width))
+                .sum()
+        };
+        let max_card_width = (max_width - card_x - CARD_MARGIN).max(0.0);
+        let max_content_width = (max_card_width - PADDING_X * 2.0).max(0.0);
+        let mut fitted: Vec<(&str, Color)> = segments.to_vec();
+        if segments_width(&fitted) > max_content_width {
+            fitted.clear();
+            let ellipsis_width = mono_text_width(ELLIPSIS, char_width);
+            let mut used = 0.0;
+            for (index, (text, seg_color)) in segments.iter().enumerate() {
+                let gap = gap_before(index);
+                let segment_width = mono_text_width(text, char_width);
+                let reserve = gap_before(fitted.len() + 1) + ellipsis_width;
+                if used + gap + segment_width + reserve > max_content_width {
+                    break;
+                }
+                used += gap + segment_width;
+                fitted.push((*text, *seg_color));
+            }
+            let trailing_gap = gap_before(fitted.len());
+            if used + trailing_gap + ellipsis_width <= max_content_width {
+                fitted.push((ELLIPSIS, label_color));
             }
         }
-
+        let content_width = segments_width(&fitted);
+        let card_width = (content_width + PADDING_X * 2.0).min(max_card_width);
         let card_rect = Rectangle::new(
-            Point::new(CARD_X, CARD_Y),
-            Size::new(content_width + PADDING_X * 2.0, text_size + PADDING_Y * 2.0),
+            Point::new(card_x, CARD_Y),
+            Size::new(card_width, text_size + PADDING_Y * 2.0),
         );
         draw_tooltip_card(frame, card_rect, palette);
 
         let mut x = card_rect.x + PADDING_X;
-        for (index, (text, seg_color)) in segments.iter().enumerate() {
+        for (index, (text, seg_color)) in fitted.iter().enumerate() {
+            if index > 0 {
+                x += gap_before(index);
+            }
             frame.fill_text(canvas::Text {
                 content: (*text).to_string(),
                 position: Point::new(x, card_rect.y + PADDING_Y),
@@ -1818,13 +1864,6 @@ fn draw_crosshair_tooltip(
                 ..canvas::Text::default()
             });
             x += mono_text_width(text, char_width);
-            if index + 1 < segments.len() {
-                x += if index % 2 == 0 {
-                    LABEL_VALUE_GAP
-                } else {
-                    PAIR_GAP
-                };
-            }
         }
     }
 }

@@ -730,6 +730,8 @@ pub fn build_gex_heatmap_runs(
             .map(|pair| pair[1].1.strike - pair[0].1.strike)
             .filter(|gap| gap.is_finite() && *gap > 0.0)
             .collect::<Vec<_>>();
+        // Duplicate strikes are filtered out of interval neighbors below so
+        // every band keeps a positive symmetric half-width.
         let widths = entries
             .iter()
             .map(|(_, band)| band.upper_price - band.lower_price)
@@ -752,7 +754,7 @@ pub fn build_gex_heatmap_runs(
             let left_gap = (index > 0).then(|| strike - entries[index - 1].1.strike);
             let right_gap = (index + 1 < count).then(|| entries[index + 1].1.strike - strike);
             let neighbor_half = |gap: Option<f64>| {
-                gap.filter(|value| value.is_finite() && *value >= 0.0)
+                gap.filter(|value| value.is_finite() && *value > 0.0)
                     .map(|value| value * 0.5)
             };
             let half_width = match (neighbor_half(left_gap), neighbor_half(right_gap)) {
