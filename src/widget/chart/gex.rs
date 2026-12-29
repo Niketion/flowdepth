@@ -33,9 +33,16 @@ impl GexLayoutDensity {
             Self::Minimal
         }
     }
+
+    fn min_analytics_height(self) -> f32 {
+        match self {
+            Self::Full => 400.0,
+            Self::Compact => 540.0,
+            Self::Minimal => 680.0,
+        }
+    }
 }
 
-const GEX_ANALYTICS_MIN_HEIGHT: f32 = 380.0;
 const GEX_COMPACT_HEADER_HEIGHT: f32 = 260.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,9 +54,10 @@ struct GexViewLayout {
 
 impl GexViewLayout {
     fn for_size(size: Size) -> Self {
+        let density = GexLayoutDensity::for_width(size.width);
         Self {
-            density: GexLayoutDensity::for_width(size.width),
-            show_analytics: size.height >= GEX_ANALYTICS_MIN_HEIGHT,
+            density,
+            show_analytics: size.height >= density.min_analytics_height(),
             compact_header: size.height < GEX_COMPACT_HEADER_HEIGHT,
         }
     }
@@ -94,7 +102,14 @@ fn view_sized(chart: &gex::GexChart, size: Size) -> Element<'_, gex::Message> {
         .into();
     }
 
-    let header = header_view(chart, snapshot, density, layout.compact_header);
+    let header = header_view(
+        chart,
+        snapshot,
+        density,
+        layout.compact_header,
+        layout.show_analytics,
+        size.width,
+    );
     let table = canvas(GexProfileTable {
         snapshot,
         strikes: visible,
@@ -1302,6 +1317,8 @@ fn header_view<'a>(
     snapshot: &data::chart::gex::GexSnapshot,
     density: GexLayoutDensity,
     compact_header: bool,
+    show_analytics: bool,
+    width: f32,
 ) -> Element<'a, gex::Message> {
     let cfg = chart.config();
     let zoom_controls = || {
@@ -1330,6 +1347,7 @@ fn header_view<'a>(
     let freshness_tone = freshness_semantic(chart.freshness());
     let abnormal = chart.freshness() != GexFreshness::Fresh;
 
+    let compact_kpi_strip = !show_analytics && width >= 360.0;
     let mut kpis: Vec<Element<'a, gex::Message>> = Vec::new();
     if cfg.show_header_net_gex {
         let net_semantic = snapshot
@@ -1367,7 +1385,7 @@ fn header_view<'a>(
             density,
         ));
     }
-    if cfg.show_header_call_wall {
+    if cfg.show_header_call_wall || (compact_kpi_strip && cfg.show_call_wall) {
         kpis.push(kpi_pill(
             "Call Wall",
             format_level(snapshot.call_wall),
@@ -1375,7 +1393,7 @@ fn header_view<'a>(
             density,
         ));
     }
-    if cfg.show_header_put_wall {
+    if cfg.show_header_put_wall || (compact_kpi_strip && cfg.show_put_wall) {
         kpis.push(kpi_pill(
             "Put Wall",
             format_level(snapshot.put_wall),
@@ -2510,8 +2528,13 @@ mod tests {
         assert!(!ultra.show_analytics);
         assert!(ultra.compact_header);
 
-        assert!(!GexViewLayout::for_size(Size::new(800.0, 379.9)).show_analytics);
-        assert!(GexViewLayout::for_size(Size::new(800.0, 380.0)).show_analytics);
+        assert!(!GexViewLayout::for_size(Size::new(800.0, 399.9)).show_analytics);
+        assert!(GexViewLayout::for_size(Size::new(800.0, 400.0)).show_analytics);
+        assert!(!GexViewLayout::for_size(Size::new(600.0, 539.9)).show_analytics);
+        assert!(GexViewLayout::for_size(Size::new(600.0, 540.0)).show_analytics);
+        assert!(!GexViewLayout::for_size(Size::new(400.0, 679.9)).show_analytics);
+        assert!(GexViewLayout::for_size(Size::new(400.0, 680.0)).show_analytics);
+        assert!(!GexViewLayout::for_size(Size::new(500.0, 475.0)).show_analytics);
         assert!(!GexViewLayout::for_size(Size::new(800.0, 260.0)).compact_header);
         assert!(GexViewLayout::for_size(Size::new(800.0, 259.9)).compact_header);
     }

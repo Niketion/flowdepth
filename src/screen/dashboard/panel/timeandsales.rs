@@ -13,6 +13,7 @@ use exchange::{TickerInfo, Trade, UnixMs, unit::qty::volume_size_unit};
 
 use iced::widget::canvas::{self, Canvas, Path, Stroke, Text};
 use iced::{Alignment, Element, Event, Point, Rectangle, Renderer, Size, Theme, mouse};
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::time::Instant;
 
@@ -20,14 +21,22 @@ const TEXT_SIZE: iced::Pixels = iced::Pixels(style::text_size::SMALL);
 const METRICS_HEIGHT_COMPACT: f32 = 8.0;
 const METRICS_HEIGHT_FULL: f32 = 18.0;
 const TRADE_ROW_HEIGHT: f32 = 14.0;
+const COLUMN_HEADER_HEIGHT: f32 = 18.0;
+const COLUMN_HEADER_MIN_BOUNDS_HEIGHT: f32 = 72.0;
+const COLUMN_HEADER_TEXT_SIZE: f32 = 9.5;
 const COLUMN_PADDING: f32 = 8.0;
 const COLUMN_GAP: f32 = 8.0;
 const TICKER_LABEL_GAP: f32 = 4.0;
+const SIDE_BADGE_WIDTH: f32 = 18.0;
+const SIDE_BADGE_HEIGHT: f32 = 13.0;
+const SIDE_BADGE_TEXT_SIZE: f32 = 9.5;
+const SIDE_HEADER_CHARS: f32 = 4.0;
 
 const CHAR_WIDTH: f32 = TEXT_SIZE.0 * 0.65;
+const COLUMN_HEADER_CHAR_WIDTH: f32 = COLUMN_HEADER_TEXT_SIZE * 0.6;
 const STACKED_BAR_ALPHA: f32 = 0.30;
-const ROW_BG_MIN_ALPHA: f32 = 0.04;
-const ROW_BG_MAX_ALPHA: f32 = 0.38;
+const SIZE_BAR_MIN_ALPHA: f32 = 0.06;
+const SIZE_BAR_MAX_ALPHA: f32 = 0.20;
 const MIN_TEXT_CONTRAST: f32 = 4.5;
 const PAUSE_BANNER_TEXT_SIZE: f32 = 10.0;
 
@@ -81,11 +90,14 @@ pub struct TimeAndSales {
     cache: canvas::Cache,
     last_tick: Instant,
     scroll_offset: f32,
+    viewport_height: Cell<f32>,
 }
 
 impl TimeAndSales {
     fn sync_pause_with_scroll(&mut self) {
-        if self.scroll_offset > self.stacked_bar_height() + TRADE_ROW_HEIGHT {
+        if self.scroll_offset
+            > self.stacked_bar_height() + self.current_header_height() + TRADE_ROW_HEIGHT
+        {
             self.is_paused = true;
         } else if self.is_paused {
             self.is_paused = false;
@@ -109,6 +121,7 @@ impl TimeAndSales {
             cache: canvas::Cache::default(),
             last_tick: Instant::now(),
             scroll_offset: 0.0,
+            viewport_height: Cell::new(0.0),
         }
     }
 
@@ -219,9 +232,11 @@ impl TimeAndSales {
             self.scroll_offset = 0.0;
             return;
         }
-        let rows_needed = ((self.scroll_offset - self.stacked_bar_height()).max(0.0)
-            / TRADE_ROW_HEIGHT)
-            .ceil() as usize;
+        let rows_needed =
+            ((self.scroll_offset - self.stacked_bar_height() - self.current_header_height())
+                .max(0.0)
+                / TRADE_ROW_HEIGHT)
+                .ceil() as usize;
         let visible_trades = self
             .recent_trades
             .iter()
@@ -233,7 +248,9 @@ impl TimeAndSales {
     }
 
     fn clamp_scroll(&mut self, visible_trades: usize) {
-        let height = visible_trades as f32 * TRADE_ROW_HEIGHT + self.stacked_bar_height();
+        let height = visible_trades as f32 * TRADE_ROW_HEIGHT
+            + self.stacked_bar_height()
+            + self.current_header_height();
         self.scroll_offset = self
             .scroll_offset
             .clamp(0.0, (height - TRADE_ROW_HEIGHT).max(0.0));
@@ -294,6 +311,10 @@ impl TimeAndSales {
             Some(StackedBar::Full(_)) => METRICS_HEIGHT_FULL,
             None => 0.0,
         }
+    }
+
+    fn current_header_height(&self) -> f32 {
+        column_header_height(self.viewport_height.get())
     }
 
     fn pause_overlay_height(&self) -> f32 {
@@ -392,6 +413,8 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
         let tokens = style::UiTokens::from_theme(theme);
         let is_scroll_paused = self.panel.is_paused;
         let stacked_bar_h = self.panel.stacked_bar_height();
+        let header_h = column_header_height(bounds.height);
+        self.panel.viewport_height.set(bounds.height);
         let quantity_prefix = self.panel.recent_trades.front().map_or("", |entry| {
             entry.quantity_prefix(self.panel.multiple_tickers(), volume_size_unit())
         });
@@ -534,28 +557,30 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
             // Feed
             let row_height = TRADE_ROW_HEIGHT;
             let row_width = bounds.width;
+            let source_display = self
+                .panel
+                .multiple_tickers()
+                .then_some(self.panel.config.ticker_display);
             let TradeColumns {
-                cells: [source_column, price_column, size_column, time_column],
+                cells: [time_column, price_column, size_column, side_column],
+                source_column,
                 time_format,
                 text_size,
-            } = trade_columns(
-                row_width,
-                self.panel.config.ticker_display,
-                self.panel.config.time_format,
-            );
-            let show_ticker = self.panel.config.ticker_display == TickerDisplay::IconAndTicker;
-            let icon_column = if show_ticker {
+            } = trade_columns(row_width, source_display, self.panel.config.time_format);
+            let show_ticker = source_display == Some(TickerDisplay::IconAndTicker);
+            let icon_column = source_column.map(|source_column| {
                 (
                     source_column.0,
                     (source_column.0 + TEXT_SIZE.0).min(source_column.1),
                 )
-            } else {
-                source_column
-            };
-            let ticker_column = (
-                (icon_column.1 + TICKER_LABEL_GAP).min(source_column.1),
-                source_column.1,
-            );
+            });
+            let ticker_column = source_column.map(|source_column| {
+                let icon_end = (source_column.0 + TEXT_SIZE.0).min(source_column.1);
+                (
+                    (icon_end + TICKER_LABEL_GAP).min(source_column.1),
+                    source_column.1,
+                )
+            });
             let draw_cell = |frame: &mut canvas::Frame, value: Text, (left, right): (f32, f32)| {
                 if right > left {
                     frame.with_clip(
@@ -570,9 +595,57 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
                 }
             };
 
-            let row_scroll_offset = (self.panel.scroll_offset - stacked_bar_h).max(0.0);
+            let header_top = content_top_y + stacked_bar_h;
+            if header_h > 0.0 {
+                frame.fill_rectangle(
+                    Point::new(0.0, header_top),
+                    Size::new(bounds.width, header_h),
+                    tokens.header_bg,
+                );
+                frame.fill_rectangle(
+                    Point::new(0.0, header_top + header_h - 1.0),
+                    Size::new(bounds.width, 1.0),
+                    tokens.border_subtle,
+                );
+                let header_y = header_top + header_h * 0.5;
+                let mut draw_header_label =
+                    |content: &str, x: f32, align: Alignment, range: (f32, f32)| {
+                        if range.1 <= range.0 {
+                            return;
+                        }
+                        frame.with_clip(
+                            Rectangle {
+                                x: range.0,
+                                y: header_top,
+                                width: range.1 - range.0,
+                                height: header_h,
+                            },
+                            |frame| {
+                                frame.fill_text(Text {
+                                    content: content.to_string(),
+                                    position: Point::new(x, header_y),
+                                    size: COLUMN_HEADER_TEXT_SIZE.into(),
+                                    font: style::AZERET_MONO,
+                                    color: tokens.text_muted,
+                                    align_x: align.into(),
+                                    align_y: Alignment::Center.into(),
+                                    ..Default::default()
+                                });
+                            },
+                        );
+                    };
+                draw_header_label("Time", time_column.0, Alignment::Start, time_column);
+                draw_header_label("Price", price_column.1, Alignment::End, price_column);
+                draw_header_label("Size", size_column.1, Alignment::End, size_column);
+                draw_header_label("Side", side_column.1, Alignment::End, side_column);
+            }
+
+            let row_scroll_offset = (self.panel.scroll_offset - stacked_bar_h - header_h).max(0.0);
             let start_index = (row_scroll_offset / row_height).floor() as usize;
-            let visible_rows = (bounds.height / row_height).ceil() as usize;
+            let rows_origin_y = content_top_y + stacked_bar_h + header_h;
+            let first_row_y = rows_origin_y + start_index as f32 * row_height;
+            let visible_rows =
+                ((bounds.height - first_row_y).max(0.0) / row_height).ceil() as usize + 2;
 
             let max_filtered_qty_f32 = self.panel.max_filtered_qty.to_f32_lossy();
 
@@ -588,17 +661,22 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
             let create_text =
                 |content: String, position: Point, align_x: Alignment, color: iced::Color| Text {
                     content,
-                    position,
+                    position: Point::new(position.x, position.y + row_height / 2.0),
                     size: text_size,
                     font: style::AZERET_MONO,
                     color,
                     align_x: align_x.into(),
+                    align_y: Alignment::Center.into(),
                     ..Default::default()
                 };
 
+            let badge_font = iced::Font {
+                weight: iced::font::Weight::Bold,
+                ..style::AZERET_MONO
+            };
+
             for (i, entry) in trades_to_draw.enumerate() {
-                let y_position =
-                    content_top_y + stacked_bar_h + ((start_index + i) as f32 * row_height);
+                let y_position = rows_origin_y + ((start_index + i) as f32 * row_height);
 
                 if y_position + row_height < 0.0 || y_position > bounds.height {
                     continue;
@@ -610,101 +688,76 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
                     tokens.positive
                 };
                 let quantity = entry.quantity(self.panel.multiple_tickers()).to_f32_lossy();
-                let bg_color_alpha = row_background_alpha(quantity, max_filtered_qty_f32);
-                let row_background =
-                    composite_color(side_color.scale_alpha(bg_color_alpha), tokens.panel_bg);
-                let mut text_color =
-                    style::readable_text_on(row_background, tokens.text_primary, MIN_TEXT_CONTRAST);
-                let mut meta_color = style::readable_text_on(
-                    row_background,
-                    tokens.text_secondary,
-                    MIN_TEXT_CONTRAST,
-                );
-
-                if is_scroll_paused
+                let faded = is_scroll_paused
                     && y_position
-                        < (stacked_bar_h.max(METRICS_HEIGHT_COMPACT)) + (TRADE_ROW_HEIGHT * 0.8)
-                {
-                    text_color = text_color.scale_alpha(0.1);
-                    meta_color = meta_color.scale_alpha(0.1);
-                }
+                        < (stacked_bar_h.max(METRICS_HEIGHT_COMPACT)) + (TRADE_ROW_HEIGHT * 0.8);
+                let fade = |color: iced::Color| {
+                    if faded { color.scale_alpha(0.1) } else { color }
+                };
+                let time_color = fade(tokens.text_secondary);
+                let price_color = fade(side_color);
+                let size_color = fade(tokens.text_primary);
 
-                frame.fill_rectangle(
-                    Point {
-                        x: 0.0,
-                        y: y_position,
-                    },
-                    Size {
-                        width: row_width,
-                        height: row_height,
-                    },
-                    side_color.scale_alpha(bg_color_alpha),
-                );
-
-                draw_cell(
-                    frame,
-                    Text {
-                        content: char::from(style::venue_icon(
-                            entry.ticker_info().exchange().venue(),
-                        ))
-                        .to_string(),
-                        position: Point {
-                            x: (icon_column.0 + icon_column.1) / 2.0,
-                            y: y_position + row_height / 2.0,
-                        },
-                        size: TEXT_SIZE,
-                        font: style::ICONS_FONT,
-                        color: text_color,
-                        align_x: Alignment::Center.into(),
-                        align_y: Alignment::Center.into(),
-                        ..Default::default()
-                    },
-                    icon_column,
-                );
-                if show_ticker {
-                    let (mut label, market) = entry.ticker_info().ticker.display_symbol_and_type();
-                    label.push_str(market_suffix(market));
+                if let (Some(icon_column), Some(ticker_column)) = (icon_column, ticker_column) {
                     draw_cell(
                         frame,
-                        create_text(
-                            label,
-                            Point {
-                                x: ticker_column.0,
-                                y: y_position,
+                        Text {
+                            content: char::from(style::venue_icon(
+                                entry.ticker_info().exchange().venue(),
+                            ))
+                            .to_string(),
+                            position: Point {
+                                x: (icon_column.0 + icon_column.1) / 2.0,
+                                y: y_position + row_height / 2.0,
                             },
-                            Alignment::Start,
-                            meta_color,
-                        ),
-                        ticker_column,
+                            size: TEXT_SIZE,
+                            font: style::ICONS_FONT,
+                            color: time_color,
+                            align_x: Alignment::Center.into(),
+                            align_y: Alignment::Center.into(),
+                            ..Default::default()
+                        },
+                        icon_column,
                     );
+                    if show_ticker {
+                        let (mut label, market) =
+                            entry.ticker_info().ticker.display_symbol_and_type();
+                        label.push_str(market_suffix(market));
+                        draw_cell(
+                            frame,
+                            create_text(
+                                label,
+                                Point {
+                                    x: ticker_column.0,
+                                    y: y_position,
+                                },
+                                Alignment::Start,
+                                time_color,
+                            ),
+                            ticker_column,
+                        );
+                    }
                 }
-                let mut trade_price = create_text(
-                    format!(
-                        "{}{}",
-                        side_cue(entry.is_sell),
-                        entry.price.to_string(entry.ticker_info().min_ticksize)
-                    ),
-                    Point {
-                        x: price_column.0,
-                        y: y_position,
-                    },
-                    Alignment::Start,
-                    text_color,
-                );
-                fit_number(&mut trade_price, price_column);
-                draw_cell(frame, trade_price, price_column);
 
-                let mut trade_qty = create_text(
-                    entry.quantity_text(self.panel.multiple_tickers()),
-                    Point {
-                        x: size_column.0,
-                        y: y_position,
-                    },
-                    Alignment::Start,
-                    text_color,
-                );
-                fit_number(&mut trade_qty, size_column);
-                draw_cell(frame, trade_qty, size_column);
+                let size_width = (size_column.1 - size_column.0).max(0.0);
+                if quantity > 0.0 && max_filtered_qty_f32 > 0.0 && size_width > 0.0 {
+                    let bar_alpha = size_bar_alpha(quantity, max_filtered_qty_f32);
+                    let bar_width = ((quantity / max_filtered_qty_f32).clamp(0.0, 1.0)
+                        * size_width)
+                        .min(size_width);
+                    if bar_width > 0.0 {
+                        let bar_color = if faded {
+                            side_color.scale_alpha(bar_alpha * 0.3)
+                        } else {
+                            side_color.scale_alpha(bar_alpha)
+                        };
+                        frame.fill_rectangle(
+                            Point::new(size_column.1 - bar_width, y_position + 1.0),
+                            Size::new(bar_width, row_height - 2.0),
+                            bar_color,
+                        );
+                    }
+                }
 
                 let trade_time = create_text(
                     self.timezone
@@ -714,13 +767,67 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
                         )
                         .unwrap_or_default(),
                     Point {
-                        x: time_column.1,
+                        x: time_column.0,
+                        y: y_position,
+                    },
+                    Alignment::Start,
+                    time_color,
+                );
+                draw_cell(frame, trade_time, time_column);
+
+                let mut trade_price = create_text(
+                    entry.price.to_string(entry.ticker_info().min_ticksize),
+                    Point {
+                        x: price_column.1,
                         y: y_position,
                     },
                     Alignment::End,
-                    meta_color,
+                    price_color,
                 );
-                draw_cell(frame, trade_time, time_column);
+                fit_number(&mut trade_price, price_column);
+                draw_cell(frame, trade_price, price_column);
+
+                let mut trade_qty = create_text(
+                    entry.quantity_text(self.panel.multiple_tickers()),
+                    Point {
+                        x: size_column.1,
+                        y: y_position,
+                    },
+                    Alignment::End,
+                    size_color,
+                );
+                fit_number(&mut trade_qty, size_column);
+                draw_cell(frame, trade_qty, size_column);
+
+                let badge_width = SIDE_BADGE_WIDTH.min((side_column.1 - side_column.0).max(0.0));
+                if badge_width > 0.0 {
+                    let badge_x = side_column.1 - badge_width;
+                    let badge_y = y_position + (row_height - SIDE_BADGE_HEIGHT) / 2.0;
+                    let (badge_fill, badge_text_color) = if entry.is_sell {
+                        (fade(tokens.negative_subtle), fade(tokens.negative))
+                    } else {
+                        (fade(tokens.positive_subtle), fade(tokens.positive))
+                    };
+                    let badge_path = Path::rounded_rectangle(
+                        Point::new(badge_x, badge_y),
+                        Size::new(badge_width, SIDE_BADGE_HEIGHT),
+                        3.0.into(),
+                    );
+                    frame.fill(&badge_path, badge_fill);
+                    frame.fill_text(Text {
+                        content: side_cue(entry.is_sell).to_string(),
+                        position: Point::new(
+                            badge_x + badge_width / 2.0,
+                            badge_y + SIDE_BADGE_HEIGHT / 2.0,
+                        ),
+                        size: SIDE_BADGE_TEXT_SIZE.into(),
+                        font: badge_font,
+                        color: badge_text_color,
+                        align_x: Alignment::Center.into(),
+                        align_y: Alignment::Center.into(),
+                        ..Default::default()
+                    });
+                }
             }
 
             if is_scroll_paused {
@@ -823,17 +930,25 @@ fn fit_number(value: &mut Text, (left, right): (f32, f32)) {
     }
 }
 
-fn row_background_alpha(quantity: f32, max_quantity: f32) -> f32 {
+fn column_header_height(bounds_height: f32) -> f32 {
+    if bounds_height >= COLUMN_HEADER_MIN_BOUNDS_HEIGHT {
+        COLUMN_HEADER_HEIGHT
+    } else {
+        0.0
+    }
+}
+
+fn size_bar_alpha(quantity: f32, max_quantity: f32) -> f32 {
     let ratio = if quantity.is_finite() && max_quantity.is_finite() && max_quantity > 0.0 {
         (quantity / max_quantity).clamp(0.0, 1.0)
     } else {
         0.0
     };
-    ROW_BG_MIN_ALPHA + (ROW_BG_MAX_ALPHA - ROW_BG_MIN_ALPHA) * ratio
+    SIZE_BAR_MIN_ALPHA + (SIZE_BAR_MAX_ALPHA - SIZE_BAR_MIN_ALPHA) * ratio
 }
 
 fn side_cue(is_sell: bool) -> &'static str {
-    if is_sell { "-" } else { "+" }
+    if is_sell { "S" } else { "B" }
 }
 
 fn pause_banner_label(queued: usize) -> String {
@@ -846,67 +961,93 @@ fn pause_banner_label(queued: usize) -> String {
 
 struct TradeColumns {
     cells: [(f32, f32); 4],
+    source_column: Option<(f32, f32)>,
     time_format: TimeFormat,
     text_size: iced::Pixels,
 }
 
-fn trade_columns(width: f32, display: TickerDisplay, time_format: TimeFormat) -> TradeColumns {
+fn trade_columns(
+    width: f32,
+    source_display: Option<TickerDisplay>,
+    time_format: TimeFormat,
+) -> TradeColumns {
     let time_chars = |format| match format {
         TimeFormat::MinutesSecondsMillis => 9.0,
         TimeFormat::HoursMinutesSecondsMillis => 12.0,
         TimeFormat::HoursMinutesSeconds => 8.0,
     };
 
-    let ticker_displayed = display == TickerDisplay::IconAndTicker;
-    let source_base = if ticker_displayed {
-        TEXT_SIZE.0 + TICKER_LABEL_GAP
+    let has_source = source_display.is_some();
+    let ticker_label = source_display == Some(TickerDisplay::IconAndTicker);
+    let source_base = if has_source {
+        TEXT_SIZE.0 + if ticker_label { TICKER_LABEL_GAP } else { 0.0 }
     } else {
-        TEXT_SIZE.0
+        0.0
     };
+    let source_chars = if ticker_label { 6.0 } else { 0.0 };
+    let side_width = SIDE_BADGE_WIDTH.max(SIDE_HEADER_CHARS * COLUMN_HEADER_CHAR_WIDTH);
     let left = COLUMN_PADDING.min(width / 2.0);
     let right = (width - COLUMN_PADDING).max(left);
-    let available = (right - left - 3.0 * COLUMN_GAP).max(0.0);
-    let ticker_chars = if ticker_displayed { 6.0 } else { 0.0 };
-    let compact = available
-        < source_base + (ticker_chars + 12.0 + 9.0 + time_chars(time_format)) * CHAR_WIDTH;
+    let column_count = if has_source { 5.0 } else { 4.0 };
+    let base_available = (right - left - (column_count - 1.0) * COLUMN_GAP).max(0.0);
+    let required = side_width
+        + source_base
+        + (source_chars + time_chars(time_format) + 12.0 + 9.0) * CHAR_WIDTH;
+    let compact = base_available < required;
     let (text_size, time_format) = if compact {
         (iced::Pixels(9.0), TimeFormat::HoursMinutesSeconds)
     } else {
         (TEXT_SIZE, time_format)
     };
-    let min_gap = if compact { 6.0 } else { COLUMN_GAP };
-    let available = (right - left - 3.0 * min_gap).max(0.0);
     let char_width = CHAR_WIDTH * (text_size.0 / TEXT_SIZE.0);
-    let min_source_width = source_base + ticker_chars * char_width;
-    let max_source_width = source_base
-        + if ticker_displayed {
-            (16.0 * char_width).ceil()
-        } else {
-            0.0
-        };
-    let price_width = (12.0 * char_width).ceil().min(available);
-    let time_width = (time_chars(time_format) * char_width)
+    let min_gap = if compact { 6.0 } else { COLUMN_GAP };
+    let available = (right - left - (column_count - 1.0) * min_gap).max(0.0);
+
+    let side_width = side_width.min(available);
+    let price_width = (12.0 * char_width)
         .ceil()
-        .min(available - price_width);
-    let remaining = available - price_width - time_width;
+        .min((available - side_width).max(0.0));
     let size_width = (9.0 * char_width)
         .ceil()
-        .min((remaining - min_source_width).max(0.0));
-    let source_width = max_source_width.min(remaining - size_width);
-    let widths = [source_width, price_width, size_width];
-    let gap = ((right - left - time_width - widths.iter().sum::<f32>()) / 3.0).max(min_gap);
-    let time_left = right - time_width;
+        .min((available - side_width - price_width).max(0.0));
+    let time_width = (time_chars(time_format) * char_width)
+        .ceil()
+        .min((available - side_width - price_width - size_width).max(0.0));
+    let remaining = (available - side_width - price_width - size_width - time_width).max(0.0);
+    let source_width = if has_source {
+        let max_source_width = if ticker_label {
+            source_base + 16.0 * char_width
+        } else {
+            source_base
+        };
+        remaining.min(max_source_width)
+    } else {
+        0.0
+    };
+
+    let total_width = source_width + time_width + price_width + size_width + side_width;
+    let gap = ((right - left - total_width) / (column_count - 1.0)).max(min_gap);
 
     let mut x = left;
+    let source_column = if has_source {
+        let end = (x + source_width).min(right);
+        x = (end + gap).min(right);
+        Some((left, end))
+    } else {
+        None
+    };
     let mut columns = [(left, left); 4];
-    for (column, width) in columns.iter_mut().zip(widths) {
-        let end = (x + width).min(time_left);
-        *column = (x, end);
-        x = (end + gap).min(time_left);
+    for (slot, width) in columns
+        .iter_mut()
+        .zip([time_width, price_width, size_width, side_width])
+    {
+        let end = (x + width).min(right);
+        *slot = (x, end);
+        x = (end + gap).min(right);
     }
-    columns[3] = (time_left, right);
     TradeColumns {
         cells: columns,
+        source_column,
         time_format,
         text_size,
     }
@@ -1008,13 +1149,13 @@ mod column_tests {
     fn narrow_tape_keeps_prices_readable_with_tickers_and_milliseconds_selected() {
         let display = TickerDisplay::IconAndTicker;
         let selected = TimeFormat::HoursMinutesSecondsMillis;
-        let narrow = trade_columns(240.0, display, selected);
+        let narrow = trade_columns(240.0, Some(display), selected);
         let [_, price, size, _] = narrow.cells;
         assert!(price.1 - price.0 >= "105000.00".len() as f32 * CHAR_WIDTH);
         assert!(size.1 - size.0 >= 6.0 * CHAR_WIDTH * (narrow.text_size.0 / TEXT_SIZE.0));
         assert_eq!(narrow.time_format, TimeFormat::HoursMinutesSeconds);
         assert_eq!(
-            trade_columns(480.0, display, selected).time_format,
+            trade_columns(480.0, Some(display), selected).time_format,
             selected
         );
     }
@@ -1028,8 +1169,21 @@ mod column_tests {
 
     #[test]
     fn side_cues_are_explicit_and_do_not_depend_on_color() {
-        assert_eq!(side_cue(false), "+");
-        assert_eq!(side_cue(true), "-");
+        assert_eq!(side_cue(false), "B");
+        assert_eq!(side_cue(true), "S");
+    }
+
+    #[test]
+    fn column_header_reserves_space_only_when_panel_is_tall_enough() {
+        assert_eq!(
+            column_header_height(COLUMN_HEADER_MIN_BOUNDS_HEIGHT - 0.1),
+            0.0
+        );
+        assert_eq!(
+            column_header_height(COLUMN_HEADER_MIN_BOUNDS_HEIGHT),
+            COLUMN_HEADER_HEIGHT
+        );
+        assert_eq!(COLUMN_HEADER_HEIGHT, 18.0);
     }
 
     #[test]
@@ -1051,12 +1205,12 @@ mod column_tests {
                 "chosen text color must stay readable on the row background"
             );
         }
-        assert!((row_background_alpha(0.0, 10.0) - 0.04).abs() < 1e-6);
-        assert!((row_background_alpha(10.0, 10.0) - 0.38).abs() < 1e-6);
-        assert!((row_background_alpha(5.0, 0.0) - 0.04).abs() < 1e-6);
+        assert!((size_bar_alpha(0.0, 10.0) - 0.06).abs() < 1e-6);
+        assert!((size_bar_alpha(10.0, 10.0) - 0.20).abs() < 1e-6);
+        assert!((size_bar_alpha(5.0, 0.0) - 0.06).abs() < 1e-6);
         for quantity in [0.0, 0.25, 1.0, 4.0, 10.0] {
-            let alpha = row_background_alpha(quantity, 10.0);
-            assert!((0.04..=0.38).contains(&alpha));
+            let alpha = size_bar_alpha(quantity, 10.0);
+            assert!((0.06..=0.20).contains(&alpha));
         }
     }
 }

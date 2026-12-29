@@ -395,6 +395,7 @@ impl canvas::Program<Message> for AxisLabelsX<'_> {
                         width,
                         height: bounds.height - 8.0,
                     },
+                    axis_width: bounds.width,
                     label: LabelContent {
                         content: overlay.content.clone(),
                         background_color: None,

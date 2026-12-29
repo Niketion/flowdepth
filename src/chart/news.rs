@@ -501,6 +501,7 @@ impl NewsTracker {
     }
 
     fn view_at(&self, width: f32, height: f32) -> Element<'_, Message> {
+        let compact = height < 520.0 || width < 520.0;
         let healthy = self.sources.iter().filter(|s| s.healthy).count();
         let configured = self.sources.iter().filter(|s| s.configured).count();
         let health = if self.fetched.is_none() {
@@ -563,7 +564,11 @@ impl NewsTracker {
             .selected
             .as_ref()
             .and_then(|url| self.articles.iter().find(|a| &a.url == url));
-        let mut body = column![controls].spacing(style::spacing::SM);
+        let mut body = column![controls].spacing(if compact {
+            style::spacing::XS
+        } else {
+            style::spacing::SM
+        });
         if self.sources_open {
             let mut panel = column![
                 row![
@@ -653,7 +658,7 @@ impl NewsTracker {
         } else {
             let search = row![
                 container(visual::icon(NewsIcon::Search, 16))
-                    .height(32)
+                    .height(if compact { 28.0 } else { 32.0 })
                     .align_y(iced::Alignment::Center),
                 text_input("Search headlines or topics", &self.config.search)
                     .on_input(Message::Search)
@@ -824,7 +829,11 @@ impl NewsTracker {
                 ));
             }
             body = body.push(info);
-            let mut tape = column![].spacing(style::spacing::XS);
+            let mut tape = column![].spacing(if compact {
+                style::spacing::XXS
+            } else {
+                style::spacing::XS
+            });
             let count = visible.len();
             for article in visible {
                 let timestamp = chrono::DateTime::from_timestamp(article.published, 0)
@@ -928,6 +937,8 @@ impl NewsTracker {
                     ]
                     .spacing(if self.config.comfortable {
                         style::spacing::XS + 2.0
+                    } else if compact {
+                        style::spacing::XXS
                     } else {
                         style::spacing::XS
                     })
@@ -991,7 +1002,11 @@ impl NewsTracker {
                         container(list)
                             .width(Length::FillPortion(3))
                             .height(Length::Fill)
-                            .padding(style::spacing::SM)
+                            .padding(if compact {
+                                [style::spacing::XS, style::spacing::SM]
+                            } else {
+                                [style::spacing::SM, style::spacing::SM]
+                            })
                             .style(elevated_panel_style),
                         self.detail(article).width(Length::FillPortion(2))
                     ]
@@ -1001,7 +1016,11 @@ impl NewsTracker {
             } else {
                 body = body.push(
                     container(list)
-                        .padding(style::spacing::SM)
+                        .padding(if compact {
+                            [style::spacing::XS, style::spacing::SM]
+                        } else {
+                            [style::spacing::SM, style::spacing::SM]
+                        })
                         .width(Length::Fill)
                         .height(Length::Fill)
                         .style(elevated_panel_style),
@@ -1019,7 +1038,11 @@ impl NewsTracker {
             ));
         }
         container(body)
-            .padding(style::spacing::MD)
+            .padding(if compact {
+                [style::spacing::XS, style::spacing::SM]
+            } else {
+                [style::spacing::MD, style::spacing::MD]
+            })
             .width(Length::Fill)
             .height(Length::Fill)
             .style(root_style)

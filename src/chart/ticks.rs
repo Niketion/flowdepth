@@ -18,11 +18,15 @@ const X_LABEL_CHAR_W: f32 = TEXT_SIZE * 0.65;
 ///
 /// (e.g. pane split dragging when trying to interact with labels)
 const AXIS_DRAG_EDGE_GUARD: f32 = 4.0;
+/// Keep X labels fully inside the axis so timestamps never render sliced at
+/// the left or right edge.
+const X_AXIS_LABEL_EDGE_MARGIN: f32 = 2.0;
 
 #[derive(Debug, Clone)]
 pub enum AxisLabel {
     X {
         bounds: Rectangle,
+        axis_width: f32,
         label: LabelContent,
     },
     Y {
@@ -48,12 +52,21 @@ impl AxisLabel {
                 X_LABEL_CHAR_W
             };
 
-        let rect = Rectangle {
+        let mut rect = Rectangle {
             x: center_x_position - content_width,
             y: 4.0,
             width: 2.0 * content_width,
             height: axis_bounds.height - 8.0,
         };
+
+        if is_crosshair {
+            let min_x = X_AXIS_LABEL_EDGE_MARGIN;
+            let max_x = axis_bounds.width - X_AXIS_LABEL_EDGE_MARGIN;
+            if max_x > min_x {
+                rect.width = rect.width.min(max_x - min_x);
+                rect.x = rect.x.clamp(min_x, (max_x - rect.width).max(min_x));
+            }
+        }
 
         let (background_color, text_color) = if is_crosshair {
             let background_color = palette.secondary.base.color;
@@ -74,6 +87,7 @@ impl AxisLabel {
 
         AxisLabel::X {
             bounds: rect,
+            axis_width: axis_bounds.width,
             label,
         }
     }
@@ -104,6 +118,19 @@ impl AxisLabel {
         let mut drawn: Vec<&AxisLabel> = Vec::with_capacity(labels.len());
         let mut kept: Vec<&AxisLabel> = Vec::with_capacity(labels.len());
         for label in labels.iter().rev() {
+            if let AxisLabel::X {
+                bounds,
+                axis_width,
+                label: content,
+            } = label
+            {
+                let is_crosshair = content.background_color.is_some();
+                let clipped = bounds.x < X_AXIS_LABEL_EDGE_MARGIN
+                    || bounds.x + bounds.width > axis_width - X_AXIS_LABEL_EDGE_MARGIN;
+                if !is_crosshair && clipped {
+                    continue;
+                }
+            }
             if drawn.iter().all(|existing| !existing.intersects(label)) {
                 drawn.push(label);
                 kept.push(label);
@@ -120,7 +147,7 @@ impl AxisLabel {
 
     fn draw(&self, frame: &mut Frame) {
         match self {
-            AxisLabel::X { bounds, label } => {
+            AxisLabel::X { bounds, label, .. } => {
                 let frame_bounds = frame.size();
                 if bounds.x + bounds.width < 0.0 || bounds.x > frame_bounds.width {
                     return;
@@ -282,5 +309,50 @@ mod tests {
 
         assert!(contrast_ratio(on_dark, dark) >= 4.5);
         assert!(contrast_ratio(on_light, light) >= 4.5);
+    }
+
+    #[test]
+    fn x_axis_labels_are_clipped_inside_axis_bounds() {
+        use super::{AxisLabel, TimeTickTier};
+        use iced::{Rectangle, Theme};
+
+        let palette = Theme::Dark.palette();
+        let axis_bounds = Rectangle {
+            x: 0.0,
+            y: 0.0,
+            width: 400.0,
+            height: 24.0,
+        };
+        let label = |center_x: f32, crosshair: bool| {
+            AxisLabel::new_x(
+                center_x,
+                if crosshair {
+                    "12:34:56.789".to_string()
+                } else {
+                    "12:00".to_string()
+                },
+                axis_bounds,
+                TimeTickTier::Main,
+                crosshair,
+                palette,
+            )
+        };
+
+        let labels = [label(200.0, false), label(4.0, false), label(396.0, false)];
+        let kept = AxisLabel::filter(&labels);
+        assert_eq!(kept.len(), 1);
+        assert!(matches!(
+            kept[0],
+            AxisLabel::X { bounds, .. }
+                if bounds.x >= 2.0 && bounds.x + bounds.width <= axis_bounds.width - 2.0
+        ));
+
+        for center_x in [2.0, 398.0] {
+            let AxisLabel::X { bounds, .. } = label(center_x, true) else {
+                panic!("expected an x-axis label");
+            };
+            assert!(bounds.x >= 2.0);
+            assert!(bounds.x + bounds.width <= axis_bounds.width - 2.0);
+        }
     }
 }

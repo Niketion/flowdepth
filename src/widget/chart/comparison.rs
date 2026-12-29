@@ -446,7 +446,7 @@ where
         for s in self.series.iter() {
             rows_count += 1;
 
-            let symbol = s.ticker_info().ticker.display_symbol_and_exchange_string();
+            let symbol = legend_series_symbol(s);
             let name_len = truncate_legend_label(&symbol, label_max_chars)
                 .chars()
                 .count();
@@ -505,7 +505,7 @@ where
             // Base ticker (i == 0) cannot be removed
             let has_close = i != 0;
 
-            let symbol = s.ticker_info().ticker.display_symbol_and_exchange_string();
+            let symbol = legend_series_symbol(s);
             let pct = if include_icons {
                 None
             } else if matches!(mode, LegendMode::Compact { include_pct: true }) {
@@ -1414,12 +1414,9 @@ where
             );
 
             let pct_str = legend_pct_label(s, ctx, cursor_x, step);
-            let symbol_and_exchange = s.ticker_info().ticker.display_symbol_and_exchange_string();
-            let (symbol_text, pct_text) = legend_label_parts(
-                &symbol_and_exchange,
-                pct_str.as_deref(),
-                layout.label_max_chars,
-            );
+            let symbol = legend_series_symbol(s);
+            let (symbol_text, pct_text) =
+                legend_label_parts(&symbol, pct_str.as_deref(), layout.label_max_chars);
             draw_legend_text(frame, tokens, text_x, y, &symbol_text, pct_text.as_deref());
 
             if show_buttons {
@@ -1860,6 +1857,10 @@ struct Scene {
 
 const LEGEND_ELLIPSIS: &str = "...";
 
+fn legend_series_symbol<S: SeriesLike>(series: &S) -> String {
+    series.ticker_info().ticker.display_symbol_and_type().0
+}
+
 fn truncate_legend_label(label: &str, max_chars: usize) -> String {
     let len = label.chars().count();
     if len <= max_chars {
@@ -2032,9 +2033,8 @@ mod legend_tests {
             .compute_legend_layout(&ctx, None, 1.0, LegendMode::Expanded)
             .expect("legend layout");
         let row = layout.rows.last().expect("series row");
-        let full_label = row.ticker.ticker.display_symbol_and_exchange_string();
+        let full_label = row.ticker.ticker.display_symbol_and_type().0;
         assert!(row.has_close);
-        assert!(layout.label_max_chars < full_label.len());
         assert!(row.cog.x >= layout.bg.x + LEGEND_PADDING);
         assert!(row.cog.x + row.cog.width <= row.close.x);
         assert!(

@@ -14,9 +14,13 @@ use std::time::{Duration, Instant};
 
 const TEXT_SIZE: f32 = style::text_size::SMALL;
 const ROW_HEIGHT: f32 = 16.0;
-const HEADER_HEIGHT: f32 = 20.0;
+const HEADER_HEIGHT: f32 = 32.0;
 const HEADER_MIN_BOUNDS_HEIGHT: f32 = 96.0;
 const HEADER_TEXT_SIZE: f32 = 9.0;
+const HEADER_SUMMARY_Y: f32 = 8.5;
+const HEADER_DIVIDER_Y: f32 = 16.5;
+const HEADER_COLUMN_LABEL_Y: f32 = 24.5;
+const NARROW_COLUMN_OVERLAP_WIDTH: f32 = 275.0;
 const DEPTH_BAR_ALPHA: f32 = 0.24;
 const TRADE_BAR_ALPHA: f32 = 0.26;
 
@@ -597,6 +601,23 @@ impl Ladder {
         let price_width = price_px.min(usable_width);
 
         let rest = (usable_width - price_width).max(0.0);
+
+        if width < NARROW_COLUMN_OVERLAP_WIDTH {
+            let side_width = rest * 0.5;
+            let bid_order = (0.0, side_width);
+            let sell_x = bid_order.1 + COL_PADDING;
+            let price = (sell_x + COL_PADDING, sell_x + COL_PADDING + price_width);
+            let buy_x = price.1 + COL_PADDING;
+            let ask_order = (buy_x + COL_PADDING, buy_x + COL_PADDING + side_width);
+            return ColumnRanges {
+                bid_order,
+                sell: (sell_x, sell_x),
+                price,
+                buy: (buy_x, buy_x),
+                ask_order,
+            };
+        }
+
         let rest_ratio = ORDER_QTY_COLS_WIDTH + TRADE_QTY_COLS_WIDTH; // 0.80
 
         let order_share = if rest_ratio > 0.0 {
@@ -687,12 +708,17 @@ impl Ladder {
             tokens.accent,
         );
         frame.fill_rectangle(
+            Point::new(0.0, HEADER_DIVIDER_Y - 0.5),
+            Size::new(width, 1.0),
+            tokens.border_subtle,
+        );
+        frame.fill_rectangle(
             Point::new(0.0, header_height - 1.0),
             Size::new(width, 1.0),
             tokens.border_subtle,
         );
-        let summary_y = header_height * 0.28;
-        let label_y = header_height * 0.76;
+        let summary_y = HEADER_SUMMARY_Y;
+        let label_y = HEADER_COLUMN_LABEL_Y;
         let half = width * 0.5;
         if let Some(imbalance) = imbalance
             && half > 0.0
@@ -848,57 +874,61 @@ impl Ladder {
             Self::draw_cell_text(frame, &qty_txt, x_text, y, text_color, Alignment::End);
         }
 
-        // Sell trades (right-to-left)
-        Self::fill_bar(
-            frame,
-            cols.sell,
-            y,
-            ROW_HEIGHT,
-            trade_sell_qty_f32,
-            max_trade_qty,
-            trade_sell_color,
-            false,
-            TRADE_BAR_ALPHA,
-        );
-        let sell_txt = if trade_sell_qty_f32 > 0.0 {
-            self.format_quantity(trade_sell_qty)
-        } else {
-            "".into()
-        };
-        Self::draw_cell_text(
-            frame,
-            &sell_txt,
-            cols.sell.1 - 6.0,
-            y,
-            text_color,
-            Alignment::End,
-        );
+        if cols.sell.1 > cols.sell.0 {
+            // Sell trades (right-to-left)
+            Self::fill_bar(
+                frame,
+                cols.sell,
+                y,
+                ROW_HEIGHT,
+                trade_sell_qty_f32,
+                max_trade_qty,
+                trade_sell_color,
+                false,
+                TRADE_BAR_ALPHA,
+            );
+            let sell_txt = if trade_sell_qty_f32 > 0.0 {
+                self.format_quantity(trade_sell_qty)
+            } else {
+                "".into()
+            };
+            Self::draw_cell_text(
+                frame,
+                &sell_txt,
+                cols.sell.1 - 6.0,
+                y,
+                text_color,
+                Alignment::End,
+            );
+        }
 
-        // Buy trades (left-to-right)
-        Self::fill_bar(
-            frame,
-            cols.buy,
-            y,
-            ROW_HEIGHT,
-            trade_buy_qty_f32,
-            max_trade_qty,
-            trade_buy_color,
-            true,
-            TRADE_BAR_ALPHA,
-        );
-        let buy_txt = if trade_buy_qty_f32 > 0.0 {
-            self.format_quantity(trade_buy_qty)
-        } else {
-            "".into()
-        };
-        Self::draw_cell_text(
-            frame,
-            &buy_txt,
-            cols.buy.0 + 6.0,
-            y,
-            text_color,
-            Alignment::Start,
-        );
+        if cols.buy.1 > cols.buy.0 {
+            // Buy trades (left-to-right)
+            Self::fill_bar(
+                frame,
+                cols.buy,
+                y,
+                ROW_HEIGHT,
+                trade_buy_qty_f32,
+                max_trade_qty,
+                trade_buy_color,
+                true,
+                TRADE_BAR_ALPHA,
+            );
+            let buy_txt = if trade_buy_qty_f32 > 0.0 {
+                self.format_quantity(trade_buy_qty)
+            } else {
+                "".into()
+            };
+            Self::draw_cell_text(
+                frame,
+                &buy_txt,
+                cols.buy.0 + 6.0,
+                y,
+                text_color,
+                Alignment::Start,
+            );
+        }
 
         // Price
         let price_text = self.format_price(price);
@@ -1356,6 +1386,27 @@ mod tests {
         let rounded = visible_depth_imbalance(1.0, 2.0).expect("rounded depth");
         assert_eq!(rounded.bid_percent + rounded.ask_percent, 100);
         assert_eq!(rounded.bid_percent, 33);
+    }
+
+    #[test]
+    fn narrow_dom_collapses_trade_columns_without_overlap() {
+        let panel = Ladder::new(None, ticker(), price_step());
+        let grid = PriceGrid {
+            best_bid: Price::from_f64(100.0),
+            best_ask: Price::from_f64(100.01),
+            tick: price_step(),
+        };
+        let layout = panel.price_layout_for(260.0, &grid);
+        let cols = panel.column_ranges(260.0, layout.price_px);
+
+        assert_eq!(cols.sell.0, cols.sell.1);
+        assert_eq!(cols.buy.0, cols.buy.1);
+        assert!(cols.bid_order.0 < cols.bid_order.1);
+        assert!(cols.bid_order.1 < cols.price.0);
+        assert!(cols.price.0 < cols.price.1);
+        assert!(cols.price.1 < cols.ask_order.0);
+        assert!(cols.ask_order.0 < cols.ask_order.1);
+        assert!(cols.ask_order.1 <= 260.0 + 1e-3);
     }
 
     #[test]
