@@ -1,6 +1,6 @@
 use super::Message;
 use crate::style;
-use data::config::theme::{darken, lighten};
+use data::config::theme::{composite_color, contrast_ratio};
 use data::config::timezone::TimeLabelKind;
 pub use data::panel::timeandsales::Config;
 use data::panel::timeandsales::{
@@ -11,8 +11,8 @@ use data::tickers_table::market_suffix;
 use exchange::unit::Qty;
 use exchange::{TickerInfo, Trade, UnixMs, unit::qty::volume_size_unit};
 
-use iced::widget::canvas::{self, Canvas, Text};
-use iced::{Alignment, Element, Event, Point, Rectangle, Renderer, Size, Theme, mouse};
+use iced::widget::canvas::{self, Canvas, Path, Stroke, Text};
+use iced::{Alignment, Color, Element, Event, Point, Rectangle, Renderer, Size, Theme, mouse};
 use std::collections::VecDeque;
 use std::time::Instant;
 
@@ -25,6 +25,11 @@ const COLUMN_GAP: f32 = 8.0;
 const TICKER_LABEL_GAP: f32 = 4.0;
 
 const CHAR_WIDTH: f32 = TEXT_SIZE.0 * 0.65;
+const STACKED_BAR_ALPHA: f32 = 0.30;
+const ROW_BG_MIN_ALPHA: f32 = 0.04;
+const ROW_BG_MAX_ALPHA: f32 = 0.38;
+const MIN_TEXT_CONTRAST: f32 = 4.5;
+const PAUSE_BANNER_TEXT_SIZE: f32 = 10.0;
 
 impl super::Panel for TimeAndSales {
     fn scroll(&mut self, delta: f32) {
@@ -384,7 +389,7 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        let palette = theme.palette();
+        let tokens = style::UiTokens::from_theme(theme);
         let is_scroll_paused = self.panel.is_paused;
         let stacked_bar_h = self.panel.stacked_bar_height();
         let quantity_prefix = self.panel.recent_trades.front().map_or("", |entry| {
@@ -393,6 +398,7 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
 
         let content = self.panel.cache.draw(renderer, bounds.size(), |frame| {
             let content_top_y = -self.panel.scroll_offset;
+            frame.fill_rectangle(Point::ORIGIN, bounds.size(), tokens.panel_bg);
 
             if let Some(hist) = &self.panel.config.stacked_bar {
                 let ratio_kind = match hist {
@@ -411,7 +417,7 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
                                     width: buy_bar_width,
                                     height: stacked_bar_h,
                                 },
-                                palette.success.weak.color,
+                                tokens.positive.scale_alpha(STACKED_BAR_ALPHA),
                             );
 
                             frame.fill_rectangle(
@@ -423,7 +429,7 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
                                     width: sell_bar_width,
                                     height: stacked_bar_h,
                                 },
-                                palette.danger.weak.color,
+                                tokens.negative.scale_alpha(STACKED_BAR_ALPHA),
                             );
                         };
 
@@ -459,18 +465,40 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
 
                     draw_stacked_bar(frame, buy_bar_width, sell_bar_width);
 
+                    frame.fill_rectangle(
+                        Point {
+                            x: 0.0,
+                            y: content_top_y + stacked_bar_h,
+                        },
+                        Size {
+                            width: bounds.width,
+                            height: 1.0,
+                        },
+                        tokens.border_default,
+                    );
+
                     if matches!(hist, StackedBar::Full(_)) {
                         let center_y = content_top_y + (stacked_bar_h / 2.0);
+                        let buy_background = composite_color(
+                            tokens.positive.scale_alpha(STACKED_BAR_ALPHA),
+                            tokens.panel_bg,
+                        );
+                        let sell_background = composite_color(
+                            tokens.negative.scale_alpha(STACKED_BAR_ALPHA),
+                            tokens.panel_bg,
+                        );
+                        let buy_color = readable_text_color(buy_background, tokens.text_primary);
+                        let sell_color = readable_text_color(sell_background, tokens.text_primary);
 
                         let buy_text = Text {
-                            content: buy_text_content,
+                            content: format!("B: {buy_text_content}"),
                             position: Point {
                                 x: 8.0,
                                 y: center_y,
                             },
                             size: TEXT_SIZE,
                             font: style::AZERET_MONO,
-                            color: palette.success.weak.text,
+                            color: buy_color,
                             align_x: Alignment::Start.into(),
                             align_y: Alignment::Center.into(),
                             ..Default::default()
@@ -478,14 +506,14 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
                         frame.fill_text(buy_text);
 
                         let sell_text = Text {
-                            content: sell_text_content,
+                            content: format!("S: {sell_text_content}"),
                             position: Point {
                                 x: bounds.width - 8.0,
                                 y: center_y,
                             },
                             size: TEXT_SIZE,
                             font: style::AZERET_MONO,
-                            color: palette.danger.weak.text,
+                            color: sell_color,
                             align_x: Alignment::End.into(),
                             align_y: Alignment::Center.into(),
                             ..Default::default()
@@ -568,31 +596,24 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
                     continue;
                 }
 
-                let bg_color = if entry.is_sell {
-                    palette.danger.weak.color
+                let side_color = if entry.is_sell {
+                    tokens.negative
                 } else {
-                    palette.success.weak.color
+                    tokens.positive
                 };
-
-                let bg_color_alpha = if max_filtered_qty_f32 > 0.0 {
-                    (entry.quantity(self.panel.multiple_tickers()).to_f32_lossy()
-                        / max_filtered_qty_f32)
-                        .clamp(0.02, 1.0)
-                } else {
-                    0.02
-                };
-
-                let mut text_color = if palette.is_dark {
-                    lighten(bg_color, bg_color_alpha.max(0.1))
-                } else {
-                    darken(bg_color, (bg_color_alpha * 0.8).max(0.1))
-                };
+                let quantity = entry.quantity(self.panel.multiple_tickers()).to_f32_lossy();
+                let bg_color_alpha = row_background_alpha(quantity, max_filtered_qty_f32);
+                let row_background =
+                    composite_color(side_color.scale_alpha(bg_color_alpha), tokens.panel_bg);
+                let mut text_color = readable_text_color(row_background, tokens.text_primary);
+                let mut meta_color = readable_text_color(row_background, tokens.text_secondary);
 
                 if is_scroll_paused
                     && y_position
                         < (stacked_bar_h.max(METRICS_HEIGHT_COMPACT)) + (TRADE_ROW_HEIGHT * 0.8)
                 {
                     text_color = text_color.scale_alpha(0.1);
+                    meta_color = meta_color.scale_alpha(0.1);
                 }
 
                 frame.fill_rectangle(
@@ -604,7 +625,7 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
                         width: row_width,
                         height: row_height,
                     },
-                    bg_color.scale_alpha(bg_color_alpha.min(0.9)),
+                    side_color.scale_alpha(bg_color_alpha),
                 );
 
                 draw_cell(
@@ -639,13 +660,17 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
                                 y: y_position,
                             },
                             Alignment::Start,
-                            text_color,
+                            meta_color,
                         ),
                         ticker_column,
                     );
                 }
                 let mut trade_price = create_text(
-                    entry.price.to_string(entry.ticker_info().min_ticksize),
+                    format!(
+                        "{}{}",
+                        side_cue(entry.is_sell),
+                        entry.price.to_string(entry.ticker_info().min_ticksize)
+                    ),
                     Point {
                         x: price_column.0,
                         y: y_position,
@@ -680,7 +705,7 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
                         y: y_position,
                     },
                     Alignment::End,
-                    text_color,
+                    meta_color,
                 );
                 draw_cell(frame, trade_time, time_column);
             }
@@ -688,51 +713,62 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
             if is_scroll_paused {
                 let pause_overlay_height = self.panel.pause_overlay_height();
                 let pause_overlay_y = 0.0;
-
                 let cursor_position = cursor.position_in(bounds);
-
                 let paused_box = Rectangle {
                     x: 0.0,
                     y: pause_overlay_y,
                     width: frame.width(),
                     height: pause_overlay_height,
                 };
-
-                let bg_color = if let Some(cursor) = cursor_position {
-                    if paused_box.contains(cursor) {
-                        palette.background.strong.color
+                let hovered = cursor_position.is_some_and(|cursor| paused_box.contains(cursor));
+                let label = pause_banner_label(self.panel.paused_trades_buffer.len());
+                let pill_height = 18.0f32.min(pause_overlay_height);
+                let text_width = label.chars().count() as f32 * PAUSE_BANNER_TEXT_SIZE * 0.65;
+                let pill_width = (text_width + 20.0).min((frame.width() - 8.0).max(0.0));
+                if pill_width > 0.0 {
+                    let pill_x = (frame.width() - pill_width) * 0.5;
+                    let pill_y = pause_overlay_y + (pause_overlay_height - pill_height) * 0.5;
+                    let pill_rect = Rectangle {
+                        x: pill_x,
+                        y: pill_y,
+                        width: pill_width,
+                        height: pill_height,
+                    };
+                    let pill = Path::rectangle(
+                        Point::new(pill_x, pill_y),
+                        Size::new(pill_width, pill_height),
+                    );
+                    let fill = if hovered {
+                        tokens.overlay_bg
                     } else {
-                        palette.background.weak.color
-                    }
-                } else {
-                    palette.background.weak.color
-                };
-
-                frame.fill_rectangle(
-                    Point {
-                        x: 0.0,
-                        y: pause_overlay_y,
-                    },
-                    Size {
-                        width: frame.width(),
-                        height: pause_overlay_height,
-                    },
-                    bg_color,
-                );
-
-                frame.fill_text(Text {
-                    content: "Paused".to_string(),
-                    position: Point {
-                        x: frame.width() * 0.5,
-                        y: pause_overlay_y + (pause_overlay_height / 2.0),
-                    },
-                    size: 12.0.into(),
-                    font: style::AZERET_MONO,
-                    color: palette.background.strong.text,
-                    align_x: Alignment::Center.into(),
-                    align_y: Alignment::Center.into(),
-                    ..Default::default()
-                });
+                        tokens.overlay_bg.scale_alpha(0.94)
+                    };
+                    frame.fill(&pill, fill);
+                    frame.stroke(
+                        &Path::rectangle(
+                            Point::new(pill_x + 0.5, pill_y + 0.5),
+                            Size::new((pill_width - 1.0).max(0.0), (pill_height - 1.0).max(0.0)),
+                        ),
+                        Stroke::default()
+                            .with_color(tokens.highlight)
+                            .with_width(1.0),
+                    );
+                    let center_x = pill_x + pill_width * 0.5;
+                    let center_y = pill_y + pill_height * 0.5;
+                    let text_color = readable_text_color(tokens.overlay_bg, tokens.text_primary);
+                    frame.with_clip(pill_rect, |frame| {
+                        frame.fill_text(Text {
+                            content: label,
+                            position: Point::new(center_x, center_y),
+                            size: PAUSE_BANNER_TEXT_SIZE.into(),
+                            font: style::AZERET_MONO,
+                            color: text_color,
+                            align_x: Alignment::Center.into(),
+                            align_y: Alignment::Center.into(),
+                            ..Default::default()
+                        });
+                    });
+                }
             }
         });
 
@@ -767,6 +803,38 @@ fn fit_number(value: &mut Text, (left, right): (f32, f32)) {
     let width = value.content.chars().count() as f32 * CHAR_WIDTH * (value.size.0 / TEXT_SIZE.0);
     if width > right - left {
         value.size.0 *= (right - left) / width;
+    }
+}
+
+fn row_background_alpha(quantity: f32, max_quantity: f32) -> f32 {
+    let ratio = if quantity.is_finite() && max_quantity.is_finite() && max_quantity > 0.0 {
+        (quantity / max_quantity).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    ROW_BG_MIN_ALPHA + (ROW_BG_MAX_ALPHA - ROW_BG_MIN_ALPHA) * ratio
+}
+
+fn side_cue(is_sell: bool) -> &'static str {
+    if is_sell { "-" } else { "+" }
+}
+
+fn pause_banner_label(queued: usize) -> String {
+    if queued > 0 {
+        format!("Paused (+{queued} queued)")
+    } else {
+        "Paused".to_string()
+    }
+}
+
+fn readable_text_color(background: Color, preferred: Color) -> Color {
+    if contrast_ratio(preferred, background) >= MIN_TEXT_CONTRAST {
+        return preferred;
+    }
+    if contrast_ratio(Color::WHITE, background) >= contrast_ratio(Color::BLACK, background) {
+        Color::WHITE
+    } else {
+        Color::BLACK
     }
 }
 
@@ -941,5 +1009,46 @@ mod column_tests {
             trade_columns(480.0, display, selected).time_format,
             selected
         );
+    }
+
+    #[test]
+    fn pause_banner_label_reports_real_buffered_count() {
+        assert_eq!(pause_banner_label(0), "Paused");
+        assert_eq!(pause_banner_label(1), "Paused (+1 queued)");
+        assert_eq!(pause_banner_label(12), "Paused (+12 queued)");
+    }
+
+    #[test]
+    fn side_cues_are_explicit_and_do_not_depend_on_color() {
+        assert_eq!(side_cue(false), "+");
+        assert_eq!(side_cue(true), "-");
+    }
+
+    #[test]
+    fn readable_text_color_maintains_contrast_on_row_backgrounds() {
+        let tokens = style::UiTokens::from_theme(&Theme::Dark);
+        assert_eq!(
+            readable_text_color(tokens.panel_bg, tokens.text_primary),
+            tokens.text_primary
+        );
+        for background in [
+            tokens.panel_bg,
+            tokens.positive,
+            tokens.negative,
+            Color::from_rgb(0.93, 0.94, 0.95),
+        ] {
+            let chosen = readable_text_color(background, tokens.text_primary);
+            assert!(
+                contrast_ratio(chosen, background) >= 4.5,
+                "chosen text color must stay readable on the row background"
+            );
+        }
+        assert!((row_background_alpha(0.0, 10.0) - 0.04).abs() < 1e-6);
+        assert!((row_background_alpha(10.0, 10.0) - 0.38).abs() < 1e-6);
+        assert!((row_background_alpha(5.0, 0.0) - 0.04).abs() < 1e-6);
+        for quantity in [0.0, 0.25, 1.0, 4.0, 10.0] {
+            let alpha = row_background_alpha(quantity, 10.0);
+            assert!((0.04..=0.38).contains(&alpha));
+        }
     }
 }
