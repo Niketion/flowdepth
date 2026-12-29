@@ -1019,7 +1019,7 @@ fn apply_action_row<'a, M: Clone + 'a + 'static>(
             button(style::icon_text(style::Icon::TrashBin, 11))
                 .on_press(clear_msg)
                 .height(28)
-                .style(|theme, status| style::button::modifier(theme, status, true)),
+                .style(|theme, status| style::button::modifier(theme, status, false)),
             Some(clear_tooltip),
             iced::widget::tooltip::Position::Top,
         ));

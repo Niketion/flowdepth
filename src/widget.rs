@@ -349,53 +349,41 @@ where
         .style(move |theme: &Theme, status| {
             let tokens = style::UiTokens::from_theme(theme);
 
-            let (text_color, border_color, background) = if is_active {
-                match status {
-                    button::Status::Disabled => (
-                        tokens.text_disabled,
-                        tokens.border_subtle,
-                        Some(tokens.input_bg),
-                    ),
-                    button::Status::Hovered => (
-                        tokens.accent_hover,
-                        tokens.accent_hover,
-                        Some(tokens.selection_bg),
-                    ),
-                    button::Status::Pressed => (
-                        tokens.accent_pressed,
-                        tokens.accent_pressed,
-                        Some(tokens.accent_subtle),
-                    ),
-                    button::Status::Active => {
-                        (tokens.accent, tokens.accent, Some(tokens.accent_subtle))
-                    }
-                }
-            } else {
-                match status {
-                    button::Status::Disabled => (
-                        tokens.text_disabled,
-                        tokens.border_subtle,
-                        Some(tokens.input_bg),
-                    ),
-                    button::Status::Hovered => (
-                        tokens.text_secondary,
-                        tokens.accent_hover,
-                        Some(tokens.accent_subtle),
-                    ),
-                    button::Status::Pressed => (
-                        tokens.text_primary,
-                        tokens.accent,
-                        Some(tokens.selection_bg),
-                    ),
-                    button::Status::Active => (tokens.text_muted, tokens.border_subtle, None),
-                }
+            let (text_color, border_color, background) = match (is_active, status) {
+                (_, button::Status::Disabled) => (tokens.text_disabled, tokens.border_subtle, None),
+                (true, button::Status::Active) => (
+                    tokens.accent,
+                    tokens.accent.scale_alpha(0.55),
+                    Some(tokens.accent_subtle.into()),
+                ),
+                (true, button::Status::Hovered) => (
+                    tokens.accent_hover,
+                    tokens.accent_hover,
+                    Some(tokens.selection_bg.into()),
+                ),
+                (true, button::Status::Pressed) => (
+                    tokens.accent_pressed,
+                    tokens.accent_pressed,
+                    Some(tokens.accent_subtle.into()),
+                ),
+                (false, button::Status::Active) => (tokens.text_muted, Color::TRANSPARENT, None),
+                (false, button::Status::Hovered) => (
+                    tokens.text_primary,
+                    tokens.border_strong,
+                    Some(tokens.elevated_bg.into()),
+                ),
+                (false, button::Status::Pressed) => (
+                    tokens.text_primary,
+                    tokens.accent.scale_alpha(0.65),
+                    Some(tokens.accent_subtle.into()),
+                ),
             };
 
             button::Style {
                 text_color,
-                background: background.map(|color| color.into()),
+                background,
                 border: iced::Border {
-                    radius: style::radius::LG.into(),
+                    radius: style::radius::SM.into(),
                     width: 1.0,
                     color: border_color,
                 },

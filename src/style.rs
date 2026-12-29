@@ -291,27 +291,89 @@ pub mod button {
         }
     }
 
-    pub fn modifier(theme: &Theme, status: Status, is_clicked: bool) -> Style {
+    pub fn modifier(theme: &Theme, status: Status, is_active: bool) -> Style {
+        let tokens = UiTokens::from_theme(theme);
+
+        let (text_color, border_color, background) = match (is_active, status) {
+            (true, Status::Disabled) => (
+                tokens.text_muted,
+                tokens.accent.scale_alpha(0.5),
+                Some(tokens.accent_subtle.scale_alpha(0.5).into()),
+            ),
+            (false, Status::Disabled) => (
+                tokens.text_disabled,
+                tokens.border_subtle,
+                Some(tokens.input_bg.into()),
+            ),
+            (true, Status::Active) => (
+                tokens.accent,
+                tokens.accent,
+                Some(tokens.accent_subtle.into()),
+            ),
+            (true, Status::Hovered) => (
+                tokens.accent_hover,
+                tokens.accent_hover,
+                Some(tokens.selection_bg.into()),
+            ),
+            (true, Status::Pressed) => (
+                tokens.accent_pressed,
+                tokens.accent_pressed,
+                Some(tokens.accent_subtle.into()),
+            ),
+            (false, Status::Active) => (
+                tokens.text_secondary,
+                tokens.border_default,
+                Some(tokens.input_bg.into()),
+            ),
+            (false, Status::Hovered) => (
+                tokens.text_primary,
+                tokens.border_strong,
+                Some(tokens.elevated_bg.into()),
+            ),
+            (false, Status::Pressed) => (
+                tokens.text_primary,
+                tokens.accent.scale_alpha(0.65),
+                Some(tokens.accent_subtle.into()),
+            ),
+        };
+
+        Style {
+            text_color,
+            border: Border {
+                radius: radius::SM.into(),
+                width: 1.0,
+                color: border_color,
+            },
+            background,
+            ..Default::default()
+        }
+    }
+
+    pub fn pane_control(theme: &Theme, status: Status, is_active: bool) -> Style {
         let tokens = UiTokens::from_theme(theme);
 
         Style {
-            text_color: if status == Status::Disabled {
-                tokens.text_disabled
-            } else {
-                tokens.text_primary
+            text_color: match status {
+                Status::Disabled => tokens.text_disabled,
+                _ if is_active => tokens.accent,
+                Status::Active => tokens.text_muted,
+                Status::Hovered | Status::Pressed => tokens.text_primary,
+            },
+            background: match status {
+                Status::Disabled => None,
+                Status::Active if is_active => Some(tokens.accent_subtle.into()),
+                Status::Active => None,
+                Status::Hovered => Some(tokens.elevated_bg.into()),
+                Status::Pressed => Some(tokens.accent_subtle.into()),
             },
             border: Border {
                 radius: radius::SM.into(),
                 width: 1.0,
-                color: Color::TRANSPARENT,
-            },
-            background: match status {
-                Status::Active if is_clicked => Some(tokens.selection_bg.into()),
-                Status::Active => Some(tokens.panel_bg.into()),
-                Status::Pressed => Some(tokens.accent_pressed.scale_alpha(0.35).into()),
-                Status::Hovered => Some(tokens.accent_subtle.into()),
-                Status::Disabled if is_clicked => None,
-                Status::Disabled => Some(tokens.input_bg.into()),
+                color: match status {
+                    Status::Disabled => Color::TRANSPARENT,
+                    _ if is_active => tokens.accent.scale_alpha(0.65),
+                    _ => Color::TRANSPARENT,
+                },
             },
             ..Default::default()
         }
@@ -514,6 +576,11 @@ pub fn pane_title_bar(theme: &Theme) -> Style {
     Style {
         text_color: Some(tokens.text_secondary),
         background: Some(tokens.header_bg.into()),
+        border: Border {
+            width: 0.0,
+            color: Color::TRANSPARENT,
+            radius: radius::LG.into(),
+        },
         ..Default::default()
     }
 }
@@ -527,11 +594,11 @@ pub fn pane_background(theme: &Theme, is_focused: bool) -> Style {
         border: Border {
             width: 1.0,
             color: if is_focused {
-                tokens.border_focus
+                tokens.accent.scale_alpha(0.75)
             } else {
-                tokens.border_subtle
+                tokens.border_default
             },
-            radius: radius::XS.into(),
+            radius: radius::LG.into(),
         },
         ..Default::default()
     }

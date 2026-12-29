@@ -95,17 +95,40 @@ impl State {
         )
     }
 
+    pub(super) fn pane_component_title(&self) -> Option<&'static str> {
+        match self.content.kind() {
+            ContentKind::ShaderHeatmap | ContentKind::HeatmapChart => Some("Liquidity Heatmap"),
+            ContentKind::CandlestickChart => Some("Candlestick"),
+            ContentKind::FootprintChart => Some("Footprint"),
+            ContentKind::Ladder => Some("DOM / Ladder"),
+            ContentKind::TimeAndSales => Some("Time & Sales"),
+            ContentKind::ComparisonChart => Some("Market Comparison"),
+            ContentKind::GexChart => Some("GEX Options"),
+            ContentKind::NewsTracker => Some("News Tracker"),
+            ContentKind::Starter => None,
+        }
+    }
+
     fn view_title_left<'a>(&'a self, id: pane_grid::Pane) -> Row<'a, Message> {
-        let mut top_left_buttons = if Content::Starter == self.content {
-            row![]
-        } else {
-            row![link_group_button(id, self.link_group, |id| {
-                Message::PaneEvent(id, Event::ShowModal(Modal::LinkGroup))
-            })]
+        let Some(component_title) = self.pane_component_title() else {
+            return row![].clip(true);
         };
 
+        let mut top_left_buttons = row![
+            text(component_title)
+                .size(13)
+                .font(iced::Font {
+                    weight: iced::font::Weight::Semibold,
+                    ..Default::default()
+                })
+                .style(style::title_text)
+                .align_y(Alignment::Center)
+                .line_height(1.4)
+                .wrapping(iced::widget::text::Wrapping::None)
+        ];
+
         if matches!(self.content, Content::News(_)) {
-            top_left_buttons = row![text("News Tracker").size(13)];
+            // The News Tracker header has no ticker pill.
         } else if let Some(kind) = self.stream_pair_kind() {
             let (base_ti, extra) = match kind {
                 StreamPairKind::MultiSource(list) => (list[0], list.len().saturating_sub(1)),
@@ -143,13 +166,14 @@ impl State {
                     style::button::modifier(
                         theme,
                         status,
-                        !matches!(self.modal, Some(Modal::MiniTickersList(_))),
+                        matches!(self.modal, Some(Modal::MiniTickersList(_))),
                     )
                 })
+                .padding([2.0, 6.0])
                 .height(widget::PANE_CONTROL_BTN_HEIGHT);
 
             top_left_buttons = top_left_buttons.push(tickers_list_btn);
-        } else if !matches!(self.content, Content::Starter) && !self.has_stream() {
+        } else if !self.has_stream() {
             let content = row![
                 text("Choose a ticker")
                     .size(crate::style::text_size::EMPHASIS)
@@ -167,15 +191,16 @@ impl State {
                     style::button::modifier(
                         theme,
                         status,
-                        !matches!(self.modal, Some(Modal::MiniTickersList(_))),
+                        matches!(self.modal, Some(Modal::MiniTickersList(_))),
                     )
                 })
+                .padding([2.0, 6.0])
                 .height(widget::PANE_CONTROL_BTN_HEIGHT);
 
             top_left_buttons = top_left_buttons.push(tickers_list_btn);
         }
 
-        top_left_buttons
+        top_left_buttons.clip(true)
     }
 
     fn view_active_stream_modifier(&self) -> Option<modal::stream::Modifier> {
@@ -337,18 +362,21 @@ impl State {
         tickers_table: &'a TickersTable,
     ) -> (Element<'a, Message>, Option<Element<'a, Message>>) {
         let base: Element<_> = widget::toast::Manager::new(
-            center(
-                column![
-                    text("Choose a view to get started").size(crate::style::text_size::TITLE),
-                    container(responsive(move |size| widget::add_view::selector(
-                        if size.width < 420.0 { 1 } else { 2 },
-                        move |kind| Message::PaneEvent(id, Event::ContentSelected(kind)),
-                    )))
-                    .width(Length::Fill.max(620.0))
-                ]
-                .align_x(Alignment::Center)
-                .spacing(12),
-            ),
+            responsive(move |size| -> Element<'a, Message> {
+                center(
+                    column![
+                        text("Choose a view to get started").size(crate::style::text_size::TITLE),
+                        container(widget::add_view::selector(
+                            if size.width < 420.0 { 1 } else { 2 },
+                            move |kind| Message::PaneEvent(id, Event::ContentSelected(kind)),
+                        ))
+                        .width(Length::Fixed(size.width.min(620.0)))
+                    ]
+                    .align_x(Alignment::Center)
+                    .spacing(12),
+                )
+                .into()
+            }),
             &self.notifications,
             Alignment::End,
             move |msg| Message::PaneEvent(id, Event::DeleteNotification(msg)),
@@ -901,7 +929,7 @@ impl State {
         is_popout: bool,
         allow_native_popout: bool,
     ) -> pane_grid::Controls<'a, Message> {
-        let compact_control = container(
+        let compact_button = container(
             button(
                 text("...")
                     .size(crate::style::text_size::EMPHASIS)
@@ -909,15 +937,18 @@ impl State {
             )
             .on_press(Message::PaneEvent(id, Event::ShowModal(Modal::Controls)))
             .style(move |theme, status| {
-                style::button::transparent(
+                style::button::pane_control(
                     theme,
                     status,
                     self.modal == Some(Modal::Controls) || self.modal == Some(Modal::Settings),
                 )
-            }),
+            })
+            .padding([2.0, 6.0]),
         )
         .align_y(Alignment::Center)
         .padding(style::spacing::XS);
+
+        let compact_control: Element<'a, Message> = compact_button.into();
 
         if self.modal == Some(Modal::Controls) {
             pane_grid::Controls::new(compact_control)
@@ -955,20 +986,21 @@ impl State {
         }
 
         let title_bar = pane_grid::TitleBar::new(
-            top_left_buttons
-                .padding(padding::left(style::spacing::XS))
-                .align_y(Alignment::Center)
-                .spacing(style::spacing::SM)
-                .height(Length::Fixed(style::sizing::PANE_HEADER_HEIGHT)),
+            container(
+                top_left_buttons
+                    .padding(padding::left(style::spacing::XS))
+                    .align_y(Alignment::Center)
+                    .spacing(style::spacing::XS)
+                    .height(Length::Fixed(style::sizing::PANE_HEADER_HEIGHT)),
+            )
+            .padding(padding::right(PANE_CONTROLS_RESERVE))
+            .clip(true),
         )
         .controls(top_right_buttons)
-        .style(style::pane_title_bar);
+        .style(style::pane_title_bar)
+        .always_show_controls();
 
-        content.title_bar(if self.modal.is_none() {
-            title_bar
-        } else {
-            title_bar.always_show_controls()
-        })
+        content.title_bar(title_bar)
     }
 
     pub(super) fn view_controls<'a>(
@@ -982,13 +1014,13 @@ impl State {
         let modal_btn_style = |modal: Modal| {
             let is_active = self.modal == Some(modal);
             move |theme: &Theme, status: button::Status| {
-                style::button::transparent(theme, status, is_active)
+                style::button::pane_control(theme, status, is_active)
             }
         };
 
         let control_btn_style = |is_active: bool| {
             move |theme: &Theme, status: button::Status| {
-                style::button::transparent(theme, status, is_active)
+                style::button::pane_control(theme, status, is_active)
             }
         };
 
@@ -1000,6 +1032,11 @@ impl State {
 
         let show_modal = |modal: Modal| Message::PaneEvent(pane, Event::ShowModal(modal));
 
+        if !matches!(self.content, Content::Starter) && !matches!(self.content, Content::News(_)) {
+            buttons = buttons.push(link_group_button(pane, self.link_group, |id| {
+                Message::PaneEvent(id, Event::ShowModal(Modal::LinkGroup))
+            }));
+        }
         if !treat_as_starter && !matches!(self.content, Content::News(_)) {
             buttons = buttons.push(button_with_tooltip(
                 icon_text(Icon::Cog, 12),
@@ -1321,8 +1358,9 @@ fn ticksize_modifier<'a>(
     });
 
     button(text(multiplier.to_string()).align_y(Alignment::Center))
-        .style(move |theme, status| style::button::modifier(theme, status, !is_active))
+        .style(move |theme, status| style::button::modifier(theme, status, is_active))
         .on_press(Message::PaneEvent(id, Event::ShowModal(modifier_modal)))
+        .padding([2.0, 6.0])
         .height(widget::PANE_CONTROL_BTN_HEIGHT)
         .into()
 }
@@ -1341,8 +1379,9 @@ fn basis_modifier<'a>(
         modifier.is_some_and(|m| m.view_mode == modal::stream::ViewMode::BasisSelection);
 
     button(text(selected_basis.to_string()).align_y(Alignment::Center))
-        .style(move |theme, status| style::button::modifier(theme, status, !is_active))
+        .style(move |theme, status| style::button::modifier(theme, status, is_active))
         .on_press(Message::PaneEvent(id, Event::ShowModal(modifier_modal)))
+        .padding([2.0, 6.0])
         .height(widget::PANE_CONTROL_BTN_HEIGHT)
         .into()
 }
@@ -1366,6 +1405,7 @@ pub(super) fn should_show_popout_button(
     }
 }
 
+const PANE_CONTROLS_RESERVE: f32 = 40.0;
 const FOCUSED_BADGE_LABEL: &str = "Focused";
 const RESTORE_ACTION_LABEL: &str = "Restore";
 const STALE_BADGE_LABEL: &str = "! Stale";

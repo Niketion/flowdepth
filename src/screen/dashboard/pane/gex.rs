@@ -147,33 +147,45 @@ impl State {
         allow_native_popout: bool,
     ) -> Element<'_, Message> {
         container(responsive(move |size| -> Element<'_, Message> {
-            let controls = if size.width >= 900.0 && self.modal != Some(Modal::Controls) {
-                self.view_controls(id, panes, maximized, is_popout, allow_native_popout)
-            } else {
-                button(text("...").size(crate::style::text_size::EMPHASIS))
-                    .on_press(Message::PaneEvent(id, Event::ShowModal(Modal::Controls)))
-                    .style(move |theme, status| {
-                        style::button::transparent(
-                            theme,
-                            status,
-                            self.modal == Some(Modal::Controls)
-                                || self.modal == Some(Modal::Settings),
-                        )
-                    })
+            let controls: Element<'_, Message> =
+                if size.width >= 900.0 && self.modal != Some(Modal::Controls) {
+                    self.view_controls(id, panes, maximized, is_popout, allow_native_popout)
+                } else {
+                    row![
+                        link_group_button(id, self.link_group, |id| {
+                            Message::PaneEvent(id, Event::ShowModal(Modal::LinkGroup))
+                        }),
+                        button(text("...").size(crate::style::text_size::EMPHASIS))
+                            .on_press(Message::PaneEvent(id, Event::ShowModal(Modal::Controls)))
+                            .style(move |theme, status| {
+                                style::button::pane_control(
+                                    theme,
+                                    status,
+                                    self.modal == Some(Modal::Controls)
+                                        || self.modal == Some(Modal::Settings),
+                                )
+                            })
+                    ]
+                    .spacing(style::spacing::XXS)
+                    .align_y(Alignment::Center)
                     .into()
-            };
+                };
             row![
-                self.view_gex_header(id, size.width),
-                space::horizontal(),
+                container(
+                    row![self.view_gex_header(id, size.width), space::horizontal()]
+                        .align_y(Alignment::Center)
+                )
+                .width(Length::Fill)
+                .clip(true),
                 controls
             ]
-            .spacing(6)
-            .padding([0, 4])
+            .spacing(style::spacing::XS)
+            .padding([0.0, style::spacing::XS])
             .align_y(Alignment::Center)
-            .height(28)
+            .height(style::sizing::PANE_HEADER_HEIGHT)
             .into()
         }))
-        .height(28)
+        .height(style::sizing::PANE_HEADER_HEIGHT)
         .width(Length::Fill)
         .into()
     }
@@ -239,7 +251,7 @@ impl State {
             style::button::modifier(
                 theme,
                 status,
-                !matches!(self.modal, Some(Modal::GexLiquidityReference(_))),
+                matches!(self.modal, Some(Modal::GexLiquidityReference(_))),
             )
         });
         let explanation = if required {
@@ -255,12 +267,20 @@ impl State {
             tooltip::Position::Bottom,
         )
         .delay(widget::DEFAULT_TOOLTIP_DELAY);
-        let mut header = row![].spacing(6).align_y(Alignment::Center);
-        if width >= 300.0 {
-            header = header.push(link_group_button(id, self.link_group, |id| {
-                Message::PaneEvent(id, Event::ShowModal(Modal::LinkGroup))
-            }));
-        }
+        let mut header = row![
+            text("GEX Options")
+                .size(13)
+                .font(iced::Font {
+                    weight: iced::font::Weight::Semibold,
+                    ..Default::default()
+                })
+                .style(style::title_text)
+                .align_y(Alignment::Center)
+                .line_height(1.4)
+                .wrapping(iced::widget::text::Wrapping::None)
+        ]
+        .spacing(style::spacing::XS)
+        .align_y(Alignment::Center);
         header = header.push(
             pick_list(
                 GexChartAsset::ALL,
@@ -270,14 +290,6 @@ impl State {
             .text_size(crate::style::text_size::SECTION)
             .width(if width >= 300.0 { 82 } else { 64 }),
         );
-        if width >= 600.0 {
-            let source = match underlying {
-                exchange::options::OptionsUnderlying::Gld => "GEX · QuantWheel GLD",
-                exchange::options::OptionsUnderlying::Ndx => "GEX · QuantWheel NDX",
-                _ => "GEX · Deribit",
-            };
-            header = header.push(text(source).size(crate::style::text_size::SMALL));
-        }
         header.push(reference_button).into()
     }
 }
