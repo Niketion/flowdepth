@@ -30,12 +30,175 @@ pub fn toolbar_icon() -> iced::widget::svg::Svg<'static> {
     icons::indicator(Icon::Levels, 14.0)
 }
 
+fn panel_style(theme: &iced::Theme) -> container::Style {
+    let tokens = style::UiTokens::from_theme(theme);
+    container::Style {
+        text_color: Some(tokens.text_primary),
+        background: Some(iced::Background::Color(tokens.panel_bg)),
+        border: iced::Border {
+            width: 1.0,
+            radius: style::radius::MD.into(),
+            color: tokens.border_subtle,
+        },
+        ..Default::default()
+    }
+}
+
+fn header_style(theme: &iced::Theme) -> container::Style {
+    let tokens = style::UiTokens::from_theme(theme);
+    container::Style {
+        text_color: Some(tokens.text_primary),
+        background: Some(iced::Background::Color(tokens.panel_bg)),
+        border: iced::Border {
+            width: 1.0,
+            radius: style::radius::MD.into(),
+            color: tokens.border_default,
+        },
+        ..Default::default()
+    }
+}
+
+fn icon_button_style(theme: &iced::Theme, status: button::Status) -> button::Style {
+    use iced::widget::button::Status;
+    let tokens = style::UiTokens::from_theme(theme);
+    let disabled = matches!(status, Status::Disabled);
+    let hovered = matches!(status, Status::Hovered | Status::Pressed);
+    button::Style {
+        text_color: if disabled {
+            tokens.text_disabled
+        } else {
+            tokens.text_primary
+        },
+        background: Some(iced::Background::Color(if hovered {
+            tokens.accent_subtle
+        } else {
+            tokens.elevated_bg
+        })),
+        border: iced::Border {
+            width: 1.0,
+            radius: style::radius::SM.into(),
+            color: if hovered {
+                tokens.accent
+            } else {
+                tokens.border_subtle
+            },
+        },
+        ..Default::default()
+    }
+}
+
+fn tab_style(theme: &iced::Theme, status: button::Status, active: bool) -> button::Style {
+    use iced::widget::button::Status;
+    let tokens = style::UiTokens::from_theme(theme);
+    let disabled = matches!(status, Status::Disabled);
+    let hovered = matches!(status, Status::Hovered | Status::Pressed);
+    button::Style {
+        text_color: if disabled {
+            tokens.text_disabled
+        } else if active {
+            tokens.text_primary
+        } else {
+            tokens.text_secondary
+        },
+        background: Some(iced::Background::Color(if active {
+            tokens.selection_bg
+        } else if hovered {
+            tokens.accent_subtle
+        } else {
+            tokens.elevated_bg
+        })),
+        border: iced::Border {
+            width: 1.0,
+            radius: style::radius::SM.into(),
+            color: if active {
+                tokens.accent
+            } else if disabled {
+                tokens.border_subtle
+            } else if hovered {
+                tokens.border_strong
+            } else {
+                tokens.border_subtle
+            },
+        },
+        ..Default::default()
+    }
+}
+
+fn row_style(
+    theme: &iced::Theme,
+    status: button::Status,
+    focused: bool,
+    enabled: bool,
+) -> button::Style {
+    use iced::widget::button::Status;
+    let tokens = style::UiTokens::from_theme(theme);
+    let disabled = matches!(status, Status::Disabled);
+    let hovered = matches!(status, Status::Hovered | Status::Pressed);
+    button::Style {
+        text_color: if disabled {
+            tokens.text_disabled
+        } else if enabled || focused {
+            tokens.text_primary
+        } else {
+            tokens.text_secondary
+        },
+        background: Some(iced::Background::Color(if focused {
+            tokens.selection_bg
+        } else if hovered {
+            tokens.accent_subtle
+        } else if enabled {
+            tokens.elevated_bg
+        } else {
+            tokens.panel_bg
+        })),
+        border: iced::Border {
+            width: 1.0,
+            radius: style::radius::SM.into(),
+            color: if focused {
+                tokens.accent
+            } else if enabled {
+                tokens.accent.scale_alpha(0.55)
+            } else if hovered {
+                tokens.border_strong
+            } else {
+                tokens.border_subtle
+            },
+        },
+        ..Default::default()
+    }
+}
+
+fn text_input_style(
+    theme: &iced::Theme,
+    status: iced::widget::text_input::Status,
+) -> iced::widget::text_input::Style {
+    use iced::widget::text_input::Status;
+    let tokens = style::UiTokens::from_theme(theme);
+    let (background, border) = match status {
+        Status::Focused { .. } => (tokens.input_bg, tokens.accent),
+        Status::Hovered => (tokens.input_bg, tokens.border_strong),
+        Status::Disabled => (tokens.panel_bg, tokens.border_subtle),
+        Status::Active => (tokens.input_bg, tokens.border_default),
+    };
+    iced::widget::text_input::Style {
+        background: background.into(),
+        border: iced::Border {
+            width: 1.0,
+            radius: style::radius::SM.into(),
+            color: border,
+        },
+        placeholder: tokens.text_muted,
+        value: tokens.text_primary,
+        selection: tokens.selection_bg,
+    }
+}
+
 pub fn view<'a>(pane: pane_grid::Pane, state: &'a pane::State) -> Element<'a, Message> {
     container(responsive(move |size| browser(pane, state, size)))
         .width(Length::Fill.max(880))
         .height(Length::Fill.max(620))
         .id(iced::widget::Id::new("indicator-dialog"))
-        .padding(18)
+        .padding(style::spacing::LG)
         .style(style::chart_modal)
         .into()
 }
@@ -52,9 +215,9 @@ fn browser<'a>(pane: pane_grid::Pane, state: &'a pane::State, size: Size) -> Ele
     let narrow = size.width < 620.0;
     let close = tooltip(
         button(icons::glyph(icons::CLOSE, 16.0))
-            .padding(7)
+            .padding(style::spacing::SM)
             .on_press(Message::PaneEvent(pane, pane::Event::HideModal))
-            .style(button::text),
+            .style(icon_button_style),
         "Close · Esc",
         tooltip::Position::Bottom,
     );
@@ -63,13 +226,30 @@ fn browser<'a>(pane: pane_grid::Pane, state: &'a pane::State, size: Size) -> Ele
         |info| info.ticker.display_symbol_and_type().0,
     );
     let heading = row![
-        icons::indicator(Icon::Levels, 20.0),
-        column![text("Indicators").size(18), text(subtitle).size(11)].spacing(3),
+        icons::indicator(Icon::Levels, 20.0).style(|theme: &iced::Theme, _| {
+            let tokens = style::UiTokens::from_theme(theme);
+            iced::widget::svg::Style {
+                color: Some(tokens.accent),
+            }
+        }),
+        column![
+            text("Indicators")
+                .size(style::text_size::TITLE + 2.0)
+                .style(style::title_text),
+            text(subtitle)
+                .size(style::text_size::SMALL)
+                .style(style::muted_text)
+        ]
+        .spacing(style::spacing::XXS),
         space::horizontal(),
         container(close).id("indicator-close")
     ]
-    .spacing(12)
+    .spacing(style::spacing::MD)
     .align_y(Alignment::Center);
+    let header = container(heading)
+        .padding([style::spacing::SM, style::spacing::MD])
+        .width(Length::Fill)
+        .style(header_style);
     let content: Element<_> = if narrow && menu.compact_detail {
         detail(pane, state, focused, &active, true)
     } else {
@@ -79,16 +259,16 @@ fn browser<'a>(pane: pane_grid::Pane, state: &'a pane::State, size: Size) -> Ele
         } else {
             row![
                 container(list).width(270),
-                rule::vertical(1),
+                rule::vertical(1).style(style::split_ruler),
                 detail(pane, state, focused, &active, false)
             ]
-            .spacing(18)
+            .spacing(style::spacing::MD)
             .height(Length::Fill)
             .into()
         }
     };
-    column![heading, rule::horizontal(1), content]
-        .spacing(14)
+    column![header, content]
+        .spacing(style::spacing::SM)
         .height(Length::Fill)
         .into()
 }
@@ -100,37 +280,50 @@ fn listing<'a>(
     focused: Option<UiIndicator>,
 ) -> Element<'a, Message> {
     let search = row![
-        icons::glyph(icons::SEARCH, 16.0),
+        icons::glyph(icons::SEARCH, 16.0).style(|theme: &iced::Theme, _| {
+            let tokens = style::UiTokens::from_theme(theme);
+            iced::widget::svg::Style {
+                color: Some(tokens.text_muted),
+            }
+        }),
         text_input("Search indicators", &menu.query)
             .id(menu.search_id.clone())
             .on_input(move |query| message(pane, Action::Query(query)))
+            .padding([style::spacing::XS, style::spacing::SM])
+            .style(text_input_style)
     ]
-    .spacing(8)
+    .spacing(style::spacing::SM)
     .align_y(Alignment::Center);
     let tab = |label: String, filter: Filter| {
-        button(text(label).size(12))
-            .width(Length::Fill)
-            .padding(8)
-            .on_press(message(pane, Action::Filter(filter)))
-            .style(move |theme, status| {
-                style::button::modifier(theme, status, menu.filter == filter)
-            })
+        button(
+            text(label)
+                .size(style::text_size::BODY)
+                .wrapping(iced::widget::text::Wrapping::None),
+        )
+        .width(Length::Fill)
+        .padding([style::spacing::SM, style::spacing::MD])
+        .on_press(message(pane, Action::Filter(filter)))
+        .style(move |theme, status| tab_style(theme, status, menu.filter == filter))
     };
     let tabs = row![
         tab("All indicators".into(), Filter::All),
         tab(format!("On chart ({})", active.len()), Filter::Active)
     ]
-    .spacing(4);
+    .spacing(style::spacing::XS);
     let matches = matching(available, active, menu);
-    let mut groups = column![].spacing(8);
+    let mut groups = column![].spacing(style::spacing::SM);
     if matches.is_empty() {
         groups = groups.push(
-            text(if menu.query.trim().is_empty() {
-                "No indicators on this chart."
-            } else {
-                "No matching indicators."
-            })
-            .size(12),
+            container(
+                text(if menu.query.trim().is_empty() {
+                    "No indicators on this chart."
+                } else {
+                    "No matching indicators."
+                })
+                .size(style::text_size::BODY)
+                .style(style::muted_text),
+            )
+            .padding(style::spacing::SM),
         );
     }
     if menu.filter == Filter::Active {
@@ -147,17 +340,21 @@ fn listing<'a>(
         let can_reorder = menu.can_reorder() && panels.len() > 1;
         if !panels.is_empty() {
             groups = groups.push(
-                text(if can_reorder {
-                    "Panels · drag to reorder"
-                } else {
-                    "Panels"
-                })
-                .size(11),
+                container(
+                    text(if can_reorder {
+                        "Panels · drag to reorder"
+                    } else {
+                        "Panels"
+                    })
+                    .size(style::text_size::SMALL)
+                    .style(style::muted_text),
+                )
+                .padding(iced::padding::top(style::spacing::SM).bottom(style::spacing::XXS)),
             );
             if can_reorder {
                 let mut ordered = column_drag::Column::new()
                     .width(Length::Fill)
-                    .spacing(4)
+                    .spacing(style::spacing::XS)
                     .on_drag(move |event| message(pane, Action::ReorderPanels(event)));
                 for id in panels {
                     ordered = ordered.push(indicator_row(
@@ -176,7 +373,14 @@ fn listing<'a>(
             }
         }
         if !overlays.is_empty() {
-            groups = groups.push(text("On price chart").size(11));
+            groups = groups.push(
+                container(
+                    text("On price chart")
+                        .size(style::text_size::SMALL)
+                        .style(style::muted_text),
+                )
+                .padding(iced::padding::top(style::spacing::SM).bottom(style::spacing::XXS)),
+            );
             for id in overlays {
                 groups = groups.push(indicator_row(pane, id, true, focused == Some(id), false));
             }
@@ -192,7 +396,12 @@ fn listing<'a>(
                 continue;
             }
             groups = groups.push(
-                container(text(group.label()).size(11)).padding(iced::padding::top(8).bottom(2)),
+                container(
+                    text(group.label())
+                        .size(style::text_size::SMALL)
+                        .style(style::muted_text),
+                )
+                .padding(iced::padding::top(style::spacing::SM).bottom(style::spacing::XXS)),
             );
             for id in entries {
                 groups = groups.push(indicator_row(
@@ -209,16 +418,20 @@ fn listing<'a>(
         column![
             search,
             tabs,
-            scrollable(container(groups).padding(iced::padding::right(14)))
+            rule::horizontal(1).style(style::split_ruler),
+            scrollable(container(groups).padding(iced::padding::right(style::spacing::MD + 2.0)))
                 .id(menu.list_scroll_id.clone())
                 .height(Length::Fill)
+                .style(style::scroll_bar)
         ]
-        .spacing(12)
+        .spacing(style::spacing::SM)
         .height(Length::Fill),
     )
     .id("indicator-browser-list")
     .width(Length::Fill)
     .height(Length::Fill)
+    .padding(style::spacing::SM)
+    .style(panel_style)
     .into()
 }
 fn indicator_row<'a>(
@@ -229,31 +442,73 @@ fn indicator_row<'a>(
     draggable: bool,
 ) -> Element<'a, Message> {
     let entry = definition(indicator);
-    let select = button(
-        row![
-            icons::indicator(entry.icon, 16.0),
-            text(entry.name).size(12)
-        ]
-        .spacing(9)
-        .align_y(Alignment::Center),
-    )
-    .on_press(message(pane, Action::Select(indicator)))
-    .padding(8)
-    .width(Length::Fill)
-    .style(move |theme, status| style::button::modifier(theme, status, focused));
-    let enable = checkbox(enabled)
+    let icon = icons::indicator(entry.icon, 16.0).style(move |theme: &iced::Theme, _| {
+        let tokens = style::UiTokens::from_theme(theme);
+        iced::widget::svg::Style {
+            color: Some(if enabled {
+                tokens.accent
+            } else {
+                tokens.text_muted
+            }),
+        }
+    });
+    let label = text(entry.name)
+        .size(style::text_size::BODY)
+        .style(move |theme: &iced::Theme| {
+            let tokens = style::UiTokens::from_theme(theme);
+            iced::widget::text::Style {
+                color: Some(if enabled {
+                    tokens.text_primary
+                } else {
+                    tokens.text_secondary
+                }),
+            }
+        });
+    let mut content = row![icon, label]
+        .spacing(style::spacing::SM)
+        .align_y(Alignment::Center);
+    if enabled {
+        content = content.push(container(space().width(6).height(6)).style(
+            |theme: &iced::Theme| {
+                let tokens = style::UiTokens::from_theme(theme);
+                container::Style {
+                    background: Some(iced::Background::Color(tokens.accent)),
+                    border: iced::Border {
+                        radius: style::radius::SM.into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }
+            },
+        ));
+    }
+    let select = button(content)
+        .on_press(message(pane, Action::Select(indicator)))
+        .padding(style::spacing::SM)
+        .width(Length::Fill)
+        .style(move |theme, status| row_style(theme, status, focused, enabled));
+    let enable_toggle = checkbox(enabled)
         .on_toggle(move |enabled| message(pane, Action::Enable { indicator, enabled }));
     let controls = row![
         container(select)
             .id(format!("indicator-select-{}", entry.name))
             .width(Length::Fill),
-        container(enable).id(format!("indicator-enable-{}", entry.name))
+        container(enable_toggle).id(format!("indicator-enable-{}", entry.name))
     ]
-    .spacing(8)
+    .spacing(style::spacing::SM)
     .align_y(Alignment::Center);
     if draggable {
         row![
-            container(icons::glyph(icons::DRAG, 12.0)).width(14),
+            container(
+                icons::glyph(icons::DRAG, 12.0).style(|theme: &iced::Theme, _| {
+                    let tokens = style::UiTokens::from_theme(theme);
+                    iced::widget::svg::Style {
+                        color: Some(tokens.text_muted),
+                    }
+                })
+            )
+            .width(14)
+            .align_y(Alignment::Center),
             controls
         ]
         .align_y(Alignment::Center)
@@ -270,9 +525,15 @@ fn detail<'a>(
     narrow: bool,
 ) -> Element<'a, Message> {
     let Some(indicator) = indicator else {
-        return container(text("Choose an indicator to see its settings.").size(12))
-            .width(Length::Fill)
-            .into();
+        return container(
+            text("Choose an indicator to see its settings.")
+                .size(style::text_size::BODY)
+                .style(style::muted_text),
+        )
+        .width(Length::Fill)
+        .padding(style::spacing::MD)
+        .style(panel_style)
+        .into();
     };
     let entry = definition(indicator);
     let placement = if entry.kind.is_overlay() {
@@ -280,36 +541,59 @@ fn detail<'a>(
     } else {
         "Separate panel"
     };
-    let status = if active.contains(&indicator) {
-        "On chart"
-    } else {
-        "Not on chart"
-    };
-    let mut contents = column![].spacing(12);
+    let on_chart = active.contains(&indicator);
+    let status = if on_chart { "On chart" } else { "Not on chart" };
+    let mut contents = column![].spacing(style::spacing::MD);
     if narrow {
         contents = contents.push(
             button(
                 row![
-                    icons::glyph(icons::BACK, 14.0),
-                    text("Back to indicators").size(12)
+                    icons::glyph(icons::BACK, 14.0).style(|theme: &iced::Theme, _| {
+                        let tokens = style::UiTokens::from_theme(theme);
+                        iced::widget::svg::Style {
+                            color: Some(tokens.text_secondary),
+                        }
+                    }),
+                    text("Back to indicators").size(style::text_size::BODY)
                 ]
-                .spacing(6),
+                .spacing(style::spacing::XS)
+                .align_y(Alignment::Center),
             )
+            .padding([style::spacing::XS, style::spacing::SM])
             .on_press(message(pane, Action::Back))
-            .style(button::text),
+            .style(|theme, status| style::button::transparent(theme, status, false)),
         );
     }
     contents = contents
         .push(
             row![
-                icons::indicator(entry.icon, 20.0),
-                text(entry.name).size(18)
+                icons::indicator(entry.icon, 20.0).style(move |theme: &iced::Theme, _| {
+                    let tokens = style::UiTokens::from_theme(theme);
+                    iced::widget::svg::Style {
+                        color: Some(if on_chart {
+                            tokens.accent
+                        } else {
+                            tokens.text_secondary
+                        }),
+                    }
+                }),
+                text(entry.name)
+                    .size(style::text_size::TITLE + 2.0)
+                    .style(style::title_text)
             ]
-            .spacing(10)
+            .spacing(style::spacing::SM)
             .align_y(Alignment::Center),
         )
-        .push(text(format!("{status} · {placement}")).size(11))
-        .push(text(entry.description).size(12));
+        .push(
+            text(format!("{status} · {placement}"))
+                .size(style::text_size::SMALL)
+                .style(style::muted_text),
+        )
+        .push(
+            text(entry.description)
+                .size(style::text_size::BODY)
+                .style(style::secondary_text),
+        );
     if has_advanced(indicator) {
         contents = contents.push(
             checkbox(state.indicator_menu.advanced)
@@ -328,18 +612,24 @@ fn detail<'a>(
             chart.volume_bubble_qty_scale(),
         ),
         _ => text("This indicator has no additional settings.")
-            .size(12)
+            .size(style::text_size::BODY)
+            .style(style::secondary_text)
             .into(),
     };
-    contents = contents.push(rule::horizontal(1)).push(editor);
+    contents = contents
+        .push(rule::horizontal(1).style(style::split_ruler))
+        .push(editor);
     container(
-        scrollable(container(contents).padding(iced::padding::right(14)))
+        scrollable(container(contents).padding(iced::padding::right(style::spacing::MD + 2.0)))
             .id(state.indicator_menu.settings_scroll_id.clone())
-            .height(Length::Fill),
+            .height(Length::Fill)
+            .style(style::scroll_bar),
     )
     .id("indicator-browser-detail")
     .width(Length::Fill)
     .height(Length::Fill)
+    .padding(style::spacing::MD)
+    .style(panel_style)
     .into()
 }
 

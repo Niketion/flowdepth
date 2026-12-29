@@ -1,4 +1,5 @@
 use super::Message;
+use crate::style;
 use iced::{
     Element,
     widget::{button, container, row, svg, text, tooltip},
@@ -98,7 +99,7 @@ pub(super) fn icon(which: Icon, size: u16) -> iced::widget::Svg<'static> {
         .width(f32::from(size))
         .height(f32::from(size))
         .style(|theme: &iced::Theme, _| svg::Style {
-            color: Some(theme.palette().background.base.text),
+            color: Some(style::UiTokens::from_theme(theme).text_secondary),
         })
 }
 
@@ -146,6 +147,80 @@ pub(super) fn category(name: &str) -> Icon {
     }
 }
 
+fn action_style(theme: &iced::Theme, status: button::Status, active: bool) -> button::Style {
+    use iced::widget::button::Status;
+    let tokens = style::UiTokens::from_theme(theme);
+    let disabled = matches!(status, Status::Disabled);
+    let hovered = matches!(status, Status::Hovered | Status::Pressed);
+    button::Style {
+        text_color: if disabled {
+            tokens.text_disabled
+        } else if active {
+            tokens.accent
+        } else {
+            tokens.text_primary
+        },
+        background: Some(iced::Background::Color(if active {
+            tokens.selection_bg
+        } else if hovered {
+            tokens.accent_subtle
+        } else {
+            tokens.panel_bg
+        })),
+        border: iced::Border {
+            width: 1.0,
+            radius: style::radius::SM.into(),
+            color: if active {
+                tokens.accent
+            } else if disabled {
+                tokens.border_subtle
+            } else if hovered {
+                tokens.border_strong
+            } else {
+                tokens.border_default
+            },
+        },
+        ..Default::default()
+    }
+}
+
+fn named_style(theme: &iced::Theme, status: button::Status, active: bool) -> button::Style {
+    use iced::widget::button::Status;
+    let tokens = style::UiTokens::from_theme(theme);
+    let disabled = matches!(status, Status::Disabled);
+    let hovered = matches!(status, Status::Hovered | Status::Pressed);
+    button::Style {
+        text_color: if disabled {
+            tokens.text_disabled
+        } else if active {
+            tokens.text_primary
+        } else {
+            tokens.text_secondary
+        },
+        background: Some(iced::Background::Color(if active {
+            tokens.selection_bg
+        } else if hovered {
+            tokens.accent_subtle
+        } else {
+            tokens.elevated_bg
+        })),
+        border: iced::Border {
+            width: 1.0,
+            radius: style::radius::SM.into(),
+            color: if active {
+                tokens.accent
+            } else if disabled {
+                tokens.border_subtle
+            } else if hovered {
+                tokens.border_strong
+            } else {
+                tokens.border_default
+            },
+        },
+        ..Default::default()
+    }
+}
+
 pub(super) fn action(
     which: Icon,
     label: &'static str,
@@ -154,28 +229,45 @@ pub(super) fn action(
 ) -> Element<'static, Message> {
     let enabled = message.is_some();
     let picture = icon(which, 18).style(move |theme: &iced::Theme, _| svg::Style {
-        color: Some(if active {
-            theme.palette().warning.base.color
-        } else {
-            theme
-                .palette()
-                .background
-                .base
-                .text
-                .scale_alpha(if enabled { 1.0 } else { 0.35 })
+        color: Some({
+            let tokens = style::UiTokens::from_theme(theme);
+            if active {
+                tokens.accent
+            } else if enabled {
+                tokens.text_primary
+            } else {
+                tokens.text_disabled
+            }
         }),
     });
     tooltip(
         button(container(picture).center(32))
             .padding(0)
             .on_press_maybe(message)
-            .style(move |theme, status| crate::style::button::transparent(theme, status, active)),
-        container(text(label).size(11))
-            .padding(8)
-            .style(crate::style::tooltip),
+            .style(move |theme, status| action_style(theme, status, active)),
+        container(text(label).size(style::text_size::SMALL))
+            .padding(style::spacing::SM)
+            .style(style::tooltip),
         tooltip::Position::Bottom,
     )
     .delay(crate::widget::DEFAULT_TOOLTIP_DELAY)
+    .into()
+}
+
+pub(super) fn named_toggle(
+    which: Icon,
+    label: String,
+    message: Message,
+    active: bool,
+) -> Element<'static, Message> {
+    button(
+        row![icon(which, 16), text(label).size(style::text_size::SMALL)]
+            .spacing(style::spacing::XS)
+            .align_y(iced::Alignment::Center),
+    )
+    .padding([style::spacing::XS, style::spacing::SM])
+    .on_press(message)
+    .style(move |theme, status| named_style(theme, status, active))
     .into()
 }
 
@@ -184,13 +276,5 @@ pub(super) fn named_action(
     label: String,
     message: Message,
 ) -> Element<'static, Message> {
-    button(
-        row![icon(which, 16), text(label).size(11)]
-            .spacing(6)
-            .align_y(iced::Alignment::Center),
-    )
-    .padding([5, 7])
-    .on_press(message)
-    .style(|theme, status| crate::style::button::transparent(theme, status, false))
-    .into()
+    named_toggle(which, label, message, false)
 }

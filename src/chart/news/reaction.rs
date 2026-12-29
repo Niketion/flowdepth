@@ -1,10 +1,11 @@
 use super::{Message, NewsNetwork, read_capped};
+use crate::style;
 use data::news::reaction::{Candle, HORIZONS, Reading, Response, response};
 use iced::{
     Element, Length, Point,
     widget::{
         canvas::{self, Canvas, Frame, Path, Stroke},
-        column, row, text,
+        column, container, row, text,
     },
 };
 use std::{
@@ -260,22 +261,47 @@ pub fn summary(snapshot: &Snapshot) -> Option<String> {
         })
 }
 
+fn card_style(theme: &iced::Theme) -> container::Style {
+    let tokens = style::UiTokens::from_theme(theme);
+    container::Style {
+        text_color: Some(tokens.text_primary),
+        background: Some(iced::Background::Color(tokens.panel_bg)),
+        border: iced::Border {
+            width: 1.0,
+            radius: style::radius::SM.into(),
+            color: tokens.border_subtle,
+        },
+        ..Default::default()
+    }
+}
+
 pub fn view(snapshot: &Snapshot) -> Element<'_, Message> {
-    let mut cards = row![].spacing(8);
+    let mut cards = row![].spacing(style::spacing::SM);
     for (index, (_, label)) in HORIZONS.iter().enumerate() {
         let mut card = column![
-            text(*label).size(12),
+            text(*label)
+                .size(style::text_size::BODY)
+                .style(style::muted_text),
             reading(snapshot.response.readings[index])
         ]
-        .spacing(4)
+        .spacing(style::spacing::XS)
         .width(Length::Fill);
         if let Some(benchmark) = &snapshot.benchmark
             && let (Reading::Observed(asset), Reading::Observed(btc)) =
                 (snapshot.response.readings[index], benchmark.readings[index])
         {
-            card = card.push(text(format!("vs BTC {:+.2}pp", asset - btc)).size(10));
+            card = card.push(
+                style::mono_text(format!("vs BTC {:+.2}pp", asset - btc))
+                    .size(style::text_size::TINY)
+                    .style(style::secondary_text),
+            );
         }
-        cards = cards.push(card);
+        cards = cards.push(
+            container(card)
+                .width(Length::Fill)
+                .padding(style::spacing::SM)
+                .style(card_style),
+        );
     }
     let baseline_time =
         chrono::DateTime::from_timestamp(snapshot.response.baseline.close_ms / 1000, 0)
@@ -298,35 +324,55 @@ pub fn view(snapshot: &Snapshot) -> Element<'_, Message> {
         "USDT"
     };
     let mut body = column![
-        text(format!("{} | Binance spot", snapshot.pair)).size(12),
+        text(format!("{} | Binance spot", snapshot.pair))
+            .size(style::text_size::BODY)
+            .style(style::secondary_text),
         cards,
         Canvas::new(Plot { snapshot }).width(Length::Fill).height(145),
-        text(if snapshot.benchmark.is_some() { "Asset return (color) | BTC return (gray)" } else { "Asset return since publication baseline" }).size(10),
-        text(format!("Baseline {:.6} {quote} | {baseline_time} local", snapshot.response.baseline.price)).size(11),
-        text(format!("Sampled at {sampled_time} local")).size(10),
-        text("Closed 1m candles; baseline up to 1m before publication. Movement in this window does not establish causation.").size(11),
-    ].spacing(8);
+        text(if snapshot.benchmark.is_some() { "Asset return (color) | BTC return (gray)" } else { "Asset return since publication baseline" })
+            .size(style::text_size::TINY)
+            .style(style::muted_text),
+        style::mono_text(format!("Baseline {:.6} {quote} | {baseline_time} local", snapshot.response.baseline.price))
+            .size(style::text_size::SMALL)
+            .style(style::secondary_text),
+        style::mono_text(format!("Sampled at {sampled_time} local"))
+            .size(style::text_size::TINY)
+            .style(style::muted_text),
+        text("Closed 1m candles; baseline up to 1m before publication. Movement in this window does not establish causation.")
+            .size(style::text_size::SMALL)
+            .style(style::muted_text),
+    ].spacing(style::spacing::SM);
     if let Some(error) = &snapshot.benchmark_error {
-        body = body.push(text(format!("BTC comparison unavailable: {error}")).size(11));
+        body = body.push(
+            text(format!("BTC comparison unavailable: {error}"))
+                .size(style::text_size::SMALL)
+                .style(style::secondary_text),
+        );
     }
     body.into()
 }
 
 fn reading(value: Reading) -> iced::widget::Text<'static> {
-    let label = match value {
-        Reading::Observed(value) => format!("{value:+.2}%"),
-        Reading::Pending => "Awaiting".into(),
-        Reading::Missing => "No data".into(),
-    };
-    text(label)
-        .size(15)
-        .style(move |theme: &iced::Theme| iced::widget::text::Style {
-            color: Some(match value {
-                Reading::Observed(value) if value > 0.0 => theme.palette().success.base.color,
-                Reading::Observed(value) if value < 0.0 => theme.palette().danger.base.color,
-                _ => theme.palette().background.base.text,
-            }),
-        })
+    match value {
+        Reading::Observed(value) => {
+            style::mono_text(format!("{value:+.2}%"))
+                .size(15)
+                .style(move |theme: &iced::Theme| {
+                    let tokens = style::UiTokens::from_theme(theme);
+                    iced::widget::text::Style {
+                        color: Some(if value > 0.0 {
+                            tokens.positive
+                        } else if value < 0.0 {
+                            tokens.negative
+                        } else {
+                            tokens.text_primary
+                        }),
+                    }
+                })
+        }
+        Reading::Pending => text("Awaiting").size(15).style(style::muted_text),
+        Reading::Missing => text("No data").size(15).style(style::muted_text),
+    }
 }
 
 struct Plot<'a> {
@@ -342,6 +388,7 @@ impl canvas::Program<Message> for Plot<'_> {
         bounds: iced::Rectangle,
         _: iced::mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
+        let tokens = style::UiTokens::from_theme(theme);
         let mut frame = Frame::new(renderer, bounds.size());
         if bounds.width < 80.0 || bounds.height < 60.0 {
             return vec![frame.into_geometry()];
@@ -365,7 +412,7 @@ impl canvas::Program<Message> for Plot<'_> {
                 top + ((high - value) / (high - low)) as f32 * height,
             )
         };
-        let muted = theme.palette().background.base.text.scale_alpha(0.5);
+        let muted = tokens.text_muted.scale_alpha(0.6);
         frame.stroke(
             &Path::line(point(0.0, 0.0), point(end, 0.0)),
             Stroke::default().with_color(muted).with_width(1.0),
@@ -375,9 +422,9 @@ impl canvas::Program<Message> for Plot<'_> {
             (
                 asset.as_slice(),
                 if asset.last().is_some_and(|p| p.1 < 0.0) {
-                    theme.palette().danger.base.color
+                    tokens.negative
                 } else {
-                    theme.palette().success.base.color
+                    tokens.positive
                 },
                 1.8,
             ),
@@ -415,7 +462,7 @@ impl canvas::Program<Message> for Plot<'_> {
             frame.fill_text(canvas::Text {
                 content,
                 position,
-                color: theme.palette().background.base.text,
+                color: tokens.text_primary,
                 size: iced::Pixels(10.0),
                 ..Default::default()
             });

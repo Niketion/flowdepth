@@ -2,6 +2,7 @@ mod reaction;
 mod visual;
 use visual::Icon as NewsIcon;
 
+use crate::style;
 use crate::widget::pick_list;
 use data::news::{Article, Config, asset_filter, classify, evidence};
 use iced::{
@@ -500,9 +501,6 @@ impl NewsTracker {
     }
 
     fn view_at(&self, width: f32, height: f32) -> Element<'_, Message> {
-        let palette_text = |theme: &iced::Theme| iced::widget::text::Style {
-            color: Some(theme.palette().background.weak.text),
-        };
         let healthy = self.sources.iter().filter(|s| s.healthy).count();
         let configured = self.sources.iter().filter(|s| s.configured).count();
         let health = if self.fetched.is_none() {
@@ -519,7 +517,8 @@ impl NewsTracker {
             } else {
                 "Auto 120s"
             })
-            .size(11),
+            .size(style::text_size::SMALL)
+            .style(style::secondary_text),
             visual::action(
                 NewsIcon::Refresh,
                 "Refresh news",
@@ -541,24 +540,36 @@ impl NewsTracker {
                 self.paused
             ),
         ]
-        .spacing(6)
+        .spacing(style::spacing::XXS)
         .align_y(iced::Alignment::Center);
-        let controls = row![
-            transport,
-            visual::named_action(NewsIcon::News, health, Message::ToggleSources)
-        ]
-        .spacing(8)
-        .align_y(iced::Alignment::Center)
-        .wrap();
+        let controls = container(
+            row![
+                transport,
+                visual::named_toggle(
+                    NewsIcon::News,
+                    health,
+                    Message::ToggleSources,
+                    self.sources_open
+                )
+            ]
+            .spacing(style::spacing::SM)
+            .align_y(iced::Alignment::Center)
+            .wrap(),
+        )
+        .padding([style::spacing::XS, style::spacing::SM])
+        .width(Length::Fill)
+        .style(elevated_panel_style);
         let selected = self
             .selected
             .as_ref()
             .and_then(|url| self.articles.iter().find(|a| &a.url == url));
-        let mut body = column![controls].spacing(8);
+        let mut body = column![controls].spacing(style::spacing::SM);
         if self.sources_open {
             let mut panel = column![
                 row![
-                    text("News sources").size(16),
+                    text("News sources")
+                        .size(style::text_size::TITLE)
+                        .style(style::title_text),
                     visual::action(
                         NewsIcon::Back,
                         "Back to news feed",
@@ -566,9 +577,10 @@ impl NewsTracker {
                         false
                     )
                 ]
-                .spacing(8)
+                .spacing(style::spacing::SM)
+                .align_y(iced::Alignment::Center)
             ]
-            .spacing(12);
+            .spacing(style::spacing::SM);
             for source in &self.sources {
                 let success = source
                     .last_success
@@ -579,24 +591,61 @@ impl NewsTracker {
                             .to_string()
                     })
                     .unwrap_or("none yet".into());
+                let state = if source.configured {
+                    Some(source.healthy)
+                } else {
+                    None
+                };
+                let pill_label = match state {
+                    Some(true) => "Healthy",
+                    Some(false) => "Unavailable",
+                    None => "Not configured",
+                };
                 panel = panel.push(
-                    column![
-                        row![
-                            visual::icon(NewsIcon::News, 18),
-                            text(&source.name).size(14)
+                    container(
+                        column![
+                            row![
+                                visual::icon(NewsIcon::News, 18),
+                                text(&source.name)
+                                    .size(style::text_size::SECTION)
+                                    .style(style::title_text),
+                                iced::widget::space::horizontal(),
+                                pill(pill_label.into(), state)
+                            ]
+                            .spacing(style::spacing::SM)
+                            .align_y(iced::Alignment::Center),
+                            text(&source.status)
+                                .size(style::text_size::BODY)
+                                .style(style::secondary_text),
+                            style::mono_text(format!("Last success: {success}"))
+                                .size(style::text_size::SMALL)
+                                .style(style::muted_text)
                         ]
-                        .spacing(6)
-                        .align_y(iced::Alignment::Center),
-                        text(&source.status).size(12),
-                        text(format!("Last success: {success}")).size(11)
-                    ]
-                    .spacing(4),
+                        .spacing(style::spacing::XS),
+                    )
+                    .padding(style::spacing::SM)
+                    .width(Length::Fill)
+                    .style(card_style),
                 );
             }
             if self.sources.is_empty() {
-                panel = panel.push(text("Contacting publishers..."));
+                panel = panel.push(
+                    text("Contacting publishers...")
+                        .size(style::text_size::BODY)
+                        .style(style::muted_text),
+                );
             }
-            body = body.push(scrollable(panel).height(Length::Fill));
+            body = body.push(
+                container(
+                    scrollable(panel)
+                        .height(Length::Fill)
+                        .style(style::scroll_bar),
+                )
+                .padding(style::spacing::SM)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .style(elevated_panel_style),
+            );
         } else if let Some(article) = selected
             && (width < 760.0 || height < 420.0)
         {
@@ -607,7 +656,9 @@ impl NewsTracker {
                     .height(32)
                     .align_y(iced::Alignment::Center),
                 text_input("Search headlines or topics", &self.config.search)
-                    .on_input(Message::Search),
+                    .on_input(Message::Search)
+                    .padding([style::spacing::XS, style::spacing::SM])
+                    .style(text_input_style),
                 visual::action(
                     NewsIcon::Filter,
                     "Show or hide news filters",
@@ -621,7 +672,8 @@ impl NewsTracker {
                     false
                 )
             ]
-            .spacing(6);
+            .spacing(style::spacing::XS)
+            .align_y(iced::Alignment::Center);
             body = body.push(search);
             if self.filters_open {
                 let mut sources = vec!["All sources".to_string()];
@@ -654,12 +706,19 @@ impl NewsTracker {
                     24 => "24 hours",
                     _ => "7 days",
                 };
-                let mut assets = row![].spacing(6);
+                let mut assets = row![].spacing(style::spacing::XS);
                 let selected_assets = asset_filter(&self.config.assets);
                 for symbol in ["BTC", "ETH", "SOL", "LINK"] {
                     let active = selected_assets.iter().any(|s| s == symbol);
                     let selection_mark: Element<'_, Message> = if active {
-                        visual::icon(NewsIcon::Check, 12).into()
+                        visual::icon(NewsIcon::Check, 12)
+                            .style(|theme: &iced::Theme, _| {
+                                let tokens = style::UiTokens::from_theme(theme);
+                                iced::widget::svg::Style {
+                                    color: Some(tokens.accent),
+                                }
+                            })
+                            .into()
                     } else {
                         iced::widget::space().width(12).into()
                     };
@@ -667,31 +726,33 @@ impl NewsTracker {
                         button(
                             row![
                                 visual::asset(symbol, 20),
-                                text(symbol).size(11),
+                                text(symbol).size(style::text_size::SMALL),
                                 selection_mark
                             ]
-                            .spacing(5)
+                            .spacing(style::spacing::XS)
                             .align_y(iced::Alignment::Center),
                         )
-                        .padding([5, 6])
+                        .padding([style::spacing::XS, style::spacing::SM - 2.0])
                         .on_press(Message::AssetToggled(symbol.into()))
-                        .style(move |theme, status| {
-                            crate::style::button::transparent(theme, status, active)
-                        }),
+                        .style(move |theme, status| filter_chip_style(theme, status, active)),
                     );
                 }
                 let filters = column![
                     text_input("Watchlist: BTC, Ethereum, SOLUSDT...", &self.config.assets)
-                        .on_input(Message::Assets),
+                        .on_input(Message::Assets)
+                        .padding([style::spacing::XS, style::spacing::SM])
+                        .style(text_input_style),
                     assets.wrap(),
                     row![
                         pick_list(sources, Some(source), Message::Source).width(Length::Fill),
                         pick_list(categories, Some(category), Message::Category)
                             .width(Length::Fill)
                     ]
-                    .spacing(6),
+                    .spacing(style::spacing::XS),
                     row![
-                        text("Relevance >=").size(12),
+                        text("Relevance >=")
+                            .size(style::text_size::BODY)
+                            .style(style::secondary_text),
                         pick_list(
                             [0, 25, 50, 75, 90],
                             Some(self.config.min_impact),
@@ -703,7 +764,7 @@ impl NewsTracker {
                             Message::Period
                         )
                     ]
-                    .spacing(6)
+                    .spacing(style::spacing::XS)
                     .align_y(iced::Alignment::Center),
                     checkbox(self.config.sort_by_impact)
                         .label("Highest relevance first")
@@ -715,9 +776,16 @@ impl NewsTracker {
                         .label("Expanded rows")
                         .on_toggle(Message::Comfortable),
                 ]
-                .spacing(6);
+                .spacing(style::spacing::SM);
                 body = body.push(
-                    scrollable(filters).height(Length::Fixed((height * 0.35).clamp(70.0, 185.0))),
+                    container(
+                        scrollable(filters)
+                            .height(Length::Fixed((height * 0.35).clamp(70.0, 185.0)))
+                            .style(style::scroll_bar),
+                    )
+                    .padding(style::spacing::SM)
+                    .width(Length::Fill)
+                    .style(elevated_panel_style),
                 );
             }
             let mut visible: Vec<_> = self
@@ -742,19 +810,21 @@ impl NewsTracker {
                     "{} events | Local time | Relevance 0-100",
                     visible.len()
                 ))
-                .size(11)
-                .style(palette_text)
+                .size(style::text_size::SMALL)
+                .style(style::muted_text)
             ]
-            .spacing(8);
+            .spacing(style::spacing::SM)
+            .align_y(iced::Alignment::Center);
             if !self.pending.is_empty() {
-                info = info.push(visual::named_action(
+                info = info.push(visual::named_toggle(
                     NewsIcon::New,
                     format!("{} new", self.pending.len()),
                     Message::RevealNew,
+                    true,
                 ));
             }
             body = body.push(info);
-            let mut tape = column![].spacing(4);
+            let mut tape = column![].spacing(style::spacing::XS);
             let count = visible.len();
             for article in visible {
                 let timestamp = chrono::DateTime::from_timestamp(article.published, 0)
@@ -835,45 +905,47 @@ impl NewsTracker {
                         BadgeKind::Neutral,
                     ));
                 }
+                let is_selected = self.selected.as_ref() == Some(&article.url);
                 let headline: Element<_> = row![
-                    container(
-                        column![text("REL").size(9), relevance(article.impact)]
-                            .spacing(3)
-                            .align_x(iced::Alignment::Center)
-                    )
-                    .width(38)
-                    .padding([5, 0]),
+                    relevance_chip(article.impact),
                     column![
-                        text(&article.title).size(if self.config.comfortable { 14 } else { 13 }),
+                        text(&article.title)
+                            .size(if self.config.comfortable {
+                                style::text_size::SECTION
+                            } else {
+                                style::text_size::EMPHASIS
+                            })
+                            .style(style::title_text),
                         badges.wrap(),
                         row![
                             visual::icon(NewsIcon::Clock, 11),
-                            text(timestamp)
-                                .size(10)
-                                .font(crate::style::AZERET_MONO)
-                                .style(palette_text)
+                            style::mono_text(timestamp)
+                                .size(style::text_size::TINY)
+                                .style(style::muted_text)
                         ]
-                        .spacing(4)
+                        .spacing(style::spacing::XXS)
                         .align_y(iced::Alignment::Center)
                     ]
-                    .spacing(if self.config.comfortable { 6 } else { 4 })
+                    .spacing(if self.config.comfortable {
+                        style::spacing::XS + 2.0
+                    } else {
+                        style::spacing::XS
+                    })
                     .width(Length::Fill)
                 ]
-                .spacing(8)
+                .spacing(style::spacing::SM)
                 .align_y(iced::Alignment::Start)
                 .into();
                 tape = tape.push(
                     button(headline)
-                        .padding(if self.config.comfortable { 9 } else { 6 })
+                        .padding(if self.config.comfortable {
+                            [style::spacing::SM, style::spacing::SM]
+                        } else {
+                            [style::spacing::XS, style::spacing::SM]
+                        })
                         .width(Length::Fill)
                         .on_press(Message::Select(article.url.clone()))
-                        .style(move |theme, status| {
-                            crate::style::button::transparent(
-                                theme,
-                                status,
-                                self.selected.as_ref() == Some(&article.url),
-                            )
-                        }),
+                        .style(move |theme, status| headline_style(theme, status, is_selected)),
                 );
             }
             if count == 0 {
@@ -887,58 +959,91 @@ impl NewsTracker {
                     "No events match these filters."
                 };
                 tape = tape.push(
-                    column![
-                        text(message).size(13),
-                        visual::named_action(
-                            NewsIcon::Reset,
-                            "Reset filters".into(),
-                            Message::ResetFilters
-                        )
-                    ]
-                    .spacing(8),
+                    container(
+                        column![
+                            text(message)
+                                .size(style::text_size::EMPHASIS)
+                                .style(style::secondary_text),
+                            visual::named_action(
+                                NewsIcon::Reset,
+                                "Reset filters".into(),
+                                Message::ResetFilters
+                            )
+                        ]
+                        .spacing(style::spacing::SM)
+                        .align_x(iced::Alignment::Center),
+                    )
+                    .padding(style::spacing::LG)
+                    .width(Length::Fill)
+                    .align_x(iced::Alignment::Center)
+                    .style(card_style),
                 );
             }
             let list: Element<_> = scrollable(tape)
                 .id(self.scroll_id.clone())
                 .on_scroll(|viewport| Message::Scrolled(viewport.relative_offset().y > 0.01))
                 .height(Length::Fill)
+                .style(style::scroll_bar)
                 .into();
             if let Some(article) = selected {
                 body = body.push(
                     row![
-                        container(list).width(Length::FillPortion(3)),
+                        container(list)
+                            .width(Length::FillPortion(3))
+                            .height(Length::Fill)
+                            .padding(style::spacing::SM)
+                            .style(elevated_panel_style),
                         self.detail(article).width(Length::FillPortion(2))
                     ]
-                    .spacing(10)
+                    .spacing(style::spacing::SM)
                     .height(Length::Fill),
                 );
             } else {
-                body = body.push(list);
+                body = body.push(
+                    container(list)
+                        .padding(style::spacing::SM)
+                        .width(Length::Fill)
+                        .height(Length::Fill)
+                        .style(elevated_panel_style),
+                );
             }
         }
         if let Some(error) = &self.link_error {
-            body = body.push(text(error).size(11));
+            body = body.push(text(error).size(style::text_size::SMALL).style(
+                |theme: &iced::Theme| {
+                    let tokens = style::UiTokens::from_theme(theme);
+                    iced::widget::text::Style {
+                        color: Some(tokens.negative),
+                    }
+                },
+            ));
         }
         container(body)
-            .padding(10)
+            .padding(style::spacing::MD)
             .width(Length::Fill)
             .height(Length::Fill)
+            .style(root_style)
             .into()
     }
 
     fn detail<'a>(&'a self, article: &'a Article) -> iced::widget::Container<'a, Message> {
         let mut content = column![
-            text(&article.title).size(16),
+            text(&article.title)
+                .size(style::text_size::TITLE)
+                .style(style::title_text),
             row![
-                relevance(article.impact),
-                text(format!("Relevance | {}", article.category)).size(12),
+                relevance_chip(article.impact),
+                text(format!("Relevance | {}", article.category))
+                    .size(style::text_size::BODY)
+                    .style(style::secondary_text),
                 visual::named_action(
                     NewsIcon::Link,
                     "Source".into(),
                     Message::Open(article.url.clone())
                 )
             ]
-            .spacing(8),
+            .spacing(style::spacing::SM)
+            .align_y(iced::Alignment::Center),
             text(if article.assets.is_empty() {
                 evidence(&article.title).to_string()
             } else {
@@ -948,9 +1053,10 @@ impl NewsTracker {
                     evidence(&article.title)
                 )
             })
-            .size(12),
+            .size(style::text_size::BODY)
+            .style(style::secondary_text),
         ]
-        .spacing(10);
+        .spacing(style::spacing::SM);
         let mut assets = vec!["BTC".to_string(), "ETH".to_string(), "SOL".to_string()];
         assets.extend(article.assets.iter().cloned());
         assets.push(self.reaction_asset.clone());
@@ -958,7 +1064,9 @@ impl NewsTracker {
         assets.dedup();
         content = content.push(
             column![
-                text("Observed market response").size(14),
+                text("Observed market response")
+                    .size(style::text_size::SECTION)
+                    .style(style::title_text),
                 row![
                     pick_list(
                         assets,
@@ -973,25 +1081,58 @@ impl NewsTracker {
                         false
                     )
                 ]
-                .spacing(8),
+                .spacing(style::spacing::SM)
+                .align_y(iced::Alignment::Center),
             ]
-            .spacing(6),
+            .spacing(style::spacing::XS + 2.0),
         );
         if !article.assets.contains(&self.reaction_asset) {
-            content =
-                content.push(text("Comparison asset; not identified in this headline.").size(11));
+            content = content.push(
+                text("Comparison asset; not identified in this headline.")
+                    .size(style::text_size::SMALL)
+                    .style(style::muted_text),
+            );
         }
         content = match &self.reaction_state {
-            reaction::State::Idle | reaction::State::Loading => {
-                content.push(text("Loading historical prices...").size(12))
+            reaction::State::Idle | reaction::State::Loading => content.push(
+                text("Loading historical prices...")
+                    .size(style::text_size::BODY)
+                    .style(style::secondary_text),
+            ),
+            reaction::State::Failed(error) => {
+                content.push(text(error).size(style::text_size::BODY).style(
+                    |theme: &iced::Theme| {
+                        let tokens = style::UiTokens::from_theme(theme);
+                        iced::widget::text::Style {
+                            color: Some(tokens.negative),
+                        }
+                    },
+                ))
             }
-            reaction::State::Failed(error) => content.push(text(error).size(12)),
             reaction::State::Ready(snapshot) => content.push(reaction::view(snapshot)),
         };
-        content = content.push(text("About the relevance score").size(12)).push(text(&article.reason).size(12)).push(text("Editorial relevance is separate from observed returns and does not express a probability.").size(11));
+        content = content
+            .push(
+                text("About the relevance score")
+                    .size(style::text_size::BODY)
+                    .style(style::title_text),
+            )
+            .push(
+                text(&article.reason)
+                    .size(style::text_size::BODY)
+                    .style(style::secondary_text),
+            )
+            .push(
+                text("Editorial relevance is separate from observed returns and does not express a probability.")
+                    .size(style::text_size::SMALL)
+                    .style(style::muted_text),
+            );
         if self.stale(article) {
-            content =
-                content.push(text("Source unavailable; this headline may be stale.").size(12));
+            content = content.push(
+                text("Source unavailable; this headline may be stale.")
+                    .size(style::text_size::BODY)
+                    .style(style::stale_text),
+            );
         }
         for related in self
             .articles
@@ -1011,14 +1152,217 @@ impl NewsTracker {
         container(
             column![
                 visual::named_action(NewsIcon::Back, "Back to feed".into(), Message::CloseDetail),
-                scrollable(content).height(Length::Fill)
+                scrollable(content)
+                    .height(Length::Fill)
+                    .style(style::scroll_bar)
             ]
-            .spacing(10)
+            .spacing(style::spacing::SM)
             .height(Length::Fill),
         )
-        .padding(10)
+        .padding(style::spacing::MD)
         .height(Length::Fill)
+        .style(elevated_panel_style)
     }
+}
+
+fn root_style(theme: &iced::Theme) -> container::Style {
+    let tokens = style::UiTokens::from_theme(theme);
+    container::Style {
+        text_color: Some(tokens.text_primary),
+        background: Some(iced::Background::Color(tokens.panel_bg)),
+        ..Default::default()
+    }
+}
+
+fn elevated_panel_style(theme: &iced::Theme) -> container::Style {
+    let tokens = style::UiTokens::from_theme(theme);
+    container::Style {
+        text_color: Some(tokens.text_primary),
+        background: Some(iced::Background::Color(tokens.elevated_bg)),
+        border: iced::Border {
+            width: 1.0,
+            radius: style::radius::MD.into(),
+            color: tokens.border_default,
+        },
+        ..Default::default()
+    }
+}
+
+fn card_style(theme: &iced::Theme) -> container::Style {
+    let tokens = style::UiTokens::from_theme(theme);
+    container::Style {
+        text_color: Some(tokens.text_primary),
+        background: Some(iced::Background::Color(tokens.panel_bg)),
+        border: iced::Border {
+            width: 1.0,
+            radius: style::radius::SM.into(),
+            color: tokens.border_subtle,
+        },
+        ..Default::default()
+    }
+}
+
+fn headline_style(theme: &iced::Theme, status: button::Status, selected: bool) -> button::Style {
+    use iced::widget::button::Status;
+    let tokens = style::UiTokens::from_theme(theme);
+    let disabled = matches!(status, Status::Disabled);
+    let hovered = matches!(status, Status::Hovered | Status::Pressed);
+    button::Style {
+        text_color: if disabled {
+            tokens.text_disabled
+        } else {
+            tokens.text_primary
+        },
+        background: Some(iced::Background::Color(if selected {
+            tokens.selection_bg
+        } else if hovered {
+            tokens.accent_subtle
+        } else {
+            tokens.panel_bg
+        })),
+        border: iced::Border {
+            width: 1.0,
+            radius: style::radius::MD.into(),
+            color: if selected {
+                tokens.accent
+            } else if disabled {
+                tokens.border_subtle
+            } else if hovered {
+                tokens.border_strong
+            } else {
+                tokens.border_subtle
+            },
+        },
+        ..Default::default()
+    }
+}
+
+fn filter_chip_style(theme: &iced::Theme, status: button::Status, active: bool) -> button::Style {
+    use iced::widget::button::Status;
+    let tokens = style::UiTokens::from_theme(theme);
+    let disabled = matches!(status, Status::Disabled);
+    let hovered = matches!(status, Status::Hovered | Status::Pressed);
+    button::Style {
+        text_color: if disabled {
+            tokens.text_disabled
+        } else if active {
+            tokens.text_primary
+        } else {
+            tokens.text_secondary
+        },
+        background: Some(iced::Background::Color(if active {
+            tokens.selection_bg
+        } else if hovered {
+            tokens.accent_subtle
+        } else {
+            tokens.panel_bg
+        })),
+        border: iced::Border {
+            width: 1.0,
+            radius: style::radius::SM.into(),
+            color: if active {
+                tokens.accent
+            } else if disabled {
+                tokens.border_subtle
+            } else if hovered {
+                tokens.border_strong
+            } else {
+                tokens.border_default
+            },
+        },
+        ..Default::default()
+    }
+}
+
+fn text_input_style(
+    theme: &iced::Theme,
+    status: iced::widget::text_input::Status,
+) -> iced::widget::text_input::Style {
+    use iced::widget::text_input::Status;
+    let tokens = style::UiTokens::from_theme(theme);
+    let (background, border) = match status {
+        Status::Focused { .. } => (tokens.input_bg, tokens.accent),
+        Status::Hovered => (tokens.input_bg, tokens.border_strong),
+        Status::Disabled => (tokens.panel_bg, tokens.border_subtle),
+        Status::Active => (tokens.input_bg, tokens.border_default),
+    };
+    iced::widget::text_input::Style {
+        background: background.into(),
+        border: iced::Border {
+            width: 1.0,
+            radius: style::radius::SM.into(),
+            color: border,
+        },
+        placeholder: tokens.text_muted,
+        value: tokens.text_primary,
+        selection: tokens.selection_bg,
+    }
+}
+
+fn pill(label: String, state: Option<bool>) -> Element<'static, Message> {
+    container(text(label).size(style::text_size::TINY))
+        .padding([style::spacing::XXS, style::spacing::XS + 1.0])
+        .style(move |theme: &iced::Theme| {
+            let tokens = style::UiTokens::from_theme(theme);
+            let (color, background) = match state {
+                Some(true) => (tokens.positive, tokens.positive_subtle),
+                Some(false) => (tokens.negative, tokens.negative_subtle),
+                None => (tokens.text_secondary, tokens.elevated_bg),
+            };
+            container::Style {
+                text_color: Some(color),
+                background: Some(iced::Background::Color(background)),
+                border: iced::Border {
+                    width: 1.0,
+                    radius: style::radius::SM.into(),
+                    color: color.scale_alpha(0.55),
+                },
+                ..Default::default()
+            }
+        })
+        .into()
+}
+
+fn relevance_chip(score: u8) -> Element<'static, Message> {
+    let highlighted = score >= 75;
+    container(
+        column![
+            text("REL")
+                .size(style::text_size::TINY)
+                .style(style::muted_text),
+            relevance(score)
+        ]
+        .spacing(style::spacing::XXS)
+        .align_x(iced::Alignment::Center),
+    )
+    .width(40)
+    .padding([style::spacing::XS, style::spacing::XXS])
+    .style(move |theme: &iced::Theme| {
+        let tokens = style::UiTokens::from_theme(theme);
+        container::Style {
+            text_color: Some(if highlighted {
+                tokens.highlight
+            } else {
+                tokens.text_primary
+            }),
+            background: Some(iced::Background::Color(if highlighted {
+                tokens.highlight_subtle
+            } else {
+                tokens.panel_bg
+            })),
+            border: iced::Border {
+                width: 1.0,
+                radius: style::radius::SM.into(),
+                color: if highlighted {
+                    tokens.highlight.scale_alpha(0.55)
+                } else {
+                    tokens.border_subtle
+                },
+            },
+            ..Default::default()
+        }
+    })
+    .into()
 }
 
 #[derive(Clone, Copy)]
@@ -1032,13 +1376,15 @@ enum BadgeKind {
 }
 
 fn badge_color(theme: &iced::Theme, kind: BadgeKind) -> iced::Color {
-    let palette = theme.palette();
+    let tokens = style::UiTokens::from_theme(theme);
     match kind {
-        BadgeKind::Warning => palette.warning.base.color,
-        BadgeKind::Response(value) if value > 0.0 => palette.success.base.color,
-        BadgeKind::Response(value) if value < 0.0 => palette.danger.base.color,
-        BadgeKind::Category => palette.background.weak.text,
-        _ => palette.background.base.text,
+        BadgeKind::Warning => tokens.highlight,
+        BadgeKind::Response(value) if value > 0.0 => tokens.positive,
+        BadgeKind::Response(value) if value < 0.0 => tokens.negative,
+        BadgeKind::Response(_) => tokens.text_secondary,
+        BadgeKind::Asset => tokens.accent,
+        BadgeKind::Source => tokens.text_primary,
+        BadgeKind::Category | BadgeKind::Neutral => tokens.text_secondary,
     }
 }
 
@@ -1062,21 +1408,46 @@ fn badge(label: String, kind: BadgeKind) -> Element<'static, Message> {
                 .into()
         }
     };
+    let label_widget = if matches!(kind, BadgeKind::Response(_)) {
+        style::mono_text(label).size(style::text_size::TINY)
+    } else {
+        text(label).size(style::text_size::TINY)
+    };
     container(
-        row![picture, text(label).size(10)]
-            .spacing(4)
-            .align_y(iced::Alignment::Center),
+        row![
+            picture,
+            label_widget.style(move |theme: &iced::Theme| iced::widget::text::Style {
+                color: Some(badge_color(theme, kind)),
+            })
+        ]
+        .spacing(style::spacing::XXS)
+        .align_y(iced::Alignment::Center),
     )
-    .padding([3, 5])
+    .padding([style::spacing::XXS, style::spacing::XS + 1.0])
     .style(move |theme: &iced::Theme| {
+        let tokens = style::UiTokens::from_theme(theme);
         let color = badge_color(theme, kind);
-        iced::widget::container::Style {
+        let (background, border) = match kind {
+            BadgeKind::Response(value) if value > 0.0 => {
+                (tokens.positive_subtle, tokens.positive.scale_alpha(0.55))
+            }
+            BadgeKind::Response(value) if value < 0.0 => {
+                (tokens.negative_subtle, tokens.negative.scale_alpha(0.55))
+            }
+            BadgeKind::Response(_) => (tokens.elevated_bg, tokens.border_subtle),
+            BadgeKind::Warning => (tokens.highlight_subtle, tokens.highlight.scale_alpha(0.55)),
+            BadgeKind::Asset => (tokens.accent_subtle, tokens.accent.scale_alpha(0.35)),
+            BadgeKind::Category | BadgeKind::Neutral | BadgeKind::Source => {
+                (tokens.elevated_bg, tokens.border_subtle)
+            }
+        };
+        container::Style {
             text_color: Some(color),
-            background: matches!(kind, BadgeKind::Response(_) | BadgeKind::Warning)
-                .then_some(color.scale_alpha(0.14).into()),
+            background: Some(iced::Background::Color(background)),
             border: iced::Border {
-                radius: 5.0.into(),
-                ..Default::default()
+                width: 1.0,
+                radius: style::radius::SM.into(),
+                color: border,
             },
             ..Default::default()
         }
@@ -1085,15 +1456,17 @@ fn badge(label: String, kind: BadgeKind) -> Element<'static, Message> {
 }
 
 fn relevance(score: u8) -> iced::widget::Text<'static> {
-    text(format!("{score}"))
-        .size(12)
-        .font(crate::style::AZERET_MONO)
-        .style(move |theme: &iced::Theme| iced::widget::text::Style {
-            color: Some(if score >= 75 {
-                theme.palette().warning.base.color
-            } else {
-                theme.palette().background.base.text
-            }),
+    style::mono_text(format!("{score}"))
+        .size(style::text_size::BODY)
+        .style(move |theme: &iced::Theme| {
+            let tokens = style::UiTokens::from_theme(theme);
+            iced::widget::text::Style {
+                color: Some(if score >= 75 {
+                    tokens.highlight
+                } else {
+                    tokens.text_primary
+                }),
+            }
         })
 }
 

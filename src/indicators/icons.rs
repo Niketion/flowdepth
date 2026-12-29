@@ -1,3 +1,4 @@
+use crate::style;
 use data::chart::indicator::catalog::Icon;
 use iced::{Theme, widget::svg};
 pub(super) fn glyph(bytes: &'static [u8], size: f32) -> svg::Svg<'static> {
@@ -5,7 +6,7 @@ pub(super) fn glyph(bytes: &'static [u8], size: f32) -> svg::Svg<'static> {
         .width(size)
         .height(size)
         .style(|theme: &Theme, _| svg::Style {
-            color: Some(theme.palette().background.base.text),
+            color: Some(style::UiTokens::from_theme(theme).text_secondary),
         })
 }
 pub(super) fn indicator(icon: Icon, size: f32) -> svg::Svg<'static> {
