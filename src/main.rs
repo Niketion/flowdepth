@@ -1174,21 +1174,29 @@ impl Flowsurface {
                             .map(Message::DebugTerminal),
                     )
                     .height(Length::FillPortion(2))
-                    .width(Length::Fill);
-                    column![
-                        container(workspace_row)
-                            .width(Length::Fill)
-                            .height(Length::FillPortion(5)),
-                        iced::widget::rule::horizontal(2).style(style::split_ruler),
-                        debug_panel,
-                    ]
+                    .width(Length::Fill)
+                    .clip(true);
+                    container(
+                        column![
+                            container(workspace_row)
+                                .width(Length::Fill)
+                                .height(Length::FillPortion(5))
+                                .clip(true),
+                            iced::widget::rule::horizontal(2).style(style::split_ruler),
+                            debug_panel,
+                        ]
+                        .width(Length::Fill)
+                        .height(Length::Fill),
+                    )
                     .width(Length::Fill)
                     .height(Length::Fill)
+                    .clip(true)
                     .into()
                 } else {
                     container(workspace_row)
                         .width(Length::Fill)
                         .height(Length::Fill)
+                        .clip(true)
                         .into()
                 };
 

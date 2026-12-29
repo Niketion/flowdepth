@@ -7,7 +7,7 @@ use crate::{
 use exchange::TickerInfo;
 use iced::{
     Alignment, Element, Length,
-    widget::{button, container, pane_grid, responsive, row, text, tooltip},
+    widget::{button, container, pane_grid, responsive, row, space, text, tooltip},
 };
 
 use super::{Content, Event, Message, State};
@@ -162,12 +162,16 @@ impl State {
                     })
                     .into()
             };
-            row![self.view_gex_header(id, size.width), controls]
-                .spacing(6)
-                .padding([0, 4])
-                .align_y(Alignment::Center)
-                .height(28)
-                .into()
+            row![
+                self.view_gex_header(id, size.width),
+                space::horizontal(),
+                controls
+            ]
+            .spacing(6)
+            .padding([0, 4])
+            .align_y(Alignment::Center)
+            .height(28)
+            .into()
         }))
         .height(28)
         .width(Length::Fill)
@@ -197,31 +201,22 @@ impl State {
         } else {
             "XAU/XAUT"
         };
-        let (full_label, short_label) = if let Some(reference) = reference {
+        let reference_labels = reference.map(|reference| {
             let (symbol, _) = reference.ticker.display_symbol_and_type();
-            (
-                format!("Liquidity · {} · {symbol}", reference.exchange()),
-                symbol.to_string(),
-            )
-        } else if required {
-            (
-                format!("Required · select {target} market"),
-                format!("! {target}"),
-            )
-        } else {
-            (
-                "Choose liquidity market".to_string(),
-                "+ Liquidity".to_string(),
-            )
-        };
-        let label = if width >= 760.0 {
-            full_label.clone()
-        } else if width >= 370.0 {
-            format!("Liquidity · {short_label}")
-        } else if width >= 220.0 {
-            short_label
-        } else {
-            "Liq".to_string()
+            (reference.exchange().to_string(), symbol.to_string())
+        });
+        let label = liquidity_header_label(
+            width,
+            reference_labels
+                .as_ref()
+                .map(|(exchange, symbol)| (exchange.as_str(), symbol.as_str())),
+            required,
+            target,
+        );
+        let full_label = match &reference_labels {
+            Some((exchange, symbol)) => format!("Liquidity · {exchange} · {symbol}"),
+            None if required => format!("Required · select {target} market"),
+            None => "Choose liquidity market".to_string(),
         };
         let reference_button = button(
             container(
@@ -229,10 +224,10 @@ impl State {
                     .size(crate::style::text_size::SMALL)
                     .wrapping(iced::widget::text::Wrapping::None),
             )
-            .width(Length::Fill)
+            .width(Length::Shrink.max(260.0))
             .clip(true),
         )
-        .width(Length::Fill)
+        .width(Length::Shrink)
         .height(widget::PANE_CONTROL_BTN_HEIGHT)
         .on_press(Message::PaneEvent(
             id,
@@ -260,10 +255,7 @@ impl State {
             tooltip::Position::Bottom,
         )
         .delay(widget::DEFAULT_TOOLTIP_DELAY);
-        let mut header = row![]
-            .spacing(6)
-            .align_y(Alignment::Center)
-            .width(Length::Fill);
+        let mut header = row![].spacing(6).align_y(Alignment::Center);
         if width >= 300.0 {
             header = header.push(link_group_button(id, self.link_group, |id| {
                 Message::PaneEvent(id, Event::ShowModal(Modal::LinkGroup))
@@ -287,5 +279,121 @@ impl State {
             header = header.push(text(source).size(crate::style::text_size::SMALL));
         }
         header.push(reference_button).into()
+    }
+}
+
+fn liquidity_header_label(
+    width: f32,
+    reference: Option<(&str, &str)>,
+    required: bool,
+    target: &str,
+) -> String {
+    match reference {
+        Some((exchange, symbol)) => {
+            if width >= 760.0 {
+                format!("Liquidity · {exchange} · {symbol}")
+            } else if width >= 370.0 {
+                format!("Liquidity · {symbol}")
+            } else if width >= 220.0 {
+                symbol.to_string()
+            } else {
+                "Liq".to_string()
+            }
+        }
+        None if required => {
+            if width >= 760.0 {
+                format!("Required · select {target} market")
+            } else if width >= 370.0 {
+                format!("Liquidity · ! {target}")
+            } else if width >= 220.0 {
+                format!("! {target}")
+            } else {
+                "Liq".to_string()
+            }
+        }
+        None => {
+            if width >= 760.0 {
+                "Choose liquidity market".to_string()
+            } else if width >= 220.0 {
+                "+ Liquidity".to_string()
+            } else {
+                "Liq".to_string()
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn liquidity_header_label_never_garbles_unset_state() {
+        for width in [
+            0.0, 80.0, 219.0, 220.0, 369.0, 370.0, 500.0, 759.0, 760.0, 1200.0,
+        ] {
+            let label = liquidity_header_label(width, None, false, "XAU/XAUT");
+            assert_ne!(label, "Liquidity · + Liquidity");
+            assert!(!label.contains("Liquidity · +"));
+            if width < 760.0 {
+                assert!(!label.starts_with("Liquidity"));
+            }
+        }
+        assert_eq!(
+            liquidity_header_label(760.0, None, false, "XAU/XAUT"),
+            "Choose liquidity market"
+        );
+        assert_eq!(
+            liquidity_header_label(759.0, None, false, "XAU/XAUT"),
+            "+ Liquidity"
+        );
+        assert_eq!(
+            liquidity_header_label(370.0, None, false, "XAU/XAUT"),
+            "+ Liquidity"
+        );
+        assert_eq!(
+            liquidity_header_label(220.0, None, false, "XAU/XAUT"),
+            "+ Liquidity"
+        );
+        assert_eq!(
+            liquidity_header_label(219.0, None, false, "XAU/XAUT"),
+            "Liq"
+        );
+    }
+
+    #[test]
+    fn liquidity_header_label_keeps_reference_and_required_states() {
+        assert_eq!(
+            liquidity_header_label(800.0, Some(("Bybit Linear", "BTCUSDT")), false, "XAU/XAUT"),
+            "Liquidity · Bybit Linear · BTCUSDT"
+        );
+        assert_eq!(
+            liquidity_header_label(500.0, Some(("Bybit Linear", "BTCUSDT")), false, "XAU/XAUT"),
+            "Liquidity · BTCUSDT"
+        );
+        assert_eq!(
+            liquidity_header_label(300.0, Some(("Bybit Linear", "BTCUSDT")), false, "XAU/XAUT"),
+            "BTCUSDT"
+        );
+        assert_eq!(
+            liquidity_header_label(200.0, Some(("Bybit Linear", "BTCUSDT")), false, "XAU/XAUT"),
+            "Liq"
+        );
+        assert_eq!(
+            liquidity_header_label(800.0, None, true, "NQ/NAS100"),
+            "Required · select NQ/NAS100 market"
+        );
+        assert_eq!(
+            liquidity_header_label(500.0, None, true, "NQ/NAS100"),
+            "Liquidity · ! NQ/NAS100"
+        );
+        assert_eq!(
+            liquidity_header_label(300.0, None, true, "NQ/NAS100"),
+            "! NQ/NAS100"
+        );
+        assert_eq!(
+            liquidity_header_label(200.0, None, true, "NQ/NAS100"),
+            "Liq"
+        );
     }
 }

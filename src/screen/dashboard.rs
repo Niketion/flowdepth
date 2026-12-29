@@ -836,7 +836,7 @@ impl Dashboard {
                 allow_native_popout,
             )
         })
-        .min_size(240)
+        .min_size(80.0)
         .on_click(pane::Message::PaneClicked)
         .on_drag(pane::Message::PaneDragged)
         .on_resize(8, pane::Message::PaneResized)
