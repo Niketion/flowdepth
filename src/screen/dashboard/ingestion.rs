@@ -412,6 +412,29 @@ pub(super) fn update_latest_klines(
     Task::none()
 }
 
+/// Pane content kinds that legitimately subscribe to a depth stream.
+fn is_expected_depth_consumer(content: &pane::Content) -> bool {
+    matches!(
+        content,
+        pane::Content::Heatmap { .. }
+            | pane::Content::ShaderHeatmap { .. }
+            | pane::Content::Ladder(_)
+            | pane::Content::Gex { .. }
+    )
+}
+
+/// Pane content kinds that legitimately subscribe to a trades stream.
+fn is_expected_trade_consumer(content: &pane::Content) -> bool {
+    matches!(
+        content,
+        pane::Content::Heatmap { .. }
+            | pane::Content::ShaderHeatmap { .. }
+            | pane::Content::Kline { .. }
+            | pane::Content::TimeAndSales(_)
+            | pane::Content::Ladder(_)
+    )
+}
+
 pub(super) fn ingest_depth(
     panes: &mut pane_grid::State<pane::State>,
     popout: &mut HashMap<window::Id, (pane_grid::State<pane::State>, WindowSpec)>,
@@ -433,6 +456,9 @@ pub(super) fn ingest_depth(
         };
         if pane_state.matches_stream(stream) {
             matched_panes += 1;
+            let pane_id = pane_state.unique_id();
+            let content_kind = pane_state.content.kind();
+            let expected_consumer = is_expected_depth_consumer(&pane_state.content);
             match &mut pane_state.content {
                 pane::Content::Heatmap { chart, .. } => {
                     if let Some(c) = chart {
@@ -449,8 +475,19 @@ pub(super) fn ingest_depth(
                 } => {
                     chart.insert_depth(depth.as_ref(), update_t);
                 }
+                // Ladder depth is pulled from MarketData in sync_ladders_depth below.
+                pane::Content::Ladder(_) => {}
+                pane::Content::Gex { chart: None, .. } => {}
                 _ => {
-                    log::error!("No chart found for the stream: {stream:?}");
+                    debug_assert!(
+                        !expected_consumer,
+                        "expected depth consumer reached unexpected-chart path"
+                    );
+                    log::error!(
+                        "No chart found for the stream: {stream:?} pane={} content={:?}",
+                        fetcher::short_id(pane_id),
+                        content_kind
+                    );
                 }
             }
             found_match = true;
@@ -593,8 +630,20 @@ pub(super) fn ingest_trades(
                     // Live trades are pulled from the shared store after ingestion.
                 }
                 pane::Content::Ladder(Some(_)) => content_updates.push("Ladder"),
+                pane::Content::Heatmap { chart: None, .. }
+                | pane::Content::ShaderHeatmap { chart: None, .. }
+                | pane::Content::Kline { chart: None, .. }
+                | pane::Content::Ladder(None) => {}
                 _ => {
-                    log::error!("No chart found for the stream: {stream:?}");
+                    debug_assert!(
+                        !is_expected_trade_consumer(&pane_state.content),
+                        "expected trade consumer reached unexpected-chart path"
+                    );
+                    log::error!(
+                        "No chart found for the stream: {stream:?} pane={} content={:?}",
+                        fetcher::short_id(pane_state.unique_id()),
+                        pane_state.content.kind()
+                    );
                 }
             }
             found_match = true;
@@ -2008,5 +2057,299 @@ mod backfill_trade_tests {
             .pending(pane_id, req_id)
             .expect("pending trade fetch");
         assert_eq!(pending.rows.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod stream_routing_tests {
+    use super::*;
+    use crate::{
+        chart::{gex::GexChart, heatmap::HeatmapChart, news::NewsTracker},
+        connector::ResolvedStream,
+        screen::dashboard::{
+            Dashboard,
+            panel::{Panel, ladder::Ladder},
+        },
+        widget::chart::heatmap::HeatmapShader,
+    };
+    use data::chart::{Basis, KlineChartKind, ViewConfig, indicator::HeatmapIndicator};
+    use exchange::{
+        Timeframe,
+        adapter::{Exchange, StreamTicksize},
+        unit::{Price, PriceStep, Qty},
+    };
+    use iced::widget::pane_grid::Configuration;
+
+    fn ticker() -> TickerInfo {
+        TickerInfo::new(
+            exchange::Ticker::new("BTCUSDT", Exchange::BinanceLinear),
+            0.01,
+            0.001,
+            None,
+        )
+    }
+
+    fn depth_stream(info: TickerInfo) -> StreamKind {
+        StreamKind::Depth {
+            ticker_info: info,
+            depth_aggr: StreamTicksize::Client,
+            push_freq: exchange::PushFrequency::ServerDefault,
+        }
+    }
+
+    fn depth(bid: f64, ask: f64) -> Arc<Depth> {
+        let mut bids = std::collections::BTreeMap::new();
+        bids.insert(Price::from_f64(bid), Qty::from_f64(1.0));
+        let mut asks = std::collections::BTreeMap::new();
+        asks.insert(Price::from_f64(ask), Qty::from_f64(2.0));
+        Arc::new(Depth { bids, asks })
+    }
+
+    fn pane_with_content(content: pane::Content, stream: StreamKind) -> pane::State {
+        let mut state = pane::State::from_config(
+            content,
+            Vec::new(),
+            data::layout::pane::Settings::default(),
+            None,
+        );
+        state.streams = ResolvedStream::Ready(vec![stream]);
+        state
+    }
+
+    fn ladder_content(info: TickerInfo) -> pane::Content {
+        pane::Content::Ladder(Some(Ladder::new(
+            None,
+            info,
+            PriceStep::from(info.min_ticksize),
+        )))
+    }
+
+    fn heatmap_content(info: TickerInfo) -> pane::Content {
+        let indicator = HeatmapIndicator::Volume;
+        let chart = HeatmapChart::new(
+            ViewConfig::default(),
+            Basis::Time(Timeframe::M1),
+            PriceStep::from(info.min_ticksize),
+            &[indicator],
+            info,
+            None,
+            Vec::new(),
+        );
+        pane::Content::Heatmap {
+            chart: Some(Box::new(chart)),
+            indicators: vec![indicator],
+            layout: ViewConfig::default(),
+            studies: Vec::new(),
+        }
+    }
+
+    fn shader_heatmap_content(info: TickerInfo) -> pane::Content {
+        let chart = HeatmapShader::new(
+            Basis::Time(Timeframe::M1),
+            PriceStep::from(info.min_ticksize),
+            info,
+            Vec::new(),
+            Vec::new(),
+            None,
+        );
+        pane::Content::ShaderHeatmap {
+            chart: Some(Box::new(chart)),
+            indicators: Vec::new(),
+            studies: Vec::new(),
+        }
+    }
+
+    fn gex_content(info: TickerInfo, initialized: bool) -> pane::Content {
+        pane::Content::Gex {
+            chart: initialized.then(|| {
+                GexChart::new(exchange::options::OptionsUnderlying::Btc, None, Some(info))
+            }),
+            underlying: exchange::options::OptionsUnderlying::Btc,
+            liquidity_reference: Some(info),
+            liquidity_reference_source: Some(pane::GexLiquidityReferenceSource::Persisted),
+            unsupported: false,
+        }
+    }
+
+    fn news_content() -> pane::Content {
+        pane::Content::News(NewsTracker::new(Default::default()))
+    }
+
+    #[test]
+    fn ladder_pane_ingests_depth_and_updates_book() {
+        let info = ticker();
+        let stream = depth_stream(info);
+        let update_t = UnixMs::new(1_800_000_000_000);
+        let mut dashboard = Dashboard::from_config(
+            Configuration::Pane(pane_with_content(ladder_content(info), stream)),
+            Vec::new(),
+            uuid::Uuid::new_v4(),
+        );
+        {
+            let state = dashboard.panes.iter().next().expect("main pane").1;
+            let pane::Content::Ladder(Some(panel)) = &state.content else {
+                panic!("expected initialized ladder pane");
+            };
+            assert!(panel.is_empty(), "fresh ladder book must be empty");
+        }
+
+        let _ = dashboard.ingest_depth(
+            &stream,
+            update_t,
+            &depth(100.0, 100.5),
+            window::Id::unique(),
+        );
+
+        let state = dashboard.panes.iter().next().expect("main pane").1;
+        let pane::Content::Ladder(Some(panel)) = &state.content else {
+            panic!("expected initialized ladder pane");
+        };
+        assert!(
+            !panel.is_empty(),
+            "ladder book must update from ingested depth"
+        );
+        assert!(
+            dashboard
+                .market
+                .store()
+                .depth(
+                    data::store::DepthSubscription::from_stream(&stream)
+                        .expect("depth subscription")
+                )
+                .is_some(),
+            "depth update must be stored in the shared market store"
+        );
+    }
+
+    #[test]
+    fn depth_ingestion_accepts_ladder_heatmap_shader_and_gex_panes() {
+        let info = ticker();
+        let stream = depth_stream(info);
+        let subscription =
+            data::store::DepthSubscription::from_stream(&stream).expect("depth subscription");
+        let update_t = UnixMs::new(1_800_000_000_000);
+        let cases = [
+            ("ladder", ladder_content(info)),
+            ("ladder_uninitialized", pane::Content::Ladder(None)),
+            ("heatmap", heatmap_content(info)),
+            (
+                "heatmap_uninitialized",
+                pane::Content::Heatmap {
+                    chart: None,
+                    indicators: Vec::new(),
+                    layout: ViewConfig::default(),
+                    studies: Vec::new(),
+                },
+            ),
+            ("shader_heatmap", shader_heatmap_content(info)),
+            (
+                "shader_heatmap_uninitialized",
+                pane::Content::ShaderHeatmap {
+                    chart: None,
+                    indicators: Vec::new(),
+                    studies: Vec::new(),
+                },
+            ),
+            ("gex", gex_content(info, true)),
+            ("gex_uninitialized", gex_content(info, false)),
+        ];
+
+        for (label, content) in cases {
+            assert!(
+                is_expected_depth_consumer(&content),
+                "{label} must be an expected depth consumer"
+            );
+            let mut dashboard = Dashboard::from_config(
+                Configuration::Pane(pane_with_content(content, stream)),
+                Vec::new(),
+                uuid::Uuid::new_v4(),
+            );
+            let _ = dashboard.ingest_depth(
+                &stream,
+                update_t,
+                &depth(100.0, 100.5),
+                window::Id::unique(),
+            );
+            assert!(
+                dashboard.market.store().depth(subscription).is_some(),
+                "{label} must ingest depth into the market store"
+            );
+        }
+    }
+
+    #[test]
+    fn unexpected_and_uninitialized_consumers_route_correctly() {
+        let info = ticker();
+        for (label, content) in [
+            ("starter", pane::Content::Starter),
+            ("news", news_content()),
+            ("comparison", pane::Content::Comparison(None)),
+        ] {
+            assert!(
+                !is_expected_depth_consumer(&content),
+                "{label} must not be a depth consumer"
+            );
+            assert!(
+                !is_expected_trade_consumer(&content),
+                "{label} must not be a trade consumer"
+            );
+        }
+
+        for (label, content) in [
+            (
+                "heatmap_uninitialized",
+                pane::Content::Heatmap {
+                    chart: None,
+                    indicators: Vec::new(),
+                    layout: ViewConfig::default(),
+                    studies: Vec::new(),
+                },
+            ),
+            (
+                "shader_heatmap_uninitialized",
+                pane::Content::ShaderHeatmap {
+                    chart: None,
+                    indicators: Vec::new(),
+                    studies: Vec::new(),
+                },
+            ),
+            (
+                "kline_uninitialized",
+                pane::Content::Kline {
+                    chart: None,
+                    indicators: Vec::new(),
+                    layout: ViewConfig::default(),
+                    kind: KlineChartKind::Candles,
+                    drawings: Vec::new(),
+                },
+            ),
+            ("ladder_uninitialized", pane::Content::Ladder(None)),
+            ("time_and_sales", pane::Content::TimeAndSales(None)),
+        ] {
+            assert!(
+                is_expected_trade_consumer(&content),
+                "{label} must be an expected trade consumer"
+            );
+        }
+        assert!(
+            !is_expected_depth_consumer(&pane::Content::TimeAndSales(None)),
+            "time and sales must not be a depth consumer"
+        );
+
+        let kline = pane::Content::Kline {
+            chart: None,
+            indicators: Vec::new(),
+            layout: ViewConfig::default(),
+            kind: KlineChartKind::Candles,
+            drawings: Vec::new(),
+        };
+        assert!(
+            !is_expected_depth_consumer(&kline),
+            "kline must not be a depth consumer"
+        );
+        assert!(
+            !is_expected_trade_consumer(&gex_content(info, true)),
+            "gex must not be a trade consumer"
+        );
     }
 }

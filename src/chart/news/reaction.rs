@@ -14,6 +14,70 @@ use std::{
     time::{Duration, Instant},
 };
 
+const BINANCE_SPOT_BASE: &str = "https://api.binance.com";
+const RATE_LIMIT_ERROR: &str = "Market data rate limit reached. Retry later.";
+const MAX_RETRY_AFTER_SECS: u64 = 300;
+
+fn retry_after_duration(status: u16, retry_after: Option<&str>) -> Duration {
+    let fallback_secs = if status == 418 { 120 } else { 60 };
+    let seconds = retry_after
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map(|seconds| seconds.clamp(1, MAX_RETRY_AFTER_SECS))
+        .unwrap_or(fallback_secs);
+    Duration::from_secs(seconds)
+}
+
+fn cooldown_remaining(deadline: Option<Instant>, now: Instant) -> Option<Duration> {
+    deadline
+        .and_then(|deadline| deadline.checked_duration_since(now))
+        .filter(|remaining| !remaining.is_zero())
+}
+
+fn extend_cooldown(current: Option<Instant>, now: Instant, duration: Duration) -> Instant {
+    let deadline = now + duration;
+    current.map_or(deadline, |current| current.max(deadline))
+}
+
+/// Shared cooldown deadline for the Binance spot host.
+fn binance_cooldown_gate() -> &'static std::sync::Mutex<Option<Instant>> {
+    static GATE: OnceLock<std::sync::Mutex<Option<Instant>>> = OnceLock::new();
+    GATE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn binance_cooldown_active(now: Instant) -> bool {
+    let mut gate = binance_cooldown_gate()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if cooldown_remaining(*gate, now).is_some() {
+        true
+    } else {
+        *gate = None;
+        false
+    }
+}
+
+fn check_binance_rate_limit(base: &str, now: Instant) -> Result<(), String> {
+    if base != BINANCE_SPOT_BASE {
+        return Ok(());
+    }
+    if binance_cooldown_active(now) {
+        Err(RATE_LIMIT_ERROR.into())
+    } else {
+        Ok(())
+    }
+}
+
+fn record_binance_rate_limit(base: &str, status: u16, retry_after: Option<&str>, now: Instant) {
+    if base != BINANCE_SPOT_BASE {
+        return;
+    }
+    let duration = retry_after_duration(status, retry_after);
+    let mut gate = binance_cooldown_gate()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *gate = Some(extend_cooldown(*gate, now, duration));
+}
+
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub struct Request {
     pub article_url: String,
@@ -117,7 +181,7 @@ async fn fetch_with_client(
     }
     let start = (request.published / 60 * 60 - 120) * 1000;
     let end = (request.published + 86400).min(now) * 1000;
-    let mut candles = fetch_candles(client, "https://api.binance.com", &pair, start, end).await?;
+    let mut candles = fetch_candles(client, BINANCE_SPOT_BASE, &pair, start, end).await?;
     if request.asset == "USDT" {
         for candle in &mut candles {
             candle.price = 1.0 / candle.price;
@@ -129,7 +193,7 @@ async fn fetch_with_client(
     } else {
         match fetch_candles(
             client,
-            "https://api.binance.com",
+            BINANCE_SPOT_BASE,
             if request.asset == "USDT" {
                 "BTCUSDC"
             } else {
@@ -171,6 +235,7 @@ async fn fetch_candles(
     let mut candles = Vec::new();
     // A 24h window plus two baseline minutes needs at most two 1000-bar pages.
     for _ in 0..3 {
+        check_binance_rate_limit(base, Instant::now())?;
         let response = client
             .get(format!("{base}/api/v3/klines"))
             .query(&[
@@ -183,14 +248,22 @@ async fn fetch_candles(
             .send()
             .await
             .map_err(|_| "Market data request failed. Check the connection or proxy.")?;
-        match response.status().as_u16() {
+        let status = response.status();
+        match status.as_u16() {
             200 => {}
             400 => {
                 return Err(format!(
                     "{symbol} is unavailable on Binance spot. Choose another asset."
                 ));
             }
-            429 | 418 => return Err("Market data rate limit reached. Retry later.".into()),
+            429 | 418 => {
+                let retry_after = response
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|value| value.to_str().ok());
+                record_binance_rate_limit(base, status.as_u16(), retry_after, Instant::now());
+                return Err(RATE_LIMIT_ERROR.into());
+            }
             451 | 403 => {
                 return Err("Binance market data is unavailable from this connection.".into());
             }
@@ -536,6 +609,56 @@ mod tests {
         );
         assert_eq!(result.path.len(), 1441);
         assert!(result.path.last().unwrap().0 < 86_400.0);
+    }
+
+    #[test]
+    fn retry_after_and_cooldown_helpers_are_clamped_and_deterministic() {
+        assert_eq!(
+            retry_after_duration(429, Some("30")),
+            Duration::from_secs(30)
+        );
+        assert_eq!(retry_after_duration(429, Some("0")), Duration::from_secs(1));
+        assert_eq!(
+            retry_after_duration(429, Some("9999")),
+            Duration::from_secs(300)
+        );
+        assert_eq!(retry_after_duration(429, None), Duration::from_secs(60));
+        assert_eq!(
+            retry_after_duration(429, Some("invalid")),
+            Duration::from_secs(60)
+        );
+        assert_eq!(retry_after_duration(418, None), Duration::from_secs(120));
+        assert_eq!(
+            retry_after_duration(418, Some("-5")),
+            Duration::from_secs(120)
+        );
+
+        let now = Instant::now();
+        let deadline = extend_cooldown(None, now, Duration::from_secs(30));
+        assert_eq!(
+            cooldown_remaining(Some(deadline), now + Duration::from_secs(5)),
+            Some(Duration::from_secs(25))
+        );
+        assert_eq!(
+            cooldown_remaining(Some(deadline), now + Duration::from_secs(30)),
+            None
+        );
+        assert_eq!(cooldown_remaining(None, now), None);
+        let extended = extend_cooldown(
+            Some(deadline),
+            now + Duration::from_secs(10),
+            Duration::from_secs(30),
+        );
+        assert_eq!(extended, now + Duration::from_secs(40));
+        assert_eq!(
+            extend_cooldown(
+                Some(extended),
+                now + Duration::from_secs(15),
+                Duration::from_secs(1)
+            ),
+            extended
+        );
+        assert!(check_binance_rate_limit("http://127.0.0.1:1234", now).is_ok());
     }
 
     #[test]

@@ -112,6 +112,11 @@ impl<L: RateLimiter> HttpHub<L> {
             if limiter.should_exit_on_response(&response) {
                 limiter.update_from_response(&response, weight);
                 let status = response.status();
+                log::warn!(
+                    "Limiter exit status {} for: {}; Retry-After cooldown applied.",
+                    status,
+                    url
+                );
                 let msg = format!(
                     "HTTP error {} for: {}. Handle limiter exit status reached.",
                     status, url
