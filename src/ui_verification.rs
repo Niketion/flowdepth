@@ -1091,3 +1091,981 @@ fn gex_modes_and_presets_preserve_classic_default_and_heatmap_opt_in() {
         serde_json::from_value(json!("flowsurface")).expect("legacy theme");
     assert_eq!(legacy_theme.0.to_string(), "FlowDepth Obsidian");
 }
+
+fn visual_btc_info() -> TickerInfo {
+    TickerInfo::new(
+        Ticker::new("BTCUSDT", Exchange::BinanceLinear),
+        0.1,
+        0.001,
+        None,
+    )
+}
+
+fn visual_end_ms() -> u64 {
+    // 2025-01-01T00:00:00Z, aligned to 15m, 1h and 90m buckets.
+    1_735_689_600_000
+}
+
+const VISUAL_GEX_BUCKET_MS: u64 = 15 * 60 * 1_000;
+const VISUAL_GEX_BUCKET_COUNT: usize = 64;
+
+fn visual_base_price(symbol: &str) -> f64 {
+    let symbol = symbol.to_ascii_uppercase();
+    if symbol.starts_with("BTC") {
+        50_000.0
+    } else if symbol.starts_with("ETH") {
+        3_100.0
+    } else if symbol.starts_with("SOL") {
+        185.0
+    } else {
+        100.0
+    }
+}
+
+fn visual_candles(
+    info: TickerInfo,
+    timeframe: Timeframe,
+    end_ms: u64,
+    count: usize,
+    base: f64,
+    amplitude: f64,
+) -> Vec<exchange::Kline> {
+    let interval = timeframe.to_milliseconds();
+    let mut bars = Vec::with_capacity(count);
+    let mut previous_close = base;
+    for index in 0..count {
+        let phase = index as f64 / count.saturating_sub(1).max(1) as f64;
+        let wave = (phase * std::f64::consts::TAU * 1.35).sin() * amplitude * 0.92;
+        let jitter = ((index * 37 % 11) as f64 - 5.0) * amplitude * 0.012;
+        let open = previous_close;
+        let close = (base + wave + jitter).clamp(base - amplitude, base + amplitude);
+        let wick_top = amplitude * 0.035 + ((index * 7 % 5) as f64) * amplitude * 0.008;
+        let wick_bottom = amplitude * 0.035 + ((index * 5 % 4) as f64) * amplitude * 0.008;
+        let high = (open.max(close) + wick_top).min(base + amplitude);
+        let low = (open.min(close) - wick_bottom).max(base - amplitude);
+        let buy = 180.0 + ((index * 13 % 7) as f64) * 37.0 + wave.abs().min(amplitude) * 0.06;
+        let sell = 140.0 + ((index * 17 % 6) as f64) * 41.0 + wave.abs().min(amplitude) * 0.05;
+        let time = end_ms.saturating_sub(count.saturating_sub(1 + index) as u64 * interval);
+        bars.push(exchange::Kline::new(
+            time,
+            open,
+            high,
+            low,
+            close,
+            exchange::Volume::BuySell(Qty::from_f64(buy), Qty::from_f64(sell)),
+            info.min_ticksize,
+        ));
+        previous_close = close;
+    }
+    bars
+}
+
+fn visual_btc_net_gex_for_relative_strike(relative_strike: i32) -> f64 {
+    match relative_strike {
+        2 => 8_400_000.0,
+        3 => 7_200_000.0,
+        -1 => 1_300_000.0,
+        0 => 2_100_000.0,
+        1 => 1_700_000.0,
+        -6 => -8_800_000.0,
+        -5 => -7_400_000.0,
+        -3 => -2_000_000.0,
+        // Keep 48,000 below the zone threshold so 48,500 is its own zone and can fade.
+        -4 => -260_000.0,
+        -2 => 420_000.0,
+        4 => 520_000.0,
+        5 => 240_000.0,
+        6 => 120_000.0,
+        -7 => -150_000.0,
+        -8 => -280_000.0,
+        -9 => 90_000.0,
+        -10 => -120_000.0,
+        _ => 0.0,
+    }
+}
+
+fn visual_btc_gex_regime_factor(bucket: usize, relative_strike: i32) -> f64 {
+    // Regime plateaus with a small smooth ripple. The ripple stays inside the
+    // heatmap run-merge tolerance so each regime forms long horizontal bands;
+    // the regime boundaries create the visible temporal transitions.
+    let factor = match bucket {
+        0..=15 => match relative_strike {
+            2 => 1.00,
+            3 => 1.12,
+            1 => 0.95,
+            0 => 0.92,
+            -1 => 0.88,
+            -2 => 0.80,
+            -6 => 0.82,
+            -5 => 0.84,
+            -3 => 1.00,
+            _ => 1.0,
+        },
+        16..=43 => match relative_strike {
+            2 => 0.62,
+            3 => 0.44,
+            1 => 1.10,
+            0 => 1.16,
+            -1 => 1.22,
+            -2 => 1.10,
+            -6 => 1.30,
+            -5 => 1.46,
+            -3 => 1.02,
+            _ => 1.0,
+        },
+        _ => match relative_strike {
+            2 => 1.10,
+            3 => 1.18,
+            1 => 1.00,
+            0 => 0.98,
+            -1 => 0.96,
+            -2 => 0.82,
+            -6 => 0.88,
+            -5 => 0.92,
+            _ => 1.0,
+        },
+    };
+    let breath = 1.0 + 0.008 * ((bucket as f64 * 0.47) + f64::from(relative_strike) * 0.91).sin();
+    factor * breath
+}
+
+fn visual_gex_snapshot(
+    underlying: exchange::options::OptionsUnderlying,
+    observed_at: u64,
+    index: usize,
+) -> std::sync::Arc<data::chart::gex::GexSnapshot> {
+    use data::chart::gex::{
+        GammaVegaMetrics, GexExpiryFilter, GexGammaProvenance, GexGammaSource, GexSignModel,
+        GexSnapshot, GexStrike, IntrinsicStressMetrics,
+    };
+    use exchange::options::{OptionsProvider, OptionsUnderlying};
+    use std::sync::Arc;
+
+    let (base_spot, step) = match underlying {
+        OptionsUnderlying::Btc => (50_000.0, 500.0),
+        OptionsUnderlying::Eth => (3_100.0, 50.0),
+        OptionsUnderlying::Sol => (185.0, 5.0),
+        OptionsUnderlying::Gld => (245.0, 5.0),
+        OptionsUnderlying::Ndx => (20_000.0, 250.0),
+    };
+    let is_btc = underlying == OptionsUnderlying::Btc;
+    let source_spot = if is_btc {
+        match index {
+            0..=15 => 50_650.0 - 8.0 * index as f64,
+            16..=35 => 48_200.0 + 6.0 * (index - 16) as f64,
+            36..=43 => 48_250.0,
+            _ => 51_050.0 + 10.0 * (index - 44) as f64,
+        }
+    } else {
+        base_spot + (index.min(9) as f64 - 4.5) * base_spot * 0.001
+    };
+    let strike_prices: Vec<f64> = if is_btc {
+        (45_000..=53_000).step_by(500).map(f64::from).collect()
+    } else {
+        (-8..=8)
+            .map(|offset| base_spot + f64::from(offset) * step)
+            .collect()
+    };
+    let scale = if is_btc {
+        match index {
+            0..=15 => 0.98 + 0.002 * index as f64,
+            16..=43 => 1.04 + 0.002 * (index - 16) as f64,
+            _ => 1.08 + 0.003 * (index - 44) as f64,
+        }
+    } else {
+        0.88 + 0.028 * index.min(9) as f64
+    };
+    let mut strikes = Vec::with_capacity(strike_prices.len());
+    let mut net_sum = 0.0f64;
+    let mut abs_sum = 0.0f64;
+    let mut max_abs = 0.0f64;
+    for strike in strike_prices {
+        if is_btc && (strike - 48_500.0).abs() < f64::EPSILON && index > 32 {
+            continue;
+        }
+        let relative = ((strike - base_spot) / step).round() as i32;
+        let net = visual_btc_net_gex_for_relative_strike(relative)
+            * scale
+            * if is_btc {
+                visual_btc_gex_regime_factor(index, relative)
+            } else {
+                1.0
+            };
+        let call_gex = net.max(0.0);
+        let put_gex = net.min(0.0);
+        let absolute = net.abs();
+        net_sum += net;
+        abs_sum += absolute;
+        max_abs = max_abs.max(absolute);
+        strikes.push(GexStrike {
+            strike,
+            call_gex_1pct: call_gex,
+            put_gex_1pct: put_gex,
+            net_gex_1pct: net,
+            absolute_gamma_1pct: absolute,
+            call_open_interest: 1_200.0 + call_gex / 1_200.0 + (relative.abs() as f64) * 12.0,
+            put_open_interest: 1_200.0 + (-put_gex) / 1_200.0 + (relative.abs() as f64) * 10.0,
+            expiration_count: if absolute > 1_000_000.0 { 4 } else { 2 },
+            gamma_provenance: GexGammaProvenance::Derived,
+        });
+    }
+    let call_wall = base_spot + 2.0 * step;
+    let put_wall = base_spot - 6.0 * step;
+    Arc::new(GexSnapshot {
+        provider: OptionsProvider::Deribit,
+        underlying,
+        model: GexSignModel::CallPutOiProxy,
+        expiry_filter: GexExpiryFilter::SevenDays,
+        gamma_source: GexGammaSource::BlackScholesDerived,
+        gamma_provenance: GexGammaProvenance::Derived,
+        source_spot,
+        observed_at: exchange::UnixMs::new(observed_at),
+        calculated_at: exchange::UnixMs::new(observed_at),
+        net_gex_1pct: Some(net_sum),
+        absolute_gex_1pct: abs_sum,
+        call_wall: Some(call_wall),
+        put_wall: Some(put_wall),
+        gamma_flip: Some(base_spot - 2.5 * step),
+        intrinsic_stress: IntrinsicStressMetrics::default(),
+        gamma_vega: GammaVegaMetrics::default(),
+        strikes: strikes.into(),
+        expiry_strikes: Arc::from([]),
+        scenario_curve: Arc::from([]),
+        scale_p95: max_abs.max(1.0),
+        proxy: None,
+    })
+}
+
+fn visual_gex_history() -> Vec<std::sync::Arc<data::chart::gex::GexSnapshot>> {
+    let end = visual_end_ms();
+    let outage = 36..44;
+    // 64 consecutive 15m buckets ending at the last closed bucket before `end`,
+    // with buckets 36..44 skipped for a clean two-hour outage gap.
+    (0..VISUAL_GEX_BUCKET_COUNT)
+        .filter(|bucket| !outage.contains(bucket))
+        .map(|bucket| {
+            let age_buckets = (VISUAL_GEX_BUCKET_COUNT - bucket) as u64;
+            let observed_at = end.saturating_sub(age_buckets * VISUAL_GEX_BUCKET_MS);
+            visual_gex_snapshot(
+                exchange::options::OptionsUnderlying::Btc,
+                observed_at,
+                bucket,
+            )
+        })
+        .collect()
+}
+
+fn visual_gex_trades(bars: &[exchange::Kline]) -> Vec<exchange::Trade> {
+    let mut trades = Vec::with_capacity(bars.len() * 15);
+    let mut next_id = 1u64;
+    let bubble_window_start = bars.len().saturating_sub(5);
+    for (bar_index, bar) in bars.iter().enumerate() {
+        let high = bar.high.to_f64();
+        let low = bar.low.to_f64();
+        let span = (high - low).max(1.0);
+        let in_bubble_window = bar_index >= bubble_window_start;
+        let skew = ((bar_index as f64 * 0.61).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
+        for level in 0..5usize {
+            let fraction = [0.08, 0.28, 0.50, 0.72, 0.92][level];
+            let price = ((low + span * fraction) * 10.0).round() / 10.0;
+            let total_qty = if in_bubble_window {
+                [54.0, 7.0, 118.0, 5.0, 172.0][level]
+                    * (1.0 + 0.08 * ((bar_index * 3 + level) % 4) as f64)
+            } else {
+                let level_weight = match level {
+                    0 | 1 => 0.8 + 1.4 * (1.0 - skew),
+                    3 | 4 => 0.8 + 1.4 * skew,
+                    _ => 1.0,
+                };
+                (4.0 + ((bar_index * 7 + level * 3) % 9) as f64) * level_weight
+            };
+            for (trade_index, portion) in [0.42, 0.33, 0.25].into_iter().enumerate() {
+                let is_sell = match level {
+                    0 | 2 => trade_index == 2,
+                    4 => trade_index != 1,
+                    _ => trade_index == 1,
+                };
+                let time = bar.time.as_u64() + level as u64 * 2_000 + trade_index as u64 * 120;
+                trades.push(exchange::Trade {
+                    id: Some(next_id),
+                    time: exchange::UnixMs::new(time),
+                    is_sell,
+                    price: Price::from_f64(price),
+                    qty: Qty::from_f64((total_qty * portion).max(0.01)),
+                });
+                next_id += 1;
+            }
+        }
+    }
+    trades
+}
+
+fn visual_proxy_snapshot(
+    last: &std::sync::Arc<data::chart::gex::GexSnapshot>,
+) -> std::sync::Arc<data::chart::gex::GexSnapshot> {
+    use data::chart::gex::{GexProxyMetadata, GexProxyStrikeMapping};
+    use std::sync::Arc;
+
+    let source_symbol = "GLD".to_owned();
+    let target_symbol = "BTCUSDT".to_owned();
+    let source_spot = 245.0;
+    let multiplier = source_spot / last.source_spot;
+    let mut snapshot = (**last).clone();
+    snapshot.proxy = Some(GexProxyMetadata {
+        source_symbol,
+        target_symbol,
+        source_spot,
+        target_spot: last.source_spot,
+        target_observed_at: Some(last.observed_at),
+        resolved_expirations: vec!["2025-01-03".to_owned()].into(),
+        strike_mappings: last
+            .strikes
+            .iter()
+            .map(|strike| GexProxyStrikeMapping {
+                source_strike: strike.strike * multiplier,
+                mapped_strike: strike.strike,
+            })
+            .collect::<Vec<_>>()
+            .into(),
+    });
+    Arc::new(snapshot)
+}
+
+fn visual_configure_kline_bounds(
+    chart: &mut crate::chart::kline::KlineChart,
+    bounds: iced::Rectangle,
+    bars: usize,
+) {
+    use crate::chart::Chart as _;
+
+    crate::chart::update(chart, &crate::chart::Message::BoundsChanged(bounds));
+    if matches!(chart.kind(), KlineChartKind::Candles) {
+        let target = ((bounds.width - 90.0).max(60.0) / bars.max(1) as f32).clamp(1.0, 16.0);
+        let current = 4.0f32;
+        if (target - current).abs() > 0.05 {
+            let delta = (target / current - 1.0) * 20.0;
+            crate::chart::update(chart, &crate::chart::Message::XScaling(delta, 0.0, false));
+        }
+        let coords = chart.autoscaled_coords();
+        crate::chart::update(
+            chart,
+            &crate::chart::Message::Translated(iced::Vector::new(coords.x, 0.0)),
+        );
+    }
+}
+
+fn visual_synthetic_depth(base: f64) -> exchange::depth::Depth {
+    let step = (base * 0.0002).max(0.01);
+    let mut depth = exchange::depth::Depth::default();
+    for level in 1..=24 {
+        let offset = f64::from(level) * step;
+        depth.bids.insert(
+            Price::from_f64(base - offset),
+            Qty::from_f64(2.5 + f64::from((level * 7) % 9) * 0.9),
+        );
+        depth.asks.insert(
+            Price::from_f64(base + offset),
+            Qty::from_f64(2.0 + f64::from((level * 5) % 8) * 1.0),
+        );
+    }
+    depth
+}
+
+fn visual_synthetic_trades(base: f64, end_ms: u64, count: usize) -> Vec<exchange::Trade> {
+    (0..count)
+        .map(|index| {
+            let offset = ((index * 7 % 9) as f64 - 4.0) * base * 0.00005;
+            exchange::Trade {
+                id: Some(index as u64 + 1),
+                time: exchange::UnixMs::new(end_ms.saturating_sub((count - index) as u64 * 1_000)),
+                is_sell: index % 2 == 0,
+                price: Price::from_f64(base + offset),
+                qty: Qty::from_f64(0.25 + ((index * 3) % 5) as f64 * 0.15),
+            }
+        })
+        .collect()
+}
+
+fn visual_prime_dashboard(dashboard: &mut Dashboard, logical_w: f32, logical_h: f32) {
+    use data::chart::gex::GexFreshness;
+    use exchange::options::OptionsUnderlying;
+
+    let end = visual_end_ms();
+    for (_, pane) in dashboard.panes.iter_mut() {
+        let kind = pane.content.kind();
+        if kind == ContentKind::GexChart {
+            if let pane::Content::Gex {
+                chart: Some(chart),
+                underlying,
+                ..
+            } = &mut pane.content
+            {
+                let base = match underlying {
+                    OptionsUnderlying::Btc => 50_000.0,
+                    OptionsUnderlying::Eth => 3_100.0,
+                    OptionsUnderlying::Sol => 185.0,
+                    OptionsUnderlying::Gld => 245.0,
+                    OptionsUnderlying::Ndx => 20_000.0,
+                };
+                chart.set_snapshot(
+                    Some(visual_gex_snapshot(
+                        *underlying,
+                        end,
+                        VISUAL_GEX_BUCKET_COUNT - 1,
+                    )),
+                    GexFreshness::Fresh,
+                    None,
+                );
+                chart.insert_depth(&visual_synthetic_depth(base), exchange::UnixMs::new(end));
+            }
+            continue;
+        }
+        if matches!(kind, ContentKind::Starter | ContentKind::NewsTracker) {
+            continue;
+        }
+        let persisted = match &pane.streams {
+            ResolvedStream::Waiting { streams, .. } | ResolvedStream::Blocked { streams, .. } => {
+                streams.clone()
+            }
+            ResolvedStream::PartiallyReady { configured, .. } => configured.clone(),
+            ResolvedStream::Ready(_) => Vec::new(),
+        };
+        let ticker = persisted.iter().find_map(|stream| match stream {
+            PersistStreamKind::Kline { ticker, .. } | PersistStreamKind::Trades { ticker } => {
+                Some(*ticker)
+            }
+            PersistStreamKind::Depth(depth) | PersistStreamKind::DepthAndTrades(depth) => {
+                Some(depth.ticker)
+            }
+        });
+        let Some(ticker) = ticker else {
+            continue;
+        };
+        let info = TickerInfo::new(ticker, 0.01, 0.001, None);
+        let streams = pane.set_content_and_streams(vec![info], kind);
+        pane.streams = ResolvedStream::Ready(streams);
+        let symbol = ticker.display_symbol().unwrap_or("BTCUSDT").to_owned();
+        let base = visual_base_price(&symbol);
+        let kline_meta = match &pane.content {
+            pane::Content::Kline {
+                chart: Some(chart),
+                indicators,
+                ..
+            } => {
+                let timeframe = match chart.basis() {
+                    Basis::Time(timeframe) => Some(timeframe),
+                    Basis::Tick(_) => None,
+                };
+                timeframe.map(|timeframe| {
+                    (
+                        timeframe,
+                        matches!(chart.kind(), KlineChartKind::Footprint { .. }),
+                        indicators.contains(&KlineIndicator::GexLevels),
+                    )
+                })
+            }
+            _ => None,
+        };
+        if let Some((timeframe, is_footprint, has_gex)) = kline_meta {
+            let count = if is_footprint { 90 } else { 140 };
+            let bars = visual_candles(info, timeframe, end, count, base, base * 0.035);
+            pane.insert_hist_klines(None, timeframe, info, &bars);
+            if let pane::Content::Kline {
+                chart: Some(chart), ..
+            } = &mut pane.content
+            {
+                if has_gex {
+                    let history = visual_gex_history();
+                    let last = history.last().cloned();
+                    chart.set_gex_overlay_data(
+                        last,
+                        history,
+                        GexFreshness::Fresh,
+                        None,
+                        Vec::new(),
+                        GexFreshness::Loading,
+                        None,
+                        None,
+                        GexFreshness::Loading,
+                    );
+                }
+                let (width, height) = if is_footprint {
+                    (logical_w * 0.33, logical_h * 0.24)
+                } else {
+                    (logical_w * 0.33, logical_h * 0.34)
+                };
+                visual_configure_kline_bounds(
+                    chart.as_mut(),
+                    iced::Rectangle::with_size(iced::Size::new(
+                        width.max(240.0),
+                        height.max(160.0),
+                    )),
+                    bars.len(),
+                );
+            }
+            continue;
+        }
+        if matches!(pane.content, pane::Content::Comparison(_)) {
+            let timeframe = Timeframe::M15;
+            let bars = visual_candles(info, timeframe, end, 100, base, base * 0.025);
+            pane.insert_hist_klines(None, timeframe, info, &bars);
+            pane.insert_hist_klines(Some(Uuid::new_v4()), timeframe, info, &bars);
+            continue;
+        }
+        match &mut pane.content {
+            pane::Content::ShaderHeatmap {
+                chart: Some(shader),
+                ..
+            } => {
+                let depth = visual_synthetic_depth(base);
+                let trades = visual_synthetic_trades(base, end, 24);
+                for offset in 0..12u64 {
+                    let t = end.saturating_sub((11 - offset) * 500);
+                    shader.insert_depth(&depth, exchange::UnixMs::new(t));
+                    shader.insert_trades(&trades, exchange::UnixMs::new(t));
+                }
+            }
+            pane::Content::Ladder(Some(ladder)) => {
+                let depth = visual_synthetic_depth(base);
+                let trades = visual_synthetic_trades(base, end, 32);
+                ladder.insert_depth(&depth, exchange::UnixMs::new(end));
+                ladder.insert_trades(&trades);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn render_visual_element<M>(
+    renderer: &mut iced::Renderer,
+    element: &mut Element<'_, M>,
+    theme: &Theme,
+    logical: iced::Size,
+    physical: iced::Size<u32>,
+    scale_factor: f32,
+    out_dir: &Path,
+    stem: &str,
+    cursor: iced::mouse::Cursor,
+) {
+    use iced::advanced::{
+        Layout, layout as widget_layout,
+        renderer::{Headless, Renderer as _},
+        widget::Tree,
+    };
+
+    let bounds = iced::Rectangle::with_size(logical);
+    renderer.reset(bounds);
+    let mut tree = Tree::new(element.as_widget());
+    tree.diff(element.as_widget_mut());
+    let node = element.as_widget_mut().layout(
+        &mut tree,
+        renderer,
+        &widget_layout::Limits::new(iced::Size::ZERO, bounds.size()),
+    );
+    let headless = iced_core::window::Headless;
+    let mut bus = iced_core::shell::Bus::new();
+    let mut shell = iced_core::Shell::new(&headless, iced_core::shell::Waker::noop(), &mut bus);
+    element.as_widget_mut().update(
+        &mut tree,
+        &iced::Event::Window(iced::window::Event::RedrawRequested(
+            std::time::Instant::now(),
+        )),
+        Layout::new(&node),
+        cursor,
+        renderer,
+        &mut shell,
+        &bounds,
+    );
+    element.as_widget().draw(
+        &tree,
+        renderer,
+        theme,
+        &iced::advanced::renderer::Style {
+            text_color: theme.palette().background.base.text,
+        },
+        Layout::new(&node),
+        cursor,
+        &bounds,
+    );
+    let bytes = Headless::screenshot(
+        renderer,
+        physical,
+        scale_factor,
+        theme.palette().background.base.color,
+    );
+    assert_eq!(
+        bytes.len(),
+        physical.width as usize * physical.height as usize * 4,
+        "unexpected RGBA buffer size for {stem}"
+    );
+    assert!(
+        bytes.chunks_exact(4).any(|pixel| pixel != &bytes[..4]),
+        "{stem} must contain visible content"
+    );
+    let path = out_dir.join(format!(
+        "{stem}-{}x{}.rgba",
+        physical.width, physical.height
+    ));
+    std::fs::write(&path, bytes).expect("write visual qualification snapshot");
+}
+
+fn visual_render_gex_state(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+    stem: &str,
+    levels: GexLevelsConfig,
+    freshness: data::chart::gex::GexFreshness,
+    proxy: bool,
+    cursor: iced::mouse::Cursor,
+) {
+    use data::chart::gex::GexFreshness;
+    use exchange::unit::PriceStep;
+
+    let info = visual_btc_info();
+    let timeframe = Timeframe::M15;
+    let end = visual_end_ms();
+    let bars = visual_candles(info, timeframe, end, 80, 49_150.0, 2_650.0);
+    let trades = visual_gex_trades(&bars);
+    let indicators = vec![
+        KlineIndicator::Vwap,
+        KlineIndicator::VolumeBubbles,
+        KlineIndicator::GexLevels,
+    ];
+    let mut visual_config = KlineConfig::default().with_gex_levels(levels);
+    visual_config.vwap.line_width = 2.4;
+    visual_config.vwap.band_multiplier = 1.35;
+    visual_config.vwap.show_bands = true;
+    visual_config.vwap.show_labels = true;
+    visual_config.volume_bubbles.enabled = true;
+    visual_config.volume_bubbles.min_qty = 20.0;
+    visual_config.volume_bubbles.history_window_minutes = 16 * 60;
+    visual_config.volume_bubbles.max_bubbles_per_bar = 3;
+    visual_config.volume_bubbles.max_bubbles_in_view = 40;
+    visual_config.volume_bubbles.max_labels_in_view = 6;
+    visual_config.volume_bubbles.age_fading = false;
+    visual_config.volume_bubbles.three_dimensional = true;
+    visual_config.volume_bubbles.fill_intensity = 1.5;
+    visual_config.volume_bubbles.min_radius_px = 6.0;
+    visual_config.volume_bubbles.max_radius_px = 16.0;
+    let mut chart = crate::chart::kline::KlineChart::new(
+        ViewConfig {
+            splits: vec![],
+            autoscale: Some(Autoscale::FitToVisible),
+        },
+        Basis::Time(timeframe),
+        PriceStep::from(info.min_ticksize),
+        &bars,
+        trades,
+        &indicators,
+        info,
+        &KlineChartKind::Candles,
+        Some(visual_config),
+    );
+    let history = visual_gex_history();
+    let last = history.last().expect("GEX history fixture").clone();
+    let current = if proxy {
+        Some(visual_proxy_snapshot(&last))
+    } else {
+        Some(last)
+    };
+    chart.set_gex_overlay_data(
+        current,
+        history,
+        freshness,
+        None,
+        Vec::new(),
+        GexFreshness::Loading,
+        None,
+        None,
+        GexFreshness::Loading,
+    );
+    visual_configure_kline_bounds(
+        &mut chart,
+        iced::Rectangle::with_size(iced::Size::new(1525.0, 871.0)),
+        bars.len(),
+    );
+    chart.mark_visible_range_trades_complete();
+    let mut element: Element<'_, crate::chart::Message> = container(crate::chart::view(
+        &chart,
+        &indicators,
+        data::UserTimezone::Utc,
+    ))
+    .width(Length::Fixed(1600.0))
+    .height(Length::Fixed(900.0))
+    .into();
+    render_visual_element(
+        renderer,
+        &mut element,
+        theme,
+        iced::Size::new(1600.0, 900.0),
+        iced::Size::new(1600, 900),
+        1.0,
+        out_dir,
+        stem,
+        cursor,
+    );
+}
+
+fn visual_render_full_workspace(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+    stem: &str,
+    logical_w: f32,
+    logical_h: f32,
+    physical_w: u32,
+    physical_h: u32,
+    scale_factor: f32,
+) {
+    let data_dashboard = WorkspacePreset::FullWorkspace.build_dashboard(None);
+    let mut dashboard = crate::layout::dashboard_from_data(data_dashboard, Uuid::new_v4());
+    visual_prime_dashboard(&mut dashboard, logical_w, logical_h);
+    let client = reqwest::Client::new();
+    let handles = AdapterHandles::spawn_venues(&client, std::iter::empty::<Venue>(), None);
+    let (tickers_table, _task) =
+        dashboard::tickers_table::TickersTable::new(handles, data::MarketMetadata::default());
+    let sidebar = dashboard::sidebar::Sidebar {
+        state: data::Sidebar::default(),
+        tickers_table,
+    };
+    let main_window = Window::new(window::Id::unique());
+    let stats = TickerStats {
+        mark_price: Price::from_f64(50_125.0),
+        daily_price_chg: 1.85,
+        daily_volume: Qty::from_f64(2_450_000_000.0),
+    };
+    let health = dashboard.health_summary(main_window.id);
+    let header = shell::header_view(shell::HeaderContext {
+        layout_name: "Full Workspace",
+        active_market: Some((market_info("BTCUSDT"), Some(LinkGroup::A))),
+        ticker_stats: Some(stats),
+        connectivity_phase: ConnectivityPhase::Online,
+        connected_streams: 12,
+        expected_streams: 12,
+    });
+    let status_bar = shell::status_bar_view(shell::StatusBarContext {
+        health,
+        connectivity_phase: ConnectivityPhase::Online,
+        connected_streams: 12,
+        expected_streams: 12,
+        offline_reason: None,
+        timezone: data::UserTimezone::Utc,
+        debug_terminal_enabled: false,
+    });
+    let sidebar_view = sidebar.view(None).map(crate::Message::Sidebar);
+    let dashboard_view = dashboard
+        .view(
+            &main_window,
+            &sidebar.tickers_table,
+            data::UserTimezone::Utc,
+            false,
+        )
+        .map(|event| crate::Message::Dashboard {
+            layout_id: None,
+            event,
+        });
+    let workspace_row = iced::widget::row![sidebar_view, dashboard_view]
+        .spacing(6)
+        .padding(6);
+    let mut element: Element<'_, crate::Message> = iced::widget::column![
+        header,
+        container(workspace_row)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .clip(true),
+        status_bar,
+    ]
+    .width(Length::Fixed(logical_w))
+    .height(Length::Fixed(logical_h))
+    .into();
+    render_visual_element(
+        renderer,
+        &mut element,
+        theme,
+        iced::Size::new(logical_w, logical_h),
+        iced::Size::new(physical_w, physical_h),
+        scale_factor,
+        out_dir,
+        stem,
+        iced::mouse::Cursor::Unavailable,
+    );
+}
+
+#[test]
+#[ignore = "requires GPU rendering; set FLOWSURFACE_VISUAL_OUT"]
+fn render_m14_1_visual_qualification_snapshots() {
+    let out_dir = PathBuf::from(
+        std::env::var_os("FLOWSURFACE_VISUAL_OUT")
+            .expect("FLOWSURFACE_VISUAL_OUT must point to an output directory"),
+    );
+    std::fs::create_dir_all(&out_dir).expect("create visual qualification output directory");
+    let runtime = tokio::runtime::Runtime::new().expect("create tokio runtime");
+    let _guard = runtime.enter();
+    let mut renderer = runtime
+        .block_on(<iced::Renderer as iced::advanced::renderer::Headless>::new(
+            iced::advanced::renderer::Settings {
+                default_text_size: iced::Pixels(12.0),
+                ..Default::default()
+            },
+            Some("wgpu"),
+        ))
+        .expect("create GPU headless renderer");
+    {
+        let mut fonts = iced_wgpu::graphics::text::font_system()
+            .write()
+            .expect("font system");
+        fonts.load_font(std::borrow::Cow::Borrowed(crate::style::AZERET_MONO_BYTES));
+        fonts.load_font(std::borrow::Cow::Borrowed(crate::style::ICONS_BYTES));
+    }
+
+    let theme = obsidian_theme();
+    let gex_states = [
+        (
+            "gex_classic",
+            GexVisualizationMode::Classic,
+            GexHeatmapPalette::Signed,
+            data::chart::gex::GexFreshness::Fresh,
+            false,
+        ),
+        (
+            "gex_zones",
+            GexVisualizationMode::Zones,
+            GexHeatmapPalette::Signed,
+            data::chart::gex::GexFreshness::Fresh,
+            false,
+        ),
+        (
+            "gex_heatmap_signed",
+            GexVisualizationMode::ExposureHeatmap,
+            GexHeatmapPalette::Signed,
+            data::chart::gex::GexFreshness::Fresh,
+            false,
+        ),
+        (
+            "gex_heatmap_thermal",
+            GexVisualizationMode::ExposureHeatmap,
+            GexHeatmapPalette::ThermalIntensity,
+            data::chart::gex::GexFreshness::Fresh,
+            false,
+        ),
+        (
+            "gex_heatmap_thermal_proxy",
+            GexVisualizationMode::ExposureHeatmap,
+            GexHeatmapPalette::ThermalIntensity,
+            data::chart::gex::GexFreshness::Fresh,
+            true,
+        ),
+        (
+            "gex_heatmap_thermal_stale",
+            GexVisualizationMode::ExposureHeatmap,
+            GexHeatmapPalette::ThermalIntensity,
+            data::chart::gex::GexFreshness::Stale,
+            false,
+        ),
+    ];
+    for (stem, mode, palette, freshness, proxy) in gex_states {
+        let levels = GexLevelsConfig {
+            visualization_mode: mode,
+            heatmap_palette: palette,
+            show_active_projection: true,
+            ..GexLevelsConfig::default()
+        };
+        visual_render_gex_state(
+            &mut renderer,
+            &theme,
+            &out_dir,
+            stem,
+            levels,
+            freshness,
+            proxy,
+            iced::mouse::Cursor::Unavailable,
+        );
+    }
+    let hover_levels = GexLevelsConfig {
+        visualization_mode: GexVisualizationMode::ExposureHeatmap,
+        heatmap_palette: GexHeatmapPalette::ThermalIntensity,
+        show_active_projection: true,
+        ..GexLevelsConfig::default()
+    };
+    visual_render_gex_state(
+        &mut renderer,
+        &theme,
+        &out_dir,
+        "gex_heatmap_thermal_hover",
+        hover_levels,
+        data::chart::gex::GexFreshness::Fresh,
+        false,
+        iced::mouse::Cursor::Available(iced::Point::new(720.0, 260.0)),
+    );
+
+    let full_cases = [
+        (
+            "full_obsidian_2560x1440",
+            2560.0,
+            1440.0,
+            2560u32,
+            1440u32,
+            1.0f32,
+            obsidian_theme(),
+        ),
+        (
+            "full_obsidian_3840x2160",
+            3840.0,
+            2160.0,
+            3840,
+            2160,
+            1.0,
+            obsidian_theme(),
+        ),
+        (
+            "full_obsidian_1920x1080_dpi125",
+            1920.0,
+            1080.0,
+            2400,
+            1350,
+            1.25,
+            obsidian_theme(),
+        ),
+        (
+            "full_obsidian_1920x1080_dpi150",
+            1920.0,
+            1080.0,
+            2880,
+            1620,
+            1.5,
+            obsidian_theme(),
+        ),
+        (
+            "full_classic_1920x1080",
+            1920.0,
+            1080.0,
+            1920,
+            1080,
+            1.0,
+            classic_theme(),
+        ),
+        (
+            "full_custom_1920x1080",
+            1920.0,
+            1080.0,
+            1920,
+            1080,
+            1.0,
+            custom_theme(),
+        ),
+    ];
+    for (stem, logical_w, logical_h, physical_w, physical_h, scale, theme) in full_cases {
+        visual_render_full_workspace(
+            &mut renderer,
+            &theme,
+            &out_dir,
+            stem,
+            logical_w,
+            logical_h,
+            physical_w,
+            physical_h,
+            scale,
+        );
+    }
+}
