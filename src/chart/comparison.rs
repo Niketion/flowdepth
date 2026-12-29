@@ -13,6 +13,16 @@ use std::time::Instant;
 const SERIES_MAX_POINTS: usize = 5000;
 const DEFAULT_PAN_POINTS: f32 = 8.0;
 
+/// High-contrast default series colors for FlowDepth Obsidian.
+const DEFAULT_SERIES_COLOR_RGB: [(u8, u8, u8); 6] = [
+    (0x51, 0xD8, 0xD2),
+    (0xE1, 0xBD, 0x65),
+    (0x38, 0xC9, 0x9A),
+    (0xE1, 0x6B, 0x79),
+    (0x7A, 0xA2, 0xF7),
+    (0xBB, 0x9A, 0xF7),
+];
+
 pub enum Action {
     SeriesColorChanged(TickerInfo, iced::Color),
     SeriesNameChanged(TickerInfo, String),
@@ -64,7 +74,7 @@ impl ComparisonChart {
             let color = color_map
                 .get(&ser)
                 .copied()
-                .unwrap_or_else(|| default_color_for(t));
+                .unwrap_or_else(|| default_color_for_index(i));
             let name = name_map.get(&ser).cloned();
 
             series.push(Series::new(*t, color, name));
@@ -243,7 +253,7 @@ impl ComparisonChart {
                 ticker_info: *ticker_info,
                 name: None,
                 points: Vec::new(),
-                color: self.color_for_or_default(ticker_info),
+                color: self.color_for_or_default(ticker_info, i),
             });
             self.series_index.insert(*ticker_info, i);
             i
@@ -370,7 +380,7 @@ impl ComparisonChart {
                     let color = prev_colors
                         .get(&t)
                         .copied()
-                        .unwrap_or_else(|| self.color_for_or_default(&t));
+                        .unwrap_or_else(|| self.color_for_or_default(&t, i));
                     let name = prev_names.get(&t).cloned().unwrap_or(None);
 
                     self.series.push(Series::new(t, color, name));
@@ -449,12 +459,12 @@ impl ComparisonChart {
         data::chart::comparison::Config { colors, names }
     }
 
-    fn color_for_or_default(&self, ticker_info: &TickerInfo) -> iced::Color {
+    fn color_for_or_default(&self, ticker_info: &TickerInfo, index: usize) -> iced::Color {
         let ser = SerTicker::from_parts(ticker_info.ticker);
         if let Some((_, c)) = self.config.colors.iter().find(|(s, _)| s == &ser) {
             *c
         } else {
-            default_color_for(ticker_info)
+            default_color_for_index(index)
         }
     }
 
@@ -549,23 +559,9 @@ impl ComparisonChart {
     }
 }
 
-fn default_color_for(ticker: &TickerInfo) -> iced::Color {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-
-    let mut hasher = DefaultHasher::new();
-    ticker.hash(&mut hasher);
-    let seed = hasher.finish();
-
-    // Golden-angle distribution for hue (in degrees)
-    let golden = 0.618_034_f32;
-    let base = ((seed as f32 / u64::MAX as f32) + 0.12345).fract();
-    let hue = (base + golden).fract() * 360.0;
-
-    // Slightly vary saturation and value in a pleasant range
-    let s = 0.60 + (((seed >> 8) & 0xFF) as f32 / 255.0) * 0.25; // 0.60..=0.85
-    let v = 0.85 + (((seed >> 16) & 0x7F) as f32 / 127.0) * 0.10; // 0.85..=0.95
-
-    data::config::theme::from_hsv_degrees(hue, s.min(1.0), v.min(1.0))
+fn default_color_for_index(index: usize) -> iced::Color {
+    let (r, g, b) = DEFAULT_SERIES_COLOR_RGB[index % DEFAULT_SERIES_COLOR_RGB.len()];
+    iced::Color::from_rgb8(r, g, b)
 }
 
 pub mod series_editor {

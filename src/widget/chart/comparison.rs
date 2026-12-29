@@ -33,14 +33,23 @@ pub const DEFAULT_ZOOM_POINTS: usize = 150;
 pub const MIN_ZOOM_POINTS: usize = 2;
 pub const MAX_ZOOM_POINTS: usize = 5000;
 
-const LEGEND_PADDING: f32 = 4.0;
-const LEGEND_LINE_H: f32 = TEXT_SIZE + 6.0;
+const LEGEND_PADDING: f32 = 6.0;
+const LEGEND_LINE_H: f32 = TEXT_SIZE + 8.0;
 
 const CHAR_W: f32 = TEXT_SIZE * 0.64;
 
 const ICON_BOX: f32 = TEXT_SIZE + 8.0;
 const ICON_SPACING: f32 = 4.0;
 const ICON_GAP_AFTER_TEXT: f32 = 8.0;
+
+const LEGEND_SWATCH_W: f32 = 8.0;
+const LEGEND_SWATCH_GAP: f32 = 6.0;
+const LEGEND_SWATCH_SPACE: f32 = LEGEND_SWATCH_W + LEGEND_SWATCH_GAP;
+const LEGEND_BORDER_W: f32 = 1.0;
+const LEGEND_MARGIN: f32 = 4.0;
+const LEGEND_MIN_W: f32 = 64.0;
+
+const ZERO_BASELINE_LABEL: &str = "0.00%";
 
 #[derive(Debug, Clone)]
 pub enum LineComparisonEvent {
@@ -245,7 +254,7 @@ where
         }
         let labels: Vec<String> = ticks
             .iter()
-            .map(|t| super::format_pct(*t, step, false))
+            .map(|t| format_signed_pct(*t, step, false))
             .collect();
 
         let mut end_labels = self.collect_end_labels(&ctx, step);
@@ -353,7 +362,7 @@ where
                 ((ci.y_pct - ctx.min_pct) / (ctx.max_pct - ctx.min_pct).max(1e-6)).clamp(0.0, 1.0);
             let cy_px = plot_rect.y + plot_rect.height - t * plot_rect.height;
 
-            let pct_str = super::format_pct(ci.y_pct, step, true);
+            let pct_str = format_signed_pct(ci.y_pct, step, true);
             let pct_est_w = (pct_str.len() as f32) * (TEXT_SIZE * 0.6) + 10.0;
 
             let gutter_w = ctx.gutter_width();
@@ -408,7 +417,15 @@ where
         };
 
         let plot_rect = ctx.plot_rect();
-        let max_bg_w = (plot_rect.width * 0.6).max(80.0);
+        if plot_rect.width <= LEGEND_MARGIN * 2.0 || plot_rect.height <= LEGEND_MARGIN * 2.0 {
+            return None;
+        }
+        let available_w = (plot_rect.width - LEGEND_MARGIN * 2.0).max(0.0);
+        let preferred_max_w = (plot_rect.width * 0.6).max(80.0);
+        let max_bg_w = available_w.min(preferred_max_w);
+        if max_bg_w < LEGEND_MIN_W {
+            return None;
+        }
         let icons_pack_w = if include_icons {
             2.0 * ICON_BOX + ICON_SPACING
         } else {
@@ -419,7 +436,7 @@ where
         } else {
             0.0
         };
-        let label_space = (max_bg_w - padding * 2.0 - icon_space).max(0.0);
+        let label_space = (max_bg_w - padding * 2.0 - LEGEND_SWATCH_SPACE - icon_space).max(0.0);
         let label_max_chars = (label_space / CHAR_W).floor().max(0.0) as usize;
 
         let mut max_chars: usize = 0;
@@ -448,11 +465,13 @@ where
 
         let text_w = (max_chars as f32) * CHAR_W;
         let min_for_icons = if include_icons {
-            (max_name_chars as f32) * CHAR_W + ICON_GAP_AFTER_TEXT + icons_pack_w
+            (max_chars.max(max_name_chars) as f32) * CHAR_W + ICON_GAP_AFTER_TEXT + icons_pack_w
         } else {
             0.0
         };
-        let bg_w = (text_w.max(min_for_icons) + padding * 2.0).clamp(80.0, max_bg_w);
+        let content_w = LEGEND_SWATCH_SPACE + text_w.max(min_for_icons) + padding * 2.0;
+        let min_w = LEGEND_MIN_W.min(max_bg_w);
+        let bg_w = content_w.clamp(min_w, max_bg_w);
 
         if rows_count == 0 {
             return None;
@@ -467,14 +486,15 @@ where
         let bg_h = (visible_rows as f32) * line_h + padding * 2.0;
 
         let bg = Rectangle {
-            x: plot_rect.x + 4.0,
-            y: plot_rect.y + 4.0,
+            x: plot_rect.x + LEGEND_MARGIN,
+            y: plot_rect.y + LEGEND_MARGIN,
             width: bg_w,
             height: bg_h,
         };
 
         let x_left = bg.x + padding;
         let x_right = bg.x + bg.width - padding;
+        let text_x = x_left + LEGEND_SWATCH_SPACE;
 
         let mut rows: Vec<LegendRowHit> = Vec::with_capacity(visible_rows);
         let mut row_top = bg.y + padding;
@@ -496,7 +516,7 @@ where
             let label_len = legend_label(&symbol, pct.as_deref(), label_max_chars)
                 .chars()
                 .count() as f32;
-            let text_end_x = x_left + label_len * CHAR_W;
+            let text_end_x = text_x + label_len * CHAR_W;
 
             let (cog, close, row_width) = if include_icons {
                 let pack_w = if has_close {
@@ -626,15 +646,10 @@ where
             let half_txt = TEXT_SIZE * 0.5;
             py_local = py_local.clamp(half_txt, plot_height - half_txt);
 
-            let is_color_dark = data::config::theme::is_dark(s.color());
-            let text_color = if is_color_dark {
-                Color::WHITE
-            } else {
-                Color::BLACK
-            };
             let bg_color = s.color();
+            let text_color = series_tag_text_color(bg_color);
 
-            let label_text = super::format_pct(pct_label, step, true);
+            let label_text = format_signed_pct(pct_label, step, true);
 
             end_labels.push(EndLabel {
                 pos: Point::new(
@@ -893,15 +908,73 @@ where
 
         let bounds = layout.bounds();
         let palette = theme.palette();
+        let tokens = style::UiTokens::from_theme(theme);
 
         renderer.with_translation(Vector::new(bounds.x, bounds.y), |r| {
             let plot_rect = scene.ctx.plot_rect();
 
             let plot_geom = state.plot_cache.draw(r, plot_rect.size(), |frame| {
-                self.fill_main_geometry(frame, &scene.ctx);
+                self.fill_main_geometry(frame, &scene.ctx, &scene.y_ticks, &tokens);
             });
 
-            let splitter_color = palette.background.strong.color.scale_alpha(0.25);
+            let y_rect = scene.ctx.regions.y_axis;
+            let y_geom = state.y_axis_cache.draw(r, y_rect.size(), |frame| {
+                self.fill_y_axis_labels(
+                    frame,
+                    &scene.ctx,
+                    &scene.y_ticks,
+                    &scene.y_labels,
+                    &tokens,
+                );
+            });
+
+            let x_rect = scene.ctx.regions.x_axis;
+            let x_geom = state.x_axis_cache.draw(r, x_rect.size(), |frame| {
+                self.fill_x_axis_labels(frame, &scene.ctx, palette, &tokens);
+            });
+
+            let overlay_geom = state.overlay_cache.draw(r, bounds.size(), |frame| {
+                self.fill_overlay_y_labels(
+                    frame,
+                    &scene.end_labels,
+                    scene.ctx.regions.y_axis.x,
+                    scene.ctx.gutter_width(),
+                    scene.reserved_y.as_ref(),
+                );
+                self.fill_top_left_legend(
+                    frame,
+                    &scene.ctx,
+                    if scene.hovering_legend {
+                        None
+                    } else {
+                        scene.cursor.map(|c| c.x_domain)
+                    },
+                    &tokens,
+                    scene.y_step,
+                    scene.legend.as_ref(),
+                    scene.hovering_legend,
+                    scene.hovered_icon,
+                    scene.hovered_row,
+                );
+                if !(scene.hovering_legend && scene.hovered_row.is_some()) {
+                    self.fill_crosshair(frame, &scene, &tokens);
+                }
+            });
+
+            r.with_translation(Vector::new(plot_rect.x, plot_rect.y), |r| {
+                use iced::advanced::graphics::geometry::Renderer as _;
+                r.draw_geometry(plot_geom);
+            });
+            r.with_translation(Vector::new(y_rect.x, y_rect.y), |r| {
+                use iced::advanced::graphics::geometry::Renderer as _;
+                r.draw_geometry(y_geom);
+            });
+            r.with_translation(Vector::new(x_rect.x, x_rect.y), |r| {
+                use iced::advanced::graphics::geometry::Renderer as _;
+                r.draw_geometry(x_geom);
+            });
+
+            let splitter_color = tokens.border_subtle;
             r.fill_quad(
                 Quad {
                     bounds: Rectangle {
@@ -928,63 +1001,6 @@ where
                 },
                 splitter_color,
             );
-
-            let y_rect = scene.ctx.regions.y_axis;
-            let y_geom = state.y_axis_cache.draw(r, y_rect.size(), |frame| {
-                self.fill_y_axis_labels(
-                    frame,
-                    &scene.ctx,
-                    &scene.y_ticks,
-                    &scene.y_labels,
-                    palette,
-                );
-            });
-
-            let x_rect = scene.ctx.regions.x_axis;
-            let x_geom = state.x_axis_cache.draw(r, x_rect.size(), |frame| {
-                self.fill_x_axis_labels(frame, &scene.ctx, palette);
-            });
-
-            let overlay_geom = state.overlay_cache.draw(r, bounds.size(), |frame| {
-                self.fill_overlay_y_labels(
-                    frame,
-                    &scene.end_labels,
-                    scene.ctx.regions.y_axis.x,
-                    scene.ctx.gutter_width(),
-                    scene.reserved_y.as_ref(),
-                );
-                self.fill_top_left_legend(
-                    frame,
-                    &scene.ctx,
-                    if scene.hovering_legend {
-                        None
-                    } else {
-                        scene.cursor.map(|c| c.x_domain)
-                    },
-                    palette,
-                    scene.y_step,
-                    scene.legend.as_ref(),
-                    scene.hovering_legend,
-                    scene.hovered_icon,
-                    scene.hovered_row,
-                );
-                if !(scene.hovering_legend && scene.hovered_row.is_some()) {
-                    self.fill_crosshair(frame, &scene, palette);
-                }
-            });
-
-            r.with_translation(Vector::new(plot_rect.x, plot_rect.y), |r| {
-                use iced::advanced::graphics::geometry::Renderer as _;
-                r.draw_geometry(plot_geom);
-            });
-            r.with_translation(Vector::new(y_rect.x, y_rect.y), |r| {
-                use iced::advanced::graphics::geometry::Renderer as _;
-                r.draw_geometry(y_geom);
-            });
-            r.with_translation(Vector::new(x_rect.x, x_rect.y), |r| {
-                use iced::advanced::graphics::geometry::Renderer as _;
-                r.draw_geometry(x_geom);
-            });
 
             r.with_layer(
                 Rectangle {
@@ -1047,7 +1063,60 @@ impl<'a, S> LineComparison<'a, S>
 where
     S: SeriesLike,
 {
-    fn fill_main_geometry(&self, frame: &mut canvas::Frame, ctx: &PlotContext) {
+    fn fill_main_geometry(
+        &self,
+        frame: &mut canvas::Frame,
+        ctx: &PlotContext,
+        y_ticks: &[f32],
+        tokens: &style::UiTokens,
+    ) {
+        let plot = ctx.plot_rect();
+        frame.fill_rectangle(Point::ORIGIN, plot.size(), tokens.panel_bg);
+
+        let grid_color = tokens
+            .border_subtle
+            .scale_alpha(if tokens.is_dark { 0.7 } else { 0.85 });
+        for tick in y_ticks {
+            if tick.abs() < f32::EPSILON {
+                continue;
+            }
+            let y = ctx.map_y(*tick);
+            if y.is_finite() && y >= 0.0 && y <= plot.height && plot.width > 0.0 {
+                let y = y.floor().min((plot.height - 1.0).max(0.0));
+                frame.fill_rectangle(Point::new(0.0, y), Size::new(plot.width, 1.0), grid_color);
+            }
+        }
+
+        if ctx.min_pct <= 0.0 && ctx.max_pct >= 0.0 && plot.width > 0.0 && plot.height > 0.0 {
+            let zero_y = ctx.map_y(0.0).round();
+            let baseline_color =
+                tokens
+                    .text_muted
+                    .scale_alpha(if tokens.is_dark { 0.65 } else { 0.75 });
+            frame.stroke(
+                &canvas::Path::line(Point::new(0.0, zero_y), Point::new(plot.width, zero_y)),
+                canvas::Stroke {
+                    line_dash: canvas::LineDash {
+                        segments: &[4.0, 4.0],
+                        offset: 0,
+                    },
+                    ..canvas::Stroke::default()
+                        .with_color(baseline_color)
+                        .with_width(1.0)
+                },
+            );
+            frame.fill_text(canvas::Text {
+                content: ZERO_BASELINE_LABEL.to_owned(),
+                position: Point::new((plot.width - 6.0).max(0.0), (zero_y - 3.0).max(0.0)),
+                color: tokens.text_muted,
+                size: (TEXT_SIZE - 1.0).into(),
+                font: style::AZERET_MONO,
+                align_x: iced::Alignment::End.into(),
+                align_y: iced::Alignment::End.into(),
+                ..Default::default()
+            });
+        }
+
         for s in self.series.iter() {
             let pts = s.points();
             if pts.is_empty() {
@@ -1221,9 +1290,14 @@ where
         ctx: &PlotContext,
         ticks: &[f32],
         labels: &[String],
-        palette: &Palette,
+        tokens: &style::UiTokens,
     ) {
         let plot = ctx.plot_rect();
+        frame.fill_rectangle(
+            Point::ORIGIN,
+            Size::new(ctx.gutter_width(), plot.height),
+            tokens.panel_bg,
+        );
         for (i, tick) in ticks.iter().enumerate() {
             let mut y_local = ctx.map_y(*tick);
             let half_txt = TEXT_SIZE * 0.5;
@@ -1233,7 +1307,7 @@ where
             frame.fill_text(canvas::Text {
                 content: labels[i].clone(),
                 position: Point::new(right_x, y_local),
-                color: palette.background.base.text,
+                color: tokens.text_secondary,
                 size: TEXT_SIZE.into(),
                 font: style::AZERET_MONO,
                 align_x: iced::Alignment::End.into(),
@@ -1243,8 +1317,15 @@ where
         }
     }
 
-    fn fill_x_axis_labels(&self, frame: &mut canvas::Frame, ctx: &PlotContext, palette: &Palette) {
+    fn fill_x_axis_labels(
+        &self,
+        frame: &mut canvas::Frame,
+        ctx: &PlotContext,
+        palette: &Palette,
+        tokens: &style::UiTokens,
+    ) {
         let plot_rect = ctx.plot_rect();
+        frame.fill_rectangle(Point::ORIGIN, ctx.regions.x_axis.size(), tokens.panel_bg);
         let labels_can_fit = x_labels_that_fit(plot_rect.width, TEXT_SIZE) as i32;
 
         let span_ms = (f64::from(plot_rect.width) / f64::from(ctx.px_per_ms)).round() as u64;
@@ -1274,6 +1355,13 @@ where
                 let center = bounds.x + bounds.width / 2.0;
                 (0.0..=plot_rect.width).contains(&center)
             })
+            .map(|mut label| {
+                if let AxisLabel::X { label, .. } = &mut label {
+                    label.background_color = None;
+                    label.text_color = tokens.text_secondary;
+                }
+                label
+            })
             .collect();
 
         AxisLabel::filter_and_draw(&labels, frame);
@@ -1284,211 +1372,103 @@ where
         frame: &mut canvas::Frame,
         ctx: &PlotContext,
         cursor_x: Option<u64>,
-        palette: &Palette,
+        tokens: &style::UiTokens,
         step: f32,
         legend_layout: Option<&LegendLayout>,
         hovering_legend: bool,
         hovered_icon: Option<(usize, IconKind)>,
         hovered_row: Option<usize>,
     ) {
+        let Some(layout) = legend_layout else {
+            return;
+        };
         let padding = LEGEND_PADDING;
-        let line_h = LEGEND_LINE_H;
         let show_buttons = hovering_legend;
 
-        let icon_normal = palette.background.base.text;
-        let icon_hover = palette.background.strongest.text;
-        let row_hover_fill = palette.background.strong.color.scale_alpha(0.22);
+        frame.fill_rectangle(layout.bg.position(), layout.bg.size(), tokens.overlay_bg);
+        fill_rect_outline(frame, layout.bg, tokens.border_default, LEGEND_BORDER_W);
 
-        if let Some(layout) = legend_layout {
-            frame.fill_rectangle(
-                Point::new(layout.bg.x, layout.bg.y),
-                Size::new(layout.bg.width, layout.bg.height),
-                palette.background.weakest.color.scale_alpha(0.9),
+        let x_left = layout.bg.x + padding;
+        let text_x = x_left + LEGEND_SWATCH_SPACE;
+        let icon_normal = tokens.text_secondary;
+        let row_hover_fill = tokens.accent_subtle.scale_alpha(0.45);
+
+        for (i, s) in self.series.iter().take(layout.rows.len()).enumerate() {
+            let row = &layout.rows[i];
+            let y = row.y_center;
+
+            if show_buttons && hovered_row == Some(i) {
+                let hl = Rectangle {
+                    x: row.row_rect.x + 1.0,
+                    y: row.row_rect.y,
+                    width: (row.row_rect.width - 2.0).max(0.0),
+                    height: row.row_rect.height,
+                };
+                frame.fill_rectangle(hl.position(), hl.size(), row_hover_fill);
+            }
+
+            let swatch_center = Point::new(x_left + LEGEND_SWATCH_W * 0.5, y);
+            frame.fill(
+                &canvas::Path::circle(swatch_center, LEGEND_SWATCH_W * 0.5),
+                s.color(),
             );
 
-            let x0 = layout.bg.x + padding;
+            let pct_str = legend_pct_label(s, ctx, cursor_x, step);
+            let symbol_and_exchange = s.ticker_info().ticker.display_symbol_and_exchange_string();
+            let (symbol_text, pct_text) = legend_label_parts(
+                &symbol_and_exchange,
+                pct_str.as_deref(),
+                layout.label_max_chars,
+            );
+            draw_legend_text(frame, tokens, text_x, y, &symbol_text, pct_text.as_deref());
 
-            for (i, s) in self.series.iter().take(layout.rows.len()).enumerate() {
-                let row = &layout.rows[i];
-                let y = (row.y_center).round() + 0.0;
+            if show_buttons {
+                let on_cog = matches!(hovered_icon, Some((hi, IconKind::Cog)) if hi == i);
+                let on_close = matches!(hovered_icon, Some((hi, IconKind::Close)) if hi == i);
 
-                if show_buttons && hovered_row == Some(i) {
-                    let hl = Rectangle {
-                        x: row.row_rect.x + 1.0,
-                        y: row.row_rect.y,
-                        width: (row.row_rect.width - 2.0).max(0.0),
-                        height: row.row_rect.height,
-                    };
-                    frame.fill_rectangle(hl.position(), hl.size(), row_hover_fill);
+                if on_cog {
+                    frame.fill_rectangle(row.cog.position(), row.cog.size(), tokens.accent_subtle);
+                }
+                if on_close && row.has_close {
+                    frame.fill_rectangle(
+                        row.close.position(),
+                        row.close.size(),
+                        tokens.negative_subtle,
+                    );
                 }
 
-                let pct_str = if hovering_legend {
-                    None
-                } else {
-                    legend_pct_label(s, ctx, cursor_x, step)
-                };
-
-                let symbol_and_exchange =
-                    s.ticker_info().ticker.display_symbol_and_exchange_string();
-                let content = legend_label(
-                    &symbol_and_exchange,
-                    pct_str.as_deref(),
-                    layout.label_max_chars,
-                );
-
                 frame.fill_text(canvas::Text {
-                    content,
-                    position: Point::new(x0, y),
-                    color: s.color(),
+                    content: char::from(style::Icon::Cog).to_string(),
+                    position: Point::new(row.cog.center_x(), row.cog.center_y()),
+                    color: if on_cog { tokens.accent } else { icon_normal },
                     size: TEXT_SIZE.into(),
-                    font: style::AZERET_MONO,
-                    align_x: iced::Alignment::Start.into(),
+                    font: style::ICONS_FONT,
+                    align_x: iced::Alignment::Center.into(),
                     align_y: iced::Alignment::Center.into(),
                     ..Default::default()
                 });
 
-                if show_buttons {
-                    let (cog_col, close_col) = match hovered_icon {
-                        Some((hi, IconKind::Cog)) if hi == i => (icon_hover, icon_normal),
-                        Some((hi, IconKind::Close)) if hi == i => (icon_normal, icon_hover),
-                        _ => (icon_normal, icon_normal),
-                    };
-
+                if row.has_close {
                     frame.fill_text(canvas::Text {
-                        content: char::from(style::Icon::Cog).to_string(),
-                        position: Point {
-                            x: row.cog.center_x(),
-                            y,
+                        content: char::from(style::Icon::Close).to_string(),
+                        position: Point::new(row.close.center_x(), row.close.center_y()),
+                        color: if on_close {
+                            tokens.negative
+                        } else {
+                            icon_normal
                         },
-                        color: cog_col,
                         size: TEXT_SIZE.into(),
                         font: style::ICONS_FONT,
                         align_x: iced::Alignment::Center.into(),
                         align_y: iced::Alignment::Center.into(),
                         ..Default::default()
                     });
-
-                    if row.has_close {
-                        frame.fill_text(canvas::Text {
-                            content: char::from(style::Icon::Close).to_string(),
-                            position: Point {
-                                x: row.close.center_x(),
-                                y,
-                            },
-                            color: close_col,
-                            size: TEXT_SIZE.into(),
-                            font: style::ICONS_FONT,
-                            align_x: iced::Alignment::Center.into(),
-                            align_y: iced::Alignment::Center.into(),
-                            ..Default::default()
-                        });
-                    }
                 }
             }
-            return;
-        }
-
-        let mut max_chars: usize = 0;
-        let mut rows_count: usize = 0;
-
-        for s in self.series.iter() {
-            rows_count += 1;
-
-            let pct_len = if hovering_legend {
-                0
-            } else {
-                domain::interpolate_y_at(s.points(), ctx.min_x)
-                    .filter(|&y0| y0 != 0.0)
-                    .and_then(|y0| {
-                        cursor_x.and_then(|cx| {
-                            domain::interpolate_y_at(s.points(), cx).map(|yc| {
-                                let pct = ((yc / y0) - 1.0) * 100.0;
-                                super::format_pct(pct, step, true)
-                            })
-                        })
-                    })
-                    .map(|s| s.len())
-                    .unwrap_or(0)
-            };
-
-            let name_len = s
-                .ticker_info()
-                .ticker
-                .display_symbol_and_exchange_string()
-                .len();
-            let total = if pct_len > 0 {
-                name_len + 1 + pct_len
-            } else {
-                name_len
-            };
-            if total > max_chars {
-                max_chars = total;
-            }
-        }
-
-        let plot_rect = ctx.plot_rect();
-
-        let max_chars_f = max_chars as f32;
-        let char_w = TEXT_SIZE * 0.64;
-        let text_w = max_chars_f * char_w;
-        let bg_w = (text_w + padding * 2.0).clamp(80.0, (plot_rect.width * 0.6).max(80.0));
-
-        let rows_count_f = rows_count as f32;
-        if rows_count_f > 0.0 {
-            let bg_h = (rows_count_f * line_h + padding * 2.0).min(plot_rect.height * 0.6);
-            frame.fill_rectangle(
-                Point::new(plot_rect.x + 4.0, plot_rect.y + 4.0),
-                Size::new(bg_w, bg_h),
-                palette.background.weakest.color.scale_alpha(0.9),
-            );
-        }
-
-        let mut y = plot_rect.y + padding + TEXT_SIZE * 0.5;
-        let x0 = plot_rect.x + padding;
-
-        for s in self.series.iter() {
-            if y > plot_rect.y + plot_rect.height - TEXT_SIZE {
-                break;
-            }
-
-            let pct_str = if hovering_legend {
-                None
-            } else {
-                domain::interpolate_y_at(s.points(), ctx.min_x)
-                    .filter(|&y0| y0 != 0.0)
-                    .and_then(|y0| {
-                        cursor_x.and_then(|cx| {
-                            domain::interpolate_y_at(s.points(), cx).map(|yc| {
-                                let pct = ((yc / y0) - 1.0) * 100.0;
-                                super::format_pct(pct, step, true)
-                            })
-                        })
-                    })
-            };
-
-            let symbol_and_exchange = s.ticker_info().ticker.display_symbol_and_exchange_string();
-            let content = if let Some(pct) = pct_str {
-                format!("{symbol_and_exchange} {pct}")
-            } else {
-                symbol_and_exchange
-            };
-
-            frame.fill_text(canvas::Text {
-                content,
-                position: Point::new(x0, y),
-                color: s.color(),
-                size: TEXT_SIZE.into(),
-                font: style::AZERET_MONO,
-                align_x: iced::Alignment::Start.into(),
-                align_y: iced::Alignment::Center.into(),
-                ..Default::default()
-            });
-
-            y += line_h;
         }
     }
 
-    fn fill_crosshair(&self, frame: &mut canvas::Frame, scene: &Scene, palette: &Palette) {
+    fn fill_crosshair(&self, frame: &mut canvas::Frame, scene: &Scene, tokens: &style::UiTokens) {
         let Some(ci) = scene.cursor else {
             return;
         };
@@ -1503,7 +1483,19 @@ where
         let t = ((ci.y_pct - ctx.min_pct) / y_span).clamp(0.0, 1.0);
         let cy = plot_rect.y + plot_rect.height - t * plot_rect.height;
 
-        let stroke = style::dashed_line_from_palette(palette);
+        let stroke = canvas::Stroke {
+            line_dash: canvas::LineDash {
+                segments: &[4.0, 4.0],
+                offset: 8,
+            },
+            ..canvas::Stroke::default()
+                .with_color(tokens.text_secondary.scale_alpha(if tokens.is_dark {
+                    0.8
+                } else {
+                    1.0
+                }))
+                .with_width(1.0)
+        };
 
         // Vertical
         let mut b = canvas::path::Builder::new();
@@ -1519,8 +1511,8 @@ where
 
         let time_str = Self::format_crosshair_time(ci.x_domain, self.timezone);
 
-        let text_col = palette.secondary.base.text;
-        let bg_col = palette.secondary.base.color;
+        let text_col = tokens.text_on_accent;
+        let bg_col = tokens.accent;
 
         let est_w = (time_str.len() as f32) * (TEXT_SIZE * 0.67) + 12.0;
         let label_w = est_w.clamp(100.0, 240.0);
@@ -1546,7 +1538,7 @@ where
         }
 
         let gutter = ctx.gutter_width();
-        let pct_str = super::format_pct(ci.y_pct, scene.y_step, true);
+        let pct_str = format_signed_pct(ci.y_pct, scene.y_step, true);
         let label_h = TEXT_SIZE + 6.0;
 
         let split_x = plot_rect.x + plot_rect.width;
@@ -1583,6 +1575,109 @@ fn crosshair_badge_center(anchor: f32, start: f32, span: f32, size: f32) -> Opti
         return Some(anchor.clamp(min, max));
     }
     None
+}
+
+fn format_signed_pct(val: f32, step: f32, show_decimals: bool) -> String {
+    if !val.is_finite() {
+        return "—".to_owned();
+    }
+
+    let formatted = super::format_pct(val, step, show_decimals);
+    let unsigned = formatted
+        .strip_prefix('+')
+        .or_else(|| formatted.strip_prefix('-'));
+    if let Some(unsigned) = unsigned
+        && unsigned
+            .strip_suffix('%')
+            .is_some_and(|digits| digits.chars().all(|c| c == '0' || c == '.'))
+    {
+        return unsigned.to_owned();
+    }
+    formatted
+}
+
+fn series_tag_text_color(background: Color) -> Color {
+    let white_ratio = data::config::theme::contrast_ratio(Color::WHITE, background);
+    let dark_ratio = data::config::theme::contrast_ratio(Color::BLACK, background);
+    if white_ratio >= dark_ratio {
+        Color::WHITE
+    } else {
+        Color::BLACK
+    }
+}
+
+fn signed_pct_color(pct: &str, tokens: &style::UiTokens) -> Color {
+    if pct.starts_with('+') {
+        tokens.positive
+    } else if pct.starts_with('-') {
+        tokens.negative
+    } else {
+        tokens.text_secondary
+    }
+}
+
+fn fill_rect_outline(frame: &mut canvas::Frame, rect: Rectangle, color: Color, width: f32) {
+    if rect.width <= 0.0 || rect.height <= 0.0 {
+        return;
+    }
+    let x = rect.x.round();
+    let y = rect.y.round();
+    let right = (rect.x + rect.width).round();
+    let bottom = (rect.y + rect.height).round();
+    let w = (right - x).max(0.0);
+    let h = (bottom - y).max(0.0);
+    let thickness = width.max(1.0);
+    frame.fill_rectangle(Point::new(x, y), Size::new(w, thickness), color);
+    frame.fill_rectangle(
+        Point::new(x, bottom - thickness),
+        Size::new(w, thickness),
+        color,
+    );
+    frame.fill_rectangle(Point::new(x, y), Size::new(thickness, h), color);
+    frame.fill_rectangle(
+        Point::new(right - thickness, y),
+        Size::new(thickness, h),
+        color,
+    );
+}
+
+fn draw_legend_text(
+    frame: &mut canvas::Frame,
+    tokens: &style::UiTokens,
+    text_x: f32,
+    y: f32,
+    symbol: &str,
+    pct: Option<&str>,
+) {
+    if !symbol.is_empty() {
+        frame.fill_text(canvas::Text {
+            content: symbol.to_owned(),
+            position: Point::new(text_x, y),
+            color: tokens.text_primary,
+            size: TEXT_SIZE.into(),
+            font: style::AZERET_MONO,
+            align_x: iced::Alignment::Start.into(),
+            align_y: iced::Alignment::Center.into(),
+            ..Default::default()
+        });
+    }
+    if let Some(pct) = pct {
+        let pct_x = if symbol.is_empty() {
+            text_x
+        } else {
+            text_x + (symbol.chars().count() as f32 + 1.0) * CHAR_W
+        };
+        frame.fill_text(canvas::Text {
+            content: pct.to_owned(),
+            position: Point::new(pct_x, y),
+            color: signed_pct_color(pct, tokens),
+            size: TEXT_SIZE.into(),
+            font: style::AZERET_MONO,
+            align_x: iced::Alignment::Start.into(),
+            align_y: iced::Alignment::Center.into(),
+            ..Default::default()
+        });
+    }
 }
 
 struct EndLabel {
@@ -1790,17 +1885,33 @@ fn truncate_legend_label(label: &str, max_chars: usize) -> String {
     truncated
 }
 
-fn legend_label(symbol: &str, pct: Option<&str>, max_chars: usize) -> String {
+fn legend_label_parts(
+    symbol: &str,
+    pct: Option<&str>,
+    max_chars: usize,
+) -> (String, Option<String>) {
     let Some(pct) = pct else {
-        return truncate_legend_label(symbol, max_chars);
+        return (truncate_legend_label(symbol, max_chars), None);
     };
     let suffix = format!(" {pct}");
     let suffix_len = suffix.chars().count();
     if max_chars <= suffix_len {
-        return truncate_legend_label(pct, max_chars);
+        return (String::new(), Some(truncate_legend_label(pct, max_chars)));
     }
     let symbol_budget = max_chars - suffix_len;
-    format!("{}{suffix}", truncate_legend_label(symbol, symbol_budget))
+    (
+        truncate_legend_label(symbol, symbol_budget),
+        Some(pct.to_owned()),
+    )
+}
+
+fn legend_label(symbol: &str, pct: Option<&str>, max_chars: usize) -> String {
+    let (symbol, pct) = legend_label_parts(symbol, pct, max_chars);
+    match pct {
+        Some(pct) if !symbol.is_empty() => format!("{symbol} {pct}"),
+        Some(pct) => pct,
+        None => symbol,
+    }
 }
 
 fn legend_pct_label<S: SeriesLike>(
@@ -1815,7 +1926,7 @@ fn legend_pct_label<S: SeriesLike>(
             cursor_x.and_then(|cx| {
                 domain::interpolate_y_at(series.points(), cx).map(|yc| {
                     let pct = ((yc / y0) - 1.0) * 100.0;
-                    super::format_pct(pct, step, true)
+                    format_signed_pct(pct, step, true)
                 })
             })
         })
@@ -1965,5 +2076,110 @@ mod legend_tests {
         assert!(label.ends_with(" +1.0%"));
         assert_eq!(legend_label("BTCUSDT", Some("+1.0%"), 27), "BTCUSDT +1.0%");
         assert_eq!(legend_label("BTCUSDT", Some("+1.0%"), 6), "+1.0%");
+    }
+
+    #[test]
+    fn compact_legend_stays_inside_narrow_plot_widths() {
+        let series = [
+            Series::new(
+                ticker("BTCUSDT", Exchange::BinanceLinear, None),
+                Color::WHITE,
+                None,
+            ),
+            Series::new(
+                ticker("@107", Exchange::HyperliquidSpot, Some("HYPEUSDC")),
+                Color::WHITE,
+                None,
+            ),
+            Series::new(
+                ticker("ETHUSDT", Exchange::BinanceLinear, None),
+                Color::WHITE,
+                None,
+            ),
+        ];
+        let comparison = LineComparison::new(&series, Timeframe::M5);
+        for plot_width in [320.0, 160.0, 96.0, 70.0] {
+            let ctx = context(plot_width);
+            let Some(layout) = comparison.compute_legend_layout(
+                &ctx,
+                Some(500),
+                0.1,
+                LegendMode::Compact { include_pct: true },
+            ) else {
+                continue;
+            };
+            assert!(layout.bg.x >= ctx.regions.plot.x + LEGEND_MARGIN);
+            assert!(
+                layout.bg.x + layout.bg.width
+                    <= ctx.regions.plot.x + plot_width - LEGEND_MARGIN + 0.001
+            );
+            assert!(layout.bg.x + layout.bg.width < ctx.regions.y_axis.x);
+            for row in &layout.rows {
+                assert!(row.row_rect.x >= layout.bg.x);
+                assert!(
+                    row.row_rect.x + row.row_rect.width <= layout.bg.x + layout.bg.width + 0.001
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod signed_pct_formatting_tests {
+    use super::format_signed_pct;
+
+    #[test]
+    fn signed_pct_uses_explicit_signs_defines_zero_and_handles_non_finite() {
+        assert_eq!(format_signed_pct(3.418, 0.1, true), "+3.42%");
+        assert_eq!(format_signed_pct(-1.184, 0.1, true), "-1.18%");
+        assert_eq!(format_signed_pct(0.0, 0.1, true), "0.00%");
+        assert_eq!(format_signed_pct(-0.0, 0.1, true), "0.00%");
+        assert_eq!(format_signed_pct(0.0001, 0.1, true), "0.00%");
+        assert_eq!(format_signed_pct(-0.0001, 0.1, true), "0.00%");
+        assert_eq!(format_signed_pct(f32::NAN, 0.1, true), "—");
+        assert_eq!(format_signed_pct(f32::INFINITY, 0.1, true), "—");
+        assert_eq!(format_signed_pct(f32::NEG_INFINITY, 0.1, true), "—");
+    }
+}
+
+#[cfg(test)]
+mod series_tag_contrast_tests {
+    use super::series_tag_text_color;
+    use data::config::theme::contrast_ratio;
+    use iced::Color;
+
+    #[test]
+    fn series_tag_text_chooses_a_contrast_checked_foreground() {
+        let backgrounds = [
+            Color::from_rgb8(0x51, 0xD8, 0xD2),
+            Color::from_rgb8(0xE1, 0xBD, 0x65),
+            Color::from_rgb8(0x38, 0xC9, 0x9A),
+            Color::from_rgb8(0xE1, 0x6B, 0x79),
+            Color::from_rgb8(0x7A, 0xA2, 0xF7),
+            Color::from_rgb8(0xBB, 0x9A, 0xF7),
+            Color::from_rgb8(0x0B, 0x11, 0x18),
+            Color::from_rgb8(0xE4, 0xED, 0xF5),
+            Color::from_rgb8(0x80, 0x80, 0x80),
+        ];
+        for background in backgrounds {
+            let chosen = series_tag_text_color(background);
+            assert!(chosen == Color::WHITE || chosen == Color::BLACK);
+            let chosen_ratio = contrast_ratio(chosen, background);
+            let other = if chosen == Color::WHITE {
+                Color::BLACK
+            } else {
+                Color::WHITE
+            };
+            assert!(chosen_ratio >= 4.5);
+            assert!(chosen_ratio >= contrast_ratio(other, background));
+        }
+        assert_eq!(
+            series_tag_text_color(Color::from_rgb8(0x51, 0xD8, 0xD2)),
+            Color::BLACK
+        );
+        assert_eq!(
+            series_tag_text_color(Color::from_rgb8(0x0B, 0x11, 0x18)),
+            Color::WHITE
+        );
     }
 }
