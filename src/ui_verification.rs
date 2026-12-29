@@ -1530,12 +1530,12 @@ fn visual_prime_dashboard(dashboard: &mut Dashboard, logical_w: f32, logical_h: 
             ResolvedStream::PartiallyReady { configured, .. } => configured.clone(),
             ResolvedStream::Ready(_) => Vec::new(),
         };
-        let ticker = persisted.iter().find_map(|stream| match stream {
+        let ticker = persisted.first().map(|stream| match stream {
             PersistStreamKind::Kline { ticker, .. } | PersistStreamKind::Trades { ticker } => {
-                Some(*ticker)
+                *ticker
             }
             PersistStreamKind::Depth(depth) | PersistStreamKind::DepthAndTrades(depth) => {
-                Some(depth.ticker)
+                depth.ticker
             }
         });
         let Some(ticker) = ticker else {
