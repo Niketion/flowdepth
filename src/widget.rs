@@ -38,7 +38,27 @@ where
     V: std::borrow::Borrow<T> + 'a,
     Message: Clone + 'a,
 {
-    iced::widget::pick_list(selected, options, ToString::to_string).on_select(on_select)
+    iced::widget::pick_list(selected, options, ToString::to_string)
+        .on_select(on_select)
+        .style(style::controls::pick_list)
+        .menu_style(style::controls::pick_list_menu)
+        .padding([4.0, 8.0])
+        .text_size(style::text_size::CONTROL)
+}
+
+/// Lays out an icon and its label in a vertically centered row with a 6px gap.
+#[allow(dead_code)]
+pub fn icon_label_row<'a, Message: 'a>(
+    icon: impl Into<Element<'a, Message>>,
+    label: impl Into<Element<'a, Message>>,
+) -> Element<'a, Message> {
+    let icon: Element<'a, Message> = icon.into();
+    let label: Element<'a, Message> = label.into();
+
+    row![icon, label]
+        .align_y(Alignment::Center)
+        .spacing(6.0)
+        .into()
 }
 
 /// A compact GIF-backed activity indicator used in pane headers.
