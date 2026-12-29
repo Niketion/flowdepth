@@ -16,7 +16,10 @@ pub(super) fn view<'a>(
 ) -> Element<'a, Message> {
     let mut sections = column![];
 
-    use data::chart::gex::{GexExpiryFilter, GexGammaSource, GexLevelColor, GexLevelsConfig};
+    use data::chart::gex::{
+        GexExpiryFilter, GexGammaSource, GexHeatmapPalette, GexLevelColor, GexLevelsConfig,
+        GexVisualizationMode,
+    };
     let levels = cfg.gex_levels();
     let proxy_available = matches!(
         &state.content,
@@ -192,6 +195,52 @@ pub(super) fn view<'a>(
         |value| format!("{value:.0}%"),
         Some(1.0),
     );
+    let visualization_mode = pick_list(
+        GexVisualizationMode::ALL,
+        Some(levels.visualization_mode),
+        move |visualization_mode| {
+            update(GexLevelsConfig {
+                visualization_mode,
+                ..levels
+            })
+        },
+    );
+    let heatmap_palette = pick_list(
+        GexHeatmapPalette::ALL,
+        Some(levels.heatmap_palette),
+        move |heatmap_palette| {
+            update(GexLevelsConfig {
+                heatmap_palette,
+                ..levels
+            })
+        },
+    );
+    let heatmap_opacity = labeled_slider(
+        "Heatmap opacity",
+        0.15..=1.0,
+        levels.heatmap_opacity,
+        move |heatmap_opacity| {
+            update(GexLevelsConfig {
+                heatmap_opacity,
+                ..levels
+            })
+        },
+        |value| format!("{:.0}%", *value * 100.0),
+        Some(0.01),
+    );
+    let heatmap_intensity = labeled_slider(
+        "Heatmap intensity",
+        0.4..=2.0,
+        levels.heatmap_intensity,
+        move |heatmap_intensity| {
+            update(GexLevelsConfig {
+                heatmap_intensity,
+                ..levels
+            })
+        },
+        |value| format!("{:.0}%", *value * 100.0),
+        Some(0.05),
+    );
     let settings = column![
         text("Data").size(crate::style::text_size::SECTION),
         text("Expiry filter"),
@@ -200,6 +249,16 @@ pub(super) fn view<'a>(
         gamma_source,
         minimum_oi,
         minimum_gex,
+        text("Visualization").size(crate::style::text_size::SECTION),
+        text("Visualization mode"),
+        visualization_mode,
+        text("Heatmap palette"),
+        heatmap_palette,
+        heatmap_opacity,
+        heatmap_intensity,
+        toggle("Show heatmap legend", levels.show_heatmap_legend, |c, v| {
+            c.show_heatmap_legend = v
+        }),
         text("Zones").size(crate::style::text_size::SECTION),
         row![text("Positive"), positive_color].spacing(8),
         row![text("Negative"), negative_color].spacing(8),
@@ -246,49 +305,107 @@ pub(super) fn view<'a>(
     if advanced {
         sections = sections.push(settings);
     } else {
-        sections = sections.push(
-            column![
-                text("Expiry filter"),
-                pick_list(
-                    GexExpiryFilter::ALL,
-                    Some(levels.expiry_filter),
-                    move |expiry_filter| update(GexLevelsConfig {
-                        expiry_filter,
+        let mut basic = column![
+            text("Expiry filter"),
+            pick_list(
+                GexExpiryFilter::ALL,
+                Some(levels.expiry_filter),
+                move |expiry_filter| update(GexLevelsConfig {
+                    expiry_filter,
+                    ..levels
+                })
+            ),
+            text("Gamma source"),
+            pick_list(
+                GexGammaSource::ALL,
+                Some(levels.gamma_source),
+                move |gamma_source| update(GexLevelsConfig {
+                    gamma_source,
+                    ..levels
+                })
+            ),
+            text("Visualization mode"),
+            pick_list(
+                GexVisualizationMode::ALL,
+                Some(levels.visualization_mode),
+                move |visualization_mode| update(GexLevelsConfig {
+                    visualization_mode,
+                    ..levels
+                })
+            ),
+        ]
+        .spacing(8);
+        if levels.visualization_mode == GexVisualizationMode::ExposureHeatmap {
+            basic = basic.push(text("Heatmap palette"));
+            basic = basic.push(pick_list(
+                GexHeatmapPalette::ALL,
+                Some(levels.heatmap_palette),
+                move |heatmap_palette| {
+                    update(GexLevelsConfig {
+                        heatmap_palette,
                         ..levels
                     })
-                ),
-                text("Gamma source"),
-                pick_list(
-                    GexGammaSource::ALL,
-                    Some(levels.gamma_source),
-                    move |gamma_source| update(GexLevelsConfig {
-                        gamma_source,
+                },
+            ));
+            basic = basic.push(labeled_slider(
+                "Heatmap opacity",
+                0.15..=1.0,
+                levels.heatmap_opacity,
+                move |heatmap_opacity| {
+                    update(GexLevelsConfig {
+                        heatmap_opacity,
                         ..levels
                     })
-                ),
-                toggle(
-                    "Show current profile",
-                    levels.show_current_profile,
-                    |c, v| c.show_current_profile = v
-                ),
-                toggle(
-                    "Show active projection",
-                    levels.show_active_projection,
-                    |c, v| c.show_active_projection = v
-                ),
-                toggle("Show call wall", levels.show_call_wall_marker, |c, v| c
-                    .show_call_wall_marker =
-                    v),
-                toggle("Show put wall", levels.show_put_wall_marker, |c, v| c
-                    .show_put_wall_marker =
-                    v),
-                toggle("Show gamma flip", levels.show_gamma_flip_marker, |c, v| c
-                    .show_gamma_flip_marker =
-                    v),
-                text(provider_status).size(crate::style::text_size::SMALL)
-            ]
-            .spacing(8),
-        );
+                },
+                |value| format!("{:.0}%", *value * 100.0),
+                Some(0.01),
+            ));
+            basic = basic.push(labeled_slider(
+                "Heatmap intensity",
+                0.4..=2.0,
+                levels.heatmap_intensity,
+                move |heatmap_intensity| {
+                    update(GexLevelsConfig {
+                        heatmap_intensity,
+                        ..levels
+                    })
+                },
+                |value| format!("{:.0}%", *value * 100.0),
+                Some(0.05),
+            ));
+            basic = basic.push(toggle(
+                "Show heatmap legend",
+                levels.show_heatmap_legend,
+                |c, v| c.show_heatmap_legend = v,
+            ));
+        }
+        basic = basic.push(toggle(
+            "Show current profile",
+            levels.show_current_profile,
+            |c, v| c.show_current_profile = v,
+        ));
+        basic = basic.push(toggle(
+            "Show active projection",
+            levels.show_active_projection,
+            |c, v| c.show_active_projection = v,
+        ));
+        basic = basic.push(toggle(
+            "Show call wall",
+            levels.show_call_wall_marker,
+            |c, v| c.show_call_wall_marker = v,
+        ));
+        basic = basic.push(toggle(
+            "Show put wall",
+            levels.show_put_wall_marker,
+            |c, v| c.show_put_wall_marker = v,
+        ));
+        basic = basic.push(toggle(
+            "Show gamma flip",
+            levels.show_gamma_flip_marker,
+            |c, v| c.show_gamma_flip_marker = v,
+        ));
+        basic = basic.push(text(provider_status).size(crate::style::text_size::SMALL));
+        sections = sections.push(basic);
     }
 
     sections.into()

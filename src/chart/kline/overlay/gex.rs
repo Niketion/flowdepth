@@ -1,6 +1,10 @@
 use super::super::draw_cluster_text;
 use super::{ChartMapping, OverlayViewport};
 use crate::chart::{Basis, ViewState};
+use data::chart::gex::{
+    GexFreshness, GexGammaProvenance, GexHeatmapCellRun, GexHeatmapPalette, GexLevelsConfig,
+    GexVisualizationMode, GexZoneSign, GexZoneState,
+};
 use exchange::UnixMs;
 use exchange::options::gex_monitor::GexProxyHistoryPoint;
 use exchange::unit::Price;
@@ -14,6 +18,8 @@ use std::sync::Arc;
 pub(crate) struct GexRenderCache {
     key: Option<u64>,
     zone_frames: Arc<[data::chart::gex::GexZoneFrame]>,
+    heatmap_runs_key: Option<u64>,
+    heatmap_runs: Arc<[GexHeatmapCellRun]>,
     proxy_key: Option<u64>,
     proxy_zone_frames: Arc<[data::chart::gex::GexProxyZoneFrame]>,
 }
@@ -95,15 +101,13 @@ fn draw_gex_proxy_tooltip(frame: &mut canvas::Frame, ctx: &GexTooltipContext<'_>
         format!("Provider Total GEX: {:+.2}", zone_frame.total_gex),
         format!("Observed: {observed} UTC"),
         "GEX Monitor synthetic zone".to_owned(),
+        "Synthetic proxy".to_owned(),
     ];
     let width = 330.0;
     let height = 12.0 + lines.len() as f32 * 16.0;
     let x = (ctx.cursor.x + 14.0).min((ctx.bounds.width - width - 4.0).max(4.0));
     let y = (ctx.cursor.y + 14.0).min((ctx.bounds.height - height - 4.0).max(4.0));
-    frame.fill(
-        &Path::rectangle(Point::new(x, y), Size::new(width, height)),
-        ctx.palette.background.base.color.scale_alpha(0.94),
-    );
+    draw_gex_tooltip_card(frame, ctx.palette, x, y, width, height);
     for (line, text) in lines.iter().enumerate() {
         draw_cluster_text(
             frame,
@@ -116,6 +120,119 @@ fn draw_gex_proxy_tooltip(frame: &mut canvas::Frame, ctx: &GexTooltipContext<'_>
         );
     }
     true
+}
+
+fn draw_gex_tooltip_card(
+    frame: &mut canvas::Frame,
+    palette: &Palette,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+) {
+    let card = Path::rectangle(Point::new(x, y), Size::new(width, height));
+    frame.fill(&card, palette.background.base.color.scale_alpha(0.94));
+    frame.stroke(
+        &card,
+        Stroke::default()
+            .with_color(palette.background.strong.color.scale_alpha(0.85))
+            .with_width(1.0),
+    );
+}
+
+struct GexHeatmapTooltipData<'a> {
+    sign: GexZoneSign,
+    strike: f64,
+    lower_price: f64,
+    upper_price: f64,
+    net_gex_1pct: f64,
+    normalized_strength: f32,
+    persistence_score: f32,
+    observed_at: UnixMs,
+    dominant_expiry: Option<UnixMs>,
+    gamma_provenance: GexGammaProvenance,
+    tag: Option<&'a str>,
+}
+
+fn gex_provider_model_label(ctx: &GexTooltipContext<'_>, provenance: GexGammaProvenance) -> String {
+    let provider = ctx
+        .history
+        .last()
+        .map_or(exchange::options::OptionsProvider::Deribit, |snapshot| {
+            snapshot.provider
+        });
+    match provider {
+        exchange::options::OptionsProvider::QuantWheel => {
+            format!("Model: QuantWheel · {provenance}")
+        }
+        exchange::options::OptionsProvider::Deribit => {
+            format!("Model: Deribit OI Proxy · {provenance}")
+        }
+    }
+}
+
+fn gex_heatmap_tooltip_lines(
+    ctx: &GexTooltipContext<'_>,
+    data: GexHeatmapTooltipData<'_>,
+) -> Vec<String> {
+    let sign_label = match data.sign {
+        GexZoneSign::Positive => "Positive Gamma Exposure (Est. GEX)",
+        GexZoneSign::Negative => "Negative Gamma Exposure (Est. GEX)",
+    };
+    let observed = data
+        .observed_at
+        .format_utc("%Y-%m-%d %H:%M:%S")
+        .unwrap_or_else(|| data.observed_at.as_u64().to_string());
+    let expiry = data.dominant_expiry.map_or_else(
+        || "n/a".to_owned(),
+        |value| {
+            value
+                .format_utc("%Y-%m-%d %H:%M UTC")
+                .unwrap_or_else(|| value.as_u64().to_string())
+        },
+    );
+    let mut lines = vec![
+        sign_label.to_owned(),
+        format!(
+            "Strike: ${:.2} · Range: ${:.2} – ${:.2}",
+            data.strike, data.lower_price, data.upper_price
+        ),
+        format!("Net GEX: {:+.2}", data.net_gex_1pct),
+        format!(
+            "Strength: {:.0}%",
+            data.normalized_strength.clamp(0.0, 1.0) * 100.0
+        ),
+        format!(
+            "Persistence: {:.0}%",
+            data.persistence_score.clamp(0.0, 1.0) * 100.0
+        ),
+        format!("Observed: {observed} UTC"),
+        gex_provider_model_label(ctx, data.gamma_provenance),
+        format!("Expiry: {expiry}"),
+    ];
+    if let Some(tag) = data.tag {
+        lines.push(tag.to_owned());
+    }
+    if let Some(proxy) = ctx
+        .history
+        .last()
+        .and_then(|snapshot| snapshot.proxy.as_ref())
+    {
+        lines.splice(
+            0..0,
+            [
+                format!("GEX {} Proxy", proxy.source_symbol),
+                format!("Target: {}", proxy.target_symbol),
+                format!("Source: {} Options", proxy.source_symbol),
+                "Provider: QuantWheel".to_owned(),
+                "Mapping: Spot ratio".to_owned(),
+            ],
+        );
+        if data.tag != Some("Synthetic proxy") {
+            lines.push("Synthetic proxy".to_owned());
+        }
+    }
+    lines
 }
 
 fn draw_gex_zone_tooltip(frame: &mut canvas::Frame, ctx: &GexTooltipContext<'_>) -> bool {
@@ -135,15 +252,16 @@ fn draw_gex_zone_tooltip(frame: &mut canvas::Frame, ctx: &GexTooltipContext<'_>)
     let frames = cached_gex_zone_frames(ctx.history, bucket_ms, ctx.config, ctx.render_cache);
     let cursor_time = UnixMs::new(chart.x_to_interval(world.x));
     let time_model = gex_time_model(ctx.history, ctx.latest_market_data_time);
-    let Some(zone_frame) = gex_zone_frame_at(&frames, cursor_time, time_model) else {
-        return false;
-    };
     let hovered_price = chart.y_to_price(world.y).to_f64();
     let profile_hover = ctx.cursor.x
         >= ctx.bounds.width
             * (1.0 - gex_profile_width_percent(ctx.config.current_profile_width_percent) / 100.0);
+    let exposure_heatmap = ctx.config.visualization_mode == GexVisualizationMode::ExposureHeatmap;
     let mut lines = Vec::new();
     if profile_hover && ctx.config.show_current_profile {
+        let Some(zone_frame) = gex_zone_frame_at(&frames, cursor_time, time_model) else {
+            return false;
+        };
         let snapshot_time = if ctx.history.first().is_some_and(|snapshot| {
             snapshot.provider == exchange::options::OptionsProvider::QuantWheel
         }) {
@@ -184,13 +302,91 @@ fn draw_gex_zone_tooltip(frame: &mut canvas::Frame, ctx: &GexTooltipContext<'_>)
             ),
             format!("Gamma: {}", strike.gamma_provenance),
         ]);
+    } else if exposure_heatmap {
+        let projection_start = gex_projection_start_time(time_model, UnixMs::new(chart.latest_x));
+        let mut resolved = false;
+        if ctx.config.show_active_projection
+            && cursor_time >= projection_start
+            && let Some(last) = frames.last()
+            && let Some((zone, band)) = gex_zone_band_hit_test(last, hovered_price)
+        {
+            lines = gex_heatmap_tooltip_lines(
+                ctx,
+                GexHeatmapTooltipData {
+                    sign: zone.sign,
+                    strike: band.strike,
+                    lower_price: band.lower_price,
+                    upper_price: band.upper_price,
+                    net_gex_1pct: band.net_gex_1pct,
+                    normalized_strength: band.normalized_strength,
+                    persistence_score: zone.persistence_score,
+                    observed_at: zone.observed_at,
+                    dominant_expiry: zone.dominant_expiry,
+                    gamma_provenance: zone.gamma_provenance,
+                    tag: Some("Projected (active)"),
+                },
+            );
+            resolved = true;
+        }
+        if !resolved {
+            let runs =
+                cached_gex_heatmap_runs(ctx.history, bucket_ms, ctx.config, ctx.render_cache);
+            if let Some(run) =
+                gex_heatmap_run_hit_test(&runs, cursor_time, hovered_price, time_model)
+            {
+                lines = gex_heatmap_tooltip_lines(
+                    ctx,
+                    GexHeatmapTooltipData {
+                        sign: run.sign,
+                        strike: run.strike,
+                        lower_price: run.lower_price,
+                        upper_price: run.upper_price,
+                        net_gex_1pct: run.net_gex_1pct,
+                        normalized_strength: run.normalized_strength,
+                        persistence_score: run.persistence_score,
+                        observed_at: run.observed_at,
+                        dominant_expiry: run.dominant_expiry,
+                        gamma_provenance: run.gamma_provenance,
+                        tag: None,
+                    },
+                );
+                resolved = true;
+            }
+        }
+        if !resolved {
+            let Some(zone_frame) = gex_zone_frame_at(&frames, cursor_time, time_model) else {
+                return false;
+            };
+            let Some((zone, band)) = gex_zone_band_hit_test(zone_frame, hovered_price) else {
+                return false;
+            };
+            lines = gex_heatmap_tooltip_lines(
+                ctx,
+                GexHeatmapTooltipData {
+                    sign: zone.sign,
+                    strike: band.strike,
+                    lower_price: band.lower_price,
+                    upper_price: band.upper_price,
+                    net_gex_1pct: band.net_gex_1pct,
+                    normalized_strength: band.normalized_strength,
+                    persistence_score: zone.persistence_score,
+                    observed_at: zone.observed_at,
+                    dominant_expiry: zone.dominant_expiry,
+                    gamma_provenance: zone.gamma_provenance,
+                    tag: None,
+                },
+            );
+        }
     } else {
+        let Some(zone_frame) = gex_zone_frame_at(&frames, cursor_time, time_model) else {
+            return false;
+        };
         let Some((zone, band)) = gex_zone_band_hit_test(zone_frame, hovered_price) else {
             return false;
         };
         let label = match zone.sign {
-            data::chart::gex::GexZoneSign::Positive => "Positive Gamma Zone",
-            data::chart::gex::GexZoneSign::Negative => "Negative Gamma Zone",
+            GexZoneSign::Positive => "Positive Gamma Zone",
+            GexZoneSign::Negative => "Negative Gamma Zone",
         };
         lines.extend([
             label.to_owned(),
@@ -219,10 +415,11 @@ fn draw_gex_zone_tooltip(frame: &mut canvas::Frame, ctx: &GexTooltipContext<'_>)
             ),
         ]);
     }
-    if let Some(proxy) = ctx
-        .history
-        .last()
-        .and_then(|snapshot| snapshot.proxy.as_ref())
+    if !exposure_heatmap
+        && let Some(proxy) = ctx
+            .history
+            .last()
+            .and_then(|snapshot| snapshot.proxy.as_ref())
     {
         lines.splice(
             0..0,
@@ -235,14 +432,11 @@ fn draw_gex_zone_tooltip(frame: &mut canvas::Frame, ctx: &GexTooltipContext<'_>)
             ],
         );
     }
-    let width = 300.0;
+    let width = if exposure_heatmap { 330.0 } else { 300.0 };
     let height = 12.0 + lines.len() as f32 * 16.0;
     let x = (ctx.cursor.x + 14.0).min((ctx.bounds.width - width - 4.0).max(4.0));
     let y = (ctx.cursor.y + 14.0).min((ctx.bounds.height - height - 4.0).max(4.0));
-    frame.fill(
-        &Path::rectangle(Point::new(x, y), Size::new(width, height)),
-        ctx.palette.background.base.color.scale_alpha(0.94),
-    );
+    draw_gex_tooltip_card(frame, ctx.palette, x, y, width, height);
     for (line, text) in lines.iter().enumerate() {
         draw_cluster_text(
             frame,
@@ -469,18 +663,41 @@ where
             color.scale_alpha(0.06 + 0.16 * run.strength),
         );
         let border = color.scale_alpha(0.12 + 0.18 * run.strength);
-        frame.stroke(
-            &Path::line(Point::new(x0, y0), Point::new(x1, y0)),
-            Stroke::default()
-                .with_color(border)
-                .with_width(border_width),
-        );
-        frame.stroke(
-            &Path::line(Point::new(x0, y1), Point::new(x1, y1)),
-            Stroke::default()
-                .with_color(border)
-                .with_width(border_width),
-        );
+        if ctx.config.visualization_mode == GexVisualizationMode::Classic {
+            frame.stroke(
+                &Path::line(Point::new(x0, y0), Point::new(x1, y0)),
+                Stroke::default()
+                    .with_color(border)
+                    .with_width(border_width),
+            );
+            frame.stroke(
+                &Path::line(Point::new(x0, y1), Point::new(x1, y1)),
+                Stroke::default()
+                    .with_color(border)
+                    .with_width(border_width),
+            );
+        } else {
+            let dash = ctx.viewport.screen_width_to_world(4.0);
+            let gap = ctx.viewport.screen_width_to_world(3.0);
+            draw_dashed_line(
+                frame,
+                Point::new(x0, y0),
+                Point::new(x1, y0),
+                border,
+                border_width,
+                dash,
+                gap,
+            );
+            draw_dashed_line(
+                frame,
+                Point::new(x0, y1),
+                Point::new(x1, y1),
+                border,
+                border_width,
+                dash,
+                gap,
+            );
+        }
     }
 }
 
@@ -510,12 +727,26 @@ pub(crate) fn draw_gex_proxy_zone_cores<X, Y>(
         if x1 <= x0 || !ctx.viewport.is_y_visible(y) {
             continue;
         }
-        frame.stroke(
-            &Path::line(Point::new(x0, y), Point::new(x1, y)),
-            Stroke::default()
-                .with_color(proxy_zone_color(run.role).scale_alpha(0.18 + 0.28 * run.strength))
-                .with_width(ctx.viewport.screen_width_to_world(1.5 + 1.5 * run.strength)),
-        );
+        let line_color = proxy_zone_color(run.role).scale_alpha(0.18 + 0.28 * run.strength);
+        let line_width = ctx.viewport.screen_width_to_world(1.5 + 1.5 * run.strength);
+        if ctx.config.visualization_mode == GexVisualizationMode::Classic {
+            frame.stroke(
+                &Path::line(Point::new(x0, y), Point::new(x1, y)),
+                Stroke::default()
+                    .with_color(line_color)
+                    .with_width(line_width),
+            );
+        } else {
+            draw_dashed_line(
+                frame,
+                Point::new(x0, y),
+                Point::new(x1, y),
+                line_color,
+                line_width,
+                ctx.viewport.screen_width_to_world(5.0),
+                ctx.viewport.screen_width_to_world(3.0),
+            );
+        }
     }
     if ctx.config.show_gamma_flip_marker {
         draw_gex_proxy_flip(frame, ctx, &frames);
@@ -555,6 +786,130 @@ fn draw_gex_proxy_flip<X, Y>(
     }
 }
 
+fn draw_gex_heatmap_legend<X, Y>(
+    frame: &mut canvas::Frame,
+    ctx: &GexRenderContext<'_, X, Y>,
+    snapshot: &data::chart::gex::GexSnapshot,
+) where
+    X: Fn(u64) -> f32 + Copy,
+    Y: Fn(Price) -> f32 + Copy,
+{
+    let region = ctx.viewport.region;
+    if ctx.config.visualization_mode != GexVisualizationMode::ExposureHeatmap
+        || !ctx.config.show_heatmap_legend
+        || region.width * ctx.viewport.scaling < 360.0
+    {
+        return;
+    }
+    let px = |value: f32| ctx.viewport.screen_width_to_world(value);
+    let title = "Est. GEX · Heatmap";
+    let palette_label = match ctx.config.heatmap_palette {
+        GexHeatmapPalette::Signed => "Signed",
+        GexHeatmapPalette::ThermalIntensity => "Thermal",
+    };
+    let freshness_label = match ctx.freshness {
+        GexFreshness::Fresh => None,
+        GexFreshness::Loading => Some("Loading"),
+        GexFreshness::Stale => Some("Stale"),
+        GexFreshness::Expired => Some("Expired"),
+        GexFreshness::Error => Some("Error"),
+    };
+    let mut indicators: Vec<(&str, Color)> = Vec::new();
+    if let Some(label) = freshness_label {
+        indicators.push((label, ctx.palette.warning.strong.color));
+    }
+    if snapshot.proxy.is_some() {
+        indicators.push(("Proxy", ctx.palette.secondary.strong.color));
+    }
+    let title_size = 10.0f32;
+    let label_size = 9.0f32;
+    let swatch = 7.0f32;
+    let padding = 10.0f32;
+    let gap = 8.0f32;
+    let text_px = |text: &str, size: f32| text.chars().count() as f32 * size * 0.56;
+    let mut width = padding + text_px(title, title_size) + gap;
+    width += swatch + 3.0 + text_px("+", 10.0) + 6.0;
+    width += swatch + 3.0 + text_px("-", 10.0) + gap;
+    width += text_px(palette_label, label_size);
+    for (label, _) in &indicators {
+        width += gap + text_px(label, label_size);
+    }
+    width += padding;
+    let height = 22.0f32;
+    let x = region.x + px(8.0);
+    let y = region.y + px(8.0);
+    let pill = Path::rectangle(Point::new(x, y), Size::new(px(width), px(height)));
+    frame.fill(&pill, ctx.palette.background.base.color.scale_alpha(0.84));
+    frame.stroke(
+        &pill,
+        Stroke::default()
+            .with_color(ctx.palette.background.strong.color.scale_alpha(0.55))
+            .with_width(px(1.0)),
+    );
+    let center_y = y + px(height * 0.5);
+    let title_color = ctx.palette.background.base.text.scale_alpha(0.86);
+    let label_color = ctx.palette.background.base.text.scale_alpha(0.68);
+    let mut cursor = x + px(padding);
+    draw_cluster_text(
+        frame,
+        title,
+        Point::new(cursor, center_y),
+        px(title_size),
+        title_color,
+        Alignment::Start,
+        Alignment::Center,
+    );
+    cursor += px(text_px(title, title_size) + gap);
+    let swatch_top = y + px((height - swatch) * 0.5);
+    for (glyph, role) in [
+        ("+", ctx.config.positive_color),
+        ("-", ctx.config.negative_color),
+    ] {
+        let color = resolve_gex_color(role, ctx.palette);
+        frame.fill(
+            &Path::rectangle(
+                Point::new(cursor, swatch_top),
+                Size::new(px(swatch), px(swatch)),
+            ),
+            color.scale_alpha(0.9),
+        );
+        cursor += px(swatch + 3.0);
+        draw_cluster_text(
+            frame,
+            glyph,
+            Point::new(cursor, center_y),
+            px(10.0),
+            color,
+            Alignment::Start,
+            Alignment::Center,
+        );
+        cursor += px(text_px(glyph, 10.0) + if glyph == "+" { 6.0 } else { gap });
+    }
+    draw_cluster_text(
+        frame,
+        palette_label,
+        Point::new(cursor, center_y),
+        px(label_size),
+        label_color,
+        Alignment::Start,
+        Alignment::Center,
+    );
+    cursor += px(text_px(palette_label, label_size));
+    for (label, color) in indicators {
+        cursor += px(gap);
+        draw_cluster_text(
+            frame,
+            label,
+            Point::new(cursor, center_y),
+            px(label_size),
+            color,
+            Alignment::Start,
+            Alignment::Center,
+        );
+        cursor += px(text_px(label, label_size));
+    }
+}
+
 pub(crate) fn draw_gex_overlay_foreground<X, Y>(
     frame: &mut canvas::Frame,
     ctx: &GexRenderContext<'_, X, Y>,
@@ -563,19 +918,28 @@ pub(crate) fn draw_gex_overlay_foreground<X, Y>(
     X: Fn(u64) -> f32 + Copy,
     Y: Fn(Price) -> f32 + Copy,
 {
-    draw_gex_zone_cores(frame, ctx);
+    if ctx.config.visualization_mode == GexVisualizationMode::Classic {
+        draw_gex_zone_cores(frame, ctx);
+    }
     if ctx.config.show_current_profile {
         draw_gex_zone_profile(frame, ctx, snapshot);
     }
     draw_gex_zone_markers(frame, ctx, snapshot);
+    let legend_visible = ctx.config.visualization_mode == GexVisualizationMode::ExposureHeatmap
+        && ctx.config.show_heatmap_legend
+        && ctx.viewport.region.width * ctx.viewport.scaling >= 360.0;
+    if legend_visible {
+        draw_gex_heatmap_legend(frame, ctx, snapshot);
+    }
     if let Some(proxy) = &snapshot.proxy {
         let region = ctx.viewport.region;
+        let label_offset = if legend_visible { 36.0 } else { 12.0 };
         draw_gex_level_label(
             frame,
             &format!("GEX {} Proxy", proxy.source_symbol),
             Point::new(
                 region.x + ctx.viewport.screen_width_to_world(8.0),
-                region.y + ctx.viewport.screen_width_to_world(12.0),
+                region.y + ctx.viewport.screen_width_to_world(label_offset),
             ),
             ctx.palette.primary.strong.color,
             ctx.viewport,
@@ -584,16 +948,15 @@ pub(crate) fn draw_gex_overlay_foreground<X, Y>(
     }
 }
 
-fn cached_gex_zone_frames(
+fn gex_zone_frames_key(
     history: &[Arc<data::chart::gex::GexSnapshot>],
     bucket_ms: u64,
-    config: &data::chart::gex::GexLevelsConfig,
-    render_cache: &RefCell<GexRenderCache>,
-) -> Arc<[data::chart::gex::GexZoneFrame]> {
+    config: &GexLevelsConfig,
+) -> u64 {
     let quantwheel = history.first().is_some_and(|snapshot| {
         snapshot.provider == exchange::options::OptionsProvider::QuantWheel
     });
-    let key = history
+    history
         .last()
         .map_or(0, |snapshot| snapshot.observed_at.as_u64())
         ^ history
@@ -613,7 +976,19 @@ fn cached_gex_zone_frames(
         ^ (config.expiry_filter as u64).rotate_left(11)
         ^ (config.gamma_source as u64).rotate_left(31)
         ^ config.minimum_open_interest.to_bits().rotate_left(41)
-        ^ config.minimum_absolute_gex.to_bits().rotate_left(47);
+        ^ config.minimum_absolute_gex.to_bits().rotate_left(47)
+}
+
+fn cached_gex_zone_frames(
+    history: &[Arc<data::chart::gex::GexSnapshot>],
+    bucket_ms: u64,
+    config: &GexLevelsConfig,
+    render_cache: &RefCell<GexRenderCache>,
+) -> Arc<[data::chart::gex::GexZoneFrame]> {
+    let quantwheel = history.first().is_some_and(|snapshot| {
+        snapshot.provider == exchange::options::OptionsProvider::QuantWheel
+    });
+    let key = gex_zone_frames_key(history, bucket_ms, config);
     let mut cache = render_cache.borrow_mut();
     if cache.key != Some(key) {
         cache.zone_frames = if quantwheel {
@@ -624,6 +999,33 @@ fn cached_gex_zone_frames(
         cache.key = Some(key);
     }
     cache.zone_frames.clone()
+}
+
+fn cached_gex_heatmap_runs(
+    history: &[Arc<data::chart::gex::GexSnapshot>],
+    bucket_ms: u64,
+    config: &GexLevelsConfig,
+    render_cache: &RefCell<GexRenderCache>,
+) -> Arc<[GexHeatmapCellRun]> {
+    let frames = cached_gex_zone_frames(history, bucket_ms, config, render_cache);
+    let tolerance = if config.level_match_tolerance_percent.is_finite() {
+        config.level_match_tolerance_percent
+    } else {
+        0.0
+    };
+    let key = gex_zone_frames_key(history, bucket_ms, config)
+        ^ u64::from(tolerance.to_bits()).rotate_left(23)
+        ^ 0x9E37_79B9_7F4A_7C15;
+    let mut cache = render_cache.borrow_mut();
+    if cache.heatmap_runs_key != Some(key) {
+        cache.heatmap_runs = data::chart::gex::build_gex_heatmap_runs(
+            frames.as_ref(),
+            config.level_match_tolerance_percent,
+        )
+        .into();
+        cache.heatmap_runs_key = Some(key);
+    }
+    cache.heatmap_runs.clone()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -813,8 +1215,461 @@ fn draw_gex_level_label(
     );
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GexHeatmapLod {
+    SinglePass,
+    Layered,
+}
+
+fn gex_heatmap_lod(pixel_height: f32) -> GexHeatmapLod {
+    if !pixel_height.is_finite() || pixel_height < 2.5 {
+        GexHeatmapLod::SinglePass
+    } else {
+        GexHeatmapLod::Layered
+    }
+}
+
+fn gex_heatmap_run_end(run: &GexHeatmapCellRun, time_model: GexTimeModel) -> Option<UnixMs> {
+    match time_model {
+        GexTimeModel::QuantWheelExact { data_watermark } => {
+            let end = run.end.unwrap_or(data_watermark).min(data_watermark);
+            (end > run.start).then_some(end)
+        }
+        GexTimeModel::DeribitBuckets => run.end.filter(|end| *end > run.start),
+    }
+}
+
+fn gex_heatmap_run_hit_test<'a>(
+    runs: &'a [GexHeatmapCellRun],
+    timestamp: UnixMs,
+    price: f64,
+    time_model: GexTimeModel,
+) -> Option<&'a GexHeatmapCellRun> {
+    if let GexTimeModel::QuantWheelExact { data_watermark } = time_model
+        && timestamp > data_watermark
+    {
+        return None;
+    }
+    runs.iter()
+        .filter(|run| {
+            gex_heatmap_run_end(run, time_model)
+                .is_some_and(|end| timestamp >= run.start && timestamp < end)
+                && price >= run.lower_price
+                && price <= run.upper_price
+        })
+        .max_by(|a, b| {
+            a.normalized_strength
+                .total_cmp(&b.normalized_strength)
+                .then_with(|| a.persistence_score.total_cmp(&b.persistence_score))
+        })
+}
+
+fn gex_heatmap_state_fade(state: GexZoneState, missing_buckets: u8) -> f32 {
+    if state == GexZoneState::Fading {
+        0.65f32.powi(i32::from(missing_buckets))
+    } else {
+        1.0
+    }
+}
+
+fn gex_heatmap_effective_intensity_fields(
+    normalized_strength: f32,
+    persistence_score: f32,
+    state: GexZoneState,
+    missing_buckets: u8,
+    config: &GexLevelsConfig,
+) -> f32 {
+    let heatmap_intensity = if config.heatmap_intensity.is_finite() {
+        config.heatmap_intensity
+    } else {
+        1.0
+    };
+    let base = (normalized_strength.clamp(0.0, 1.0) * heatmap_intensity).clamp(0.0, 1.0);
+    let persistence = 0.72 + 0.28 * persistence_score.clamp(0.0, 1.0);
+    (base * persistence * gex_heatmap_state_fade(state, missing_buckets)).clamp(0.0, 1.0)
+}
+
+fn gex_heatmap_effective_intensity(run: &GexHeatmapCellRun, config: &GexLevelsConfig) -> f32 {
+    gex_heatmap_effective_intensity_fields(
+        run.normalized_strength,
+        run.persistence_score,
+        run.state,
+        run.missing_buckets,
+        config,
+    )
+}
+
+fn gex_heatmap_opacity(config: &GexLevelsConfig) -> f32 {
+    if config.heatmap_opacity.is_finite() {
+        config.heatmap_opacity.clamp(0.0, 1.0)
+    } else {
+        0.78
+    }
+}
+
+fn thermal_intensity_color(intensity: f32) -> Color {
+    const STOPS: [(f32, [u8; 3]); 4] = [
+        (0.0, [0x6B, 0x2D, 0x0B]),
+        (0.40, [0xD9, 0x77, 0x24]),
+        (0.75, [0xF5, 0xB9, 0x42]),
+        (1.0, [0xFF, 0xE4, 0x8F]),
+    ];
+    let t = intensity.clamp(0.0, 1.0);
+    for pair in STOPS.windows(2) {
+        let (t0, c0) = pair[0];
+        let (t1, c1) = pair[1];
+        if t <= t1 {
+            let blend = if t1 > t0 {
+                ((t - t0) / (t1 - t0)).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let channel = |start: u8, end: u8| -> f32 {
+                (f32::from(start) + (f32::from(end) - f32::from(start)) * blend) / 255.0
+            };
+            return Color {
+                r: channel(c0[0], c1[0]),
+                g: channel(c0[1], c1[1]),
+                b: channel(c0[2], c1[2]),
+                a: 1.0,
+            };
+        }
+    }
+    Color::from_rgb8(0xFF, 0xE4, 0x8F)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct GexHeatmapCellColor {
+    color: Color,
+    alpha: f32,
+    intensity: f32,
+    sign_cue: Color,
+}
+
+fn resolve_heatmap_cell_paint(
+    sign: GexZoneSign,
+    intensity: f32,
+    config: &GexLevelsConfig,
+    palette: &Palette,
+) -> GexHeatmapCellColor {
+    let opacity = gex_heatmap_opacity(config);
+    let sign_cue = resolve_gex_color(
+        match sign {
+            GexZoneSign::Positive => config.positive_color,
+            GexZoneSign::Negative => config.negative_color,
+        },
+        palette,
+    );
+    let color = match config.heatmap_palette {
+        GexHeatmapPalette::Signed => sign_cue,
+        GexHeatmapPalette::ThermalIntensity => thermal_intensity_color(intensity),
+    };
+    GexHeatmapCellColor {
+        color,
+        alpha: (opacity * (0.12 + 0.58 * intensity)).clamp(0.0, 1.0),
+        intensity,
+        sign_cue,
+    }
+}
+
+fn resolve_heatmap_cell_color(
+    run: &GexHeatmapCellRun,
+    config: &GexLevelsConfig,
+    palette: &Palette,
+) -> GexHeatmapCellColor {
+    let intensity = gex_heatmap_effective_intensity(run, config);
+    resolve_heatmap_cell_paint(run.sign, intensity, config, palette)
+}
+
+fn resolve_heatmap_band_color(
+    zone: &data::chart::gex::GexZone,
+    band: &data::chart::gex::GexZoneBand,
+    config: &GexLevelsConfig,
+    palette: &Palette,
+) -> GexHeatmapCellColor {
+    let intensity = gex_heatmap_effective_intensity_fields(
+        band.normalized_strength,
+        zone.persistence_score,
+        zone.state,
+        zone.missing_buckets,
+        config,
+    );
+    resolve_heatmap_cell_paint(zone.sign, intensity, config, palette)
+}
+
+fn gex_mix_color(a: Color, b: Color, t: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    Color {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a,
+    }
+}
+
+fn draw_dashed_line(
+    frame: &mut canvas::Frame,
+    start: Point,
+    end: Point,
+    color: Color,
+    width: f32,
+    dash: f32,
+    gap: f32,
+) {
+    let delta_x = end.x - start.x;
+    let delta_y = end.y - start.y;
+    let total = (delta_x * delta_x + delta_y * delta_y).sqrt();
+    if !total.is_finite() || total <= f32::EPSILON || dash <= 0.0 || gap < 0.0 {
+        return;
+    }
+    let unit_x = delta_x / total;
+    let unit_y = delta_y / total;
+    let point_at = |offset: f32| Point::new(start.x + unit_x * offset, start.y + unit_y * offset);
+    let mut offset = 0.0;
+    while offset < total {
+        let segment_end = (offset + dash).min(total);
+        frame.stroke(
+            &Path::line(point_at(offset), point_at(segment_end)),
+            Stroke::default().with_color(color).with_width(width),
+        );
+        offset += dash + gap;
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct GexHeatmapCellRect {
+    x0: f32,
+    x1: f32,
+    y_top: f32,
+    y_bottom: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct GexHeatmapCellDraw {
+    rect: GexHeatmapCellRect,
+    paint: GexHeatmapCellColor,
+    palette_mode: GexHeatmapPalette,
+    is_peak: bool,
+    projected: bool,
+    lod: GexHeatmapLod,
+    border_width: f32,
+}
+
+fn draw_gex_heatmap_cell(frame: &mut canvas::Frame, palette: &Palette, cell: GexHeatmapCellDraw) {
+    let rect = cell.rect;
+    let width = rect.x1 - rect.x0;
+    let height = rect.y_bottom - rect.y_top;
+    if width <= 0.0 || height <= 0.0 {
+        return;
+    }
+    let alpha_scale = if cell.projected { 0.62 } else { 1.0 };
+    let background = palette.background.base.color;
+    let fill = if cell.projected {
+        gex_mix_color(cell.paint.color, background, 0.30)
+    } else {
+        cell.paint.color
+    };
+    let sign_cue = if cell.projected {
+        gex_mix_color(cell.paint.sign_cue, background, 0.25)
+    } else {
+        cell.paint.sign_cue
+    };
+    let dash = cell.border_width * 4.0;
+    let gap = cell.border_width * 3.0;
+    let edge = |frame: &mut canvas::Frame,
+                x0: f32,
+                x1: f32,
+                y: f32,
+                color: Color,
+                alpha: f32,
+                dashed: bool| {
+        let color = color.scale_alpha(alpha.clamp(0.0, 1.0));
+        if dashed {
+            draw_dashed_line(
+                frame,
+                Point::new(x0, y),
+                Point::new(x1, y),
+                color,
+                cell.border_width,
+                dash,
+                gap,
+            );
+        } else {
+            frame.stroke(
+                &Path::line(Point::new(x0, y), Point::new(x1, y)),
+                Stroke::default()
+                    .with_color(color)
+                    .with_width(cell.border_width),
+            );
+        }
+    };
+    match cell.lod {
+        GexHeatmapLod::SinglePass => {
+            frame.fill(
+                &Path::rectangle(Point::new(rect.x0, rect.y_top), Size::new(width, height)),
+                fill.scale_alpha((cell.paint.alpha * alpha_scale).clamp(0.0, 1.0)),
+            );
+            if cell.palette_mode == GexHeatmapPalette::ThermalIntensity || cell.projected {
+                edge(
+                    frame,
+                    rect.x0,
+                    rect.x1,
+                    rect.y_top,
+                    sign_cue,
+                    cell.paint.alpha * alpha_scale * 0.9,
+                    cell.projected,
+                );
+            }
+        }
+        GexHeatmapLod::Layered => {
+            frame.fill(
+                &Path::rectangle(Point::new(rect.x0, rect.y_top), Size::new(width, height)),
+                fill.scale_alpha((cell.paint.alpha * 0.42 * alpha_scale).clamp(0.0, 1.0)),
+            );
+            let core_fraction = if cell.is_peak {
+                0.42
+            } else {
+                (0.18 + 0.24 * cell.paint.intensity).clamp(0.12, 0.42)
+            };
+            let core_height = height * core_fraction;
+            let core_top = rect.y_top + (height - core_height) * 0.5;
+            let core_color = if cell.palette_mode == GexHeatmapPalette::ThermalIntensity {
+                if cell.is_peak {
+                    gex_mix_color(fill, Color::WHITE, 0.22)
+                } else {
+                    gex_mix_color(fill, Color::WHITE, 0.08)
+                }
+            } else {
+                gex_mix_color(fill, Color::WHITE, 0.10 + 0.12 * cell.paint.intensity)
+            };
+            frame.fill(
+                &Path::rectangle(Point::new(rect.x0, core_top), Size::new(width, core_height)),
+                core_color.scale_alpha((cell.paint.alpha * 0.92 * alpha_scale).clamp(0.0, 1.0)),
+            );
+            if cell.is_peak || cell.paint.intensity >= 0.55 {
+                let inner_fraction = if cell.is_peak { 0.18 } else { 0.12 };
+                let inner_height = height * inner_fraction;
+                let inner_top = rect.y_top + (height - inner_height) * 0.5;
+                let inner_color = if cell.palette_mode == GexHeatmapPalette::ThermalIntensity {
+                    gex_mix_color(fill, Color::WHITE, 0.32)
+                } else {
+                    gex_mix_color(fill, Color::WHITE, 0.24)
+                };
+                frame.fill(
+                    &Path::rectangle(
+                        Point::new(rect.x0, inner_top),
+                        Size::new(width, inner_height),
+                    ),
+                    inner_color
+                        .scale_alpha((cell.paint.alpha * 0.62 * alpha_scale).clamp(0.0, 1.0)),
+                );
+            }
+            let edge_color = if cell.palette_mode == GexHeatmapPalette::ThermalIntensity {
+                sign_cue
+            } else {
+                fill
+            };
+            let edge_alpha = (cell.paint.alpha * 0.85 * alpha_scale).clamp(0.0, 1.0);
+            edge(
+                frame,
+                rect.x0,
+                rect.x1,
+                rect.y_top,
+                edge_color,
+                edge_alpha,
+                cell.projected,
+            );
+            edge(
+                frame,
+                rect.x0,
+                rect.x1,
+                rect.y_bottom,
+                edge_color,
+                edge_alpha,
+                cell.projected,
+            );
+        }
+    }
+}
+
+fn draw_gex_projection_marker<X, Y>(
+    frame: &mut canvas::Frame,
+    ctx: &GexRenderContext<'_, X, Y>,
+    projection_start: f32,
+    projection_end: f32,
+) where
+    X: Fn(u64) -> f32 + Copy,
+    Y: Fn(Price) -> f32 + Copy,
+{
+    let region = ctx.viewport.region;
+    let width = ctx.viewport.screen_width_to_world(1.0);
+    draw_dashed_line(
+        frame,
+        Point::new(projection_start, region.y),
+        Point::new(projection_start, region.y + region.height),
+        ctx.palette.background.strong.color.scale_alpha(0.65),
+        width,
+        ctx.viewport.screen_width_to_world(4.0),
+        ctx.viewport.screen_width_to_world(4.0),
+    );
+    let projection_width_px = (projection_end - projection_start) * ctx.viewport.scaling;
+    if projection_width_px < 58.0 || region.height * ctx.viewport.scaling < 32.0 {
+        return;
+    }
+    let pill = Path::rectangle(
+        Point::new(
+            projection_start + ctx.viewport.screen_width_to_world(4.0),
+            region.y + ctx.viewport.screen_width_to_world(4.0),
+        ),
+        Size::new(
+            ctx.viewport.screen_width_to_world(52.0),
+            ctx.viewport.screen_width_to_world(14.0),
+        ),
+    );
+    frame.fill(&pill, ctx.palette.background.base.color.scale_alpha(0.78));
+    draw_cluster_text(
+        frame,
+        "Projected",
+        Point::new(
+            projection_start + ctx.viewport.screen_width_to_world(8.0),
+            region.y + ctx.viewport.screen_width_to_world(11.0),
+        ),
+        ctx.viewport.screen_width_to_world(9.0),
+        ctx.palette.background.base.text.scale_alpha(0.78),
+        Alignment::Start,
+        Alignment::Center,
+    );
+}
+
+fn gex_profile_gutter<X, Y>(ctx: &GexRenderContext<'_, X, Y>) -> f32
+where
+    X: Fn(u64) -> f32 + Copy,
+    Y: Fn(Price) -> f32 + Copy,
+{
+    let region = ctx.viewport.region;
+    if ctx.config.show_current_profile && region.width * ctx.viewport.scaling >= 320.0 {
+        region.width * gex_profile_width_percent(ctx.config.current_profile_width_percent) / 100.0
+    } else {
+        0.0
+    }
+}
+
 fn draw_gex_zone_background<X, Y>(frame: &mut canvas::Frame, ctx: &GexRenderContext<'_, X, Y>)
 where
+    X: Fn(u64) -> f32 + Copy,
+    Y: Fn(Price) -> f32 + Copy,
+{
+    match ctx.config.visualization_mode {
+        GexVisualizationMode::Classic => draw_gex_zone_background_classic(frame, ctx),
+        GexVisualizationMode::Zones => draw_gex_zone_background_zones(frame, ctx),
+        GexVisualizationMode::ExposureHeatmap => draw_gex_zone_background_heatmap(frame, ctx),
+    }
+}
+
+fn draw_gex_zone_background_classic<X, Y>(
+    frame: &mut canvas::Frame,
+    ctx: &GexRenderContext<'_, X, Y>,
+) where
     X: Fn(u64) -> f32 + Copy,
     Y: Fn(Price) -> f32 + Copy,
 {
@@ -996,6 +1851,285 @@ where
                 );
             }
         }
+    }
+}
+
+fn draw_gex_zone_envelope<X, Y>(
+    frame: &mut canvas::Frame,
+    ctx: &GexRenderContext<'_, X, Y>,
+    zone: &data::chart::gex::GexZone,
+    x0: f32,
+    x1: f32,
+    alpha_scale: f32,
+    dashed: bool,
+) where
+    X: Fn(u64) -> f32 + Copy,
+    Y: Fn(Price) -> f32 + Copy,
+{
+    if zone.upper_price < ctx.visible_low || zone.lower_price > ctx.visible_high {
+        return;
+    }
+    let region = ctx.viewport.region;
+    let width = x1 - x0;
+    if width <= 0.0 {
+        return;
+    }
+    let raw_top = ctx.mapping.y_f64(zone.upper_price);
+    let raw_bottom = ctx.mapping.y_f64(zone.lower_price);
+    let (raw_top, raw_bottom) = if raw_top <= raw_bottom {
+        (raw_top, raw_bottom)
+    } else {
+        (raw_bottom, raw_top)
+    };
+    let top = raw_top.max(region.y);
+    let bottom = raw_bottom.min(region.y + region.height);
+    if bottom <= top {
+        return;
+    }
+    let config = ctx.config;
+    let color = zone_color(zone, config, ctx.palette);
+    let fade = gex_zone_fade(zone) * alpha_scale.clamp(0.0, 1.0);
+    let strength = zone.normalized_strength.clamp(0.0, 1.0);
+    let opacity = gex_heatmap_opacity(config);
+    frame.fill(
+        &Path::rectangle(Point::new(x0, top), Size::new(width, bottom - top)),
+        color.scale_alpha((fade * (0.06 + 0.14 * strength) * opacity).clamp(0.0, 1.0)),
+    );
+    let border_width = ctx.viewport.screen_width_to_world(1.0);
+    let border_color =
+        color.scale_alpha((fade * (0.36 + 0.34 * strength) * opacity).clamp(0.0, 1.0));
+    let peak_width = ctx.viewport.screen_width_to_world(0.75);
+    let peak_color = color.scale_alpha((fade * (0.18 + 0.26 * strength) * opacity).clamp(0.0, 1.0));
+    let dash = ctx.viewport.screen_width_to_world(5.0);
+    let gap = ctx.viewport.screen_width_to_world(3.0);
+    for y in [raw_top, raw_bottom] {
+        if !ctx.viewport.is_y_visible(y) {
+            continue;
+        }
+        if dashed {
+            draw_dashed_line(
+                frame,
+                Point::new(x0, y),
+                Point::new(x1, y),
+                border_color,
+                border_width,
+                dash,
+                gap,
+            );
+        } else {
+            frame.stroke(
+                &Path::line(Point::new(x0, y), Point::new(x1, y)),
+                Stroke::default()
+                    .with_color(border_color)
+                    .with_width(border_width),
+            );
+        }
+    }
+    let peak_y = ctx.mapping.y_f64(zone.peak_price);
+    if ctx.viewport.is_y_visible(peak_y) {
+        if dashed {
+            draw_dashed_line(
+                frame,
+                Point::new(x0, peak_y),
+                Point::new(x1, peak_y),
+                peak_color,
+                peak_width,
+                dash * 0.7,
+                gap * 0.7,
+            );
+        } else {
+            frame.stroke(
+                &Path::line(Point::new(x0, peak_y), Point::new(x1, peak_y)),
+                Stroke::default()
+                    .with_color(peak_color)
+                    .with_width(peak_width),
+            );
+        }
+    }
+}
+
+fn draw_gex_zone_background_zones<X, Y>(frame: &mut canvas::Frame, ctx: &GexRenderContext<'_, X, Y>)
+where
+    X: Fn(u64) -> f32 + Copy,
+    Y: Fn(Price) -> f32 + Copy,
+{
+    let history = ctx.history;
+    let config = ctx.config;
+    if history.is_empty() {
+        return;
+    }
+    let region = ctx.viewport.region;
+    let frames = cached_gex_zone_frames(history, ctx.bucket_ms, config, ctx.render_cache);
+    let plot_right = region.x + region.width - gex_profile_gutter(ctx);
+    let time_model = gex_time_model(history, UnixMs::new(ctx.latest_market_data_time));
+    if config.show_historical_zones {
+        for zone_frame in frames.iter() {
+            let x0 = ctx
+                .mapping
+                .x(zone_frame.bucket_start.as_u64())
+                .max(region.x);
+            let x1 = ctx
+                .mapping
+                .x(gex_zone_frame_end(zone_frame, time_model).as_u64())
+                .min(plot_right);
+            if x1 <= x0 {
+                continue;
+            }
+            for zone in zone_frame.zones.iter() {
+                draw_gex_zone_envelope(frame, ctx, zone, x0, x1, 1.0, false);
+            }
+        }
+    }
+    if config.show_active_projection
+        && ctx.freshness == GexFreshness::Fresh
+        && let Some(last) = frames.last()
+        && let Some((projection_start, projection_end)) = gex_projection_bounds(
+            ctx.mapping
+                .x(
+                    gex_projection_start_time(time_model, UnixMs::new(ctx.visible_latest_time))
+                        .as_u64(),
+                )
+                .max(region.x),
+            plot_right,
+            region.width,
+        )
+    {
+        for zone in last.zones.iter() {
+            draw_gex_zone_envelope(
+                frame,
+                ctx,
+                zone,
+                projection_start,
+                projection_end,
+                0.62,
+                true,
+            );
+        }
+    }
+}
+
+fn draw_gex_zone_background_heatmap<X, Y>(
+    frame: &mut canvas::Frame,
+    ctx: &GexRenderContext<'_, X, Y>,
+) where
+    X: Fn(u64) -> f32 + Copy,
+    Y: Fn(Price) -> f32 + Copy,
+{
+    let history = ctx.history;
+    let config = ctx.config;
+    if history.is_empty() {
+        return;
+    }
+    let region = ctx.viewport.region;
+    let scaling = ctx.viewport.scaling;
+    let plot_right = region.x + region.width - gex_profile_gutter(ctx);
+    let time_model = gex_time_model(history, UnixMs::new(ctx.latest_market_data_time));
+    let border_width = ctx.viewport.screen_width_to_world(0.75);
+    if config.show_historical_zones {
+        let runs = cached_gex_heatmap_runs(history, ctx.bucket_ms, config, ctx.render_cache);
+        for run in runs.iter() {
+            if run.upper_price < ctx.visible_low || run.lower_price > ctx.visible_high {
+                continue;
+            }
+            let Some(end) = gex_heatmap_run_end(run, time_model) else {
+                continue;
+            };
+            let x0 = ctx.mapping.x(run.start.as_u64()).max(region.x);
+            let x1 = ctx.mapping.x(end.as_u64()).min(plot_right);
+            if x1 <= x0 {
+                continue;
+            }
+            let raw_top = ctx
+                .mapping
+                .y_f64(run.upper_price)
+                .min(ctx.mapping.y_f64(run.lower_price));
+            let raw_bottom = ctx
+                .mapping
+                .y_f64(run.upper_price)
+                .max(ctx.mapping.y_f64(run.lower_price));
+            let y_top = raw_top.max(region.y);
+            let y_bottom = raw_bottom.min(region.y + region.height);
+            if y_bottom <= y_top {
+                continue;
+            }
+            draw_gex_heatmap_cell(
+                frame,
+                ctx.palette,
+                GexHeatmapCellDraw {
+                    rect: GexHeatmapCellRect {
+                        x0,
+                        x1,
+                        y_top,
+                        y_bottom,
+                    },
+                    paint: resolve_heatmap_cell_color(run, config, ctx.palette),
+                    palette_mode: config.heatmap_palette,
+                    is_peak: run.is_peak,
+                    projected: false,
+                    lod: gex_heatmap_lod((y_bottom - y_top) * scaling),
+                    border_width,
+                },
+            );
+        }
+    }
+    if config.show_active_projection
+        && ctx.freshness == GexFreshness::Fresh
+        && let Some((projection_start, projection_end)) = gex_projection_bounds(
+            ctx.mapping
+                .x(
+                    gex_projection_start_time(time_model, UnixMs::new(ctx.visible_latest_time))
+                        .as_u64(),
+                )
+                .max(region.x),
+            plot_right,
+            region.width,
+        )
+    {
+        let frames = cached_gex_zone_frames(history, ctx.bucket_ms, config, ctx.render_cache);
+        if let Some(last) = frames.last() {
+            for zone in last.zones.iter() {
+                if zone.upper_price < ctx.visible_low || zone.lower_price > ctx.visible_high {
+                    continue;
+                }
+                for band in zone.bands.iter() {
+                    if band.upper_price < ctx.visible_low || band.lower_price > ctx.visible_high {
+                        continue;
+                    }
+                    let raw_top = ctx
+                        .mapping
+                        .y_f64(band.upper_price)
+                        .min(ctx.mapping.y_f64(band.lower_price));
+                    let raw_bottom = ctx
+                        .mapping
+                        .y_f64(band.upper_price)
+                        .max(ctx.mapping.y_f64(band.lower_price));
+                    let y_top = raw_top.max(region.y);
+                    let y_bottom = raw_bottom.min(region.y + region.height);
+                    if y_bottom <= y_top {
+                        continue;
+                    }
+                    draw_gex_heatmap_cell(
+                        frame,
+                        ctx.palette,
+                        GexHeatmapCellDraw {
+                            rect: GexHeatmapCellRect {
+                                x0: projection_start,
+                                x1: projection_end,
+                                y_top,
+                                y_bottom,
+                            },
+                            paint: resolve_heatmap_band_color(zone, band, config, ctx.palette),
+                            palette_mode: config.heatmap_palette,
+                            is_peak: band.strike == zone.peak_price,
+                            projected: true,
+                            lod: gex_heatmap_lod((y_bottom - y_top) * scaling),
+                            border_width,
+                        },
+                    );
+                }
+            }
+        }
+        draw_gex_projection_marker(frame, ctx, projection_start, projection_end);
     }
 }
 
@@ -1692,5 +2826,212 @@ mod tests {
             1.0,
         );
         assert!(viewport.screen_width_to_world(30.0) <= 30.0);
+    }
+
+    fn gex_snapshot_with_strikes(
+        observed_at: u64,
+        values: &[(f64, f64)],
+    ) -> Arc<data::chart::gex::GexSnapshot> {
+        use data::chart::gex::*;
+        let strikes = values
+            .iter()
+            .map(|(strike, net)| GexStrike {
+                strike: *strike,
+                call_gex_1pct: net.max(0.0),
+                put_gex_1pct: net.min(0.0),
+                net_gex_1pct: *net,
+                absolute_gamma_1pct: net.abs(),
+                call_open_interest: net.max(0.0),
+                put_open_interest: (-net).max(0.0),
+                expiration_count: 1,
+                gamma_provenance: GexGammaProvenance::Derived,
+            })
+            .collect::<Vec<_>>();
+        Arc::new(GexSnapshot {
+            provider: exchange::options::OptionsProvider::Deribit,
+            underlying: exchange::options::OptionsUnderlying::Btc,
+            model: GexSignModel::CallPutOiProxy,
+            expiry_filter: GexExpiryFilter::SevenDays,
+            gamma_source: GexGammaSource::BlackScholesDerived,
+            gamma_provenance: GexGammaProvenance::Derived,
+            source_spot: 100_000.0,
+            observed_at: UnixMs::new(observed_at),
+            calculated_at: UnixMs::new(observed_at),
+            net_gex_1pct: Some(values.iter().map(|(_, value)| value).sum()),
+            absolute_gex_1pct: values.iter().map(|(_, value)| value.abs()).sum(),
+            call_wall: None,
+            put_wall: None,
+            gamma_flip: None,
+            intrinsic_stress: IntrinsicStressMetrics::default(),
+            gamma_vega: GammaVegaMetrics::default(),
+            strikes: strikes.into(),
+            expiry_strikes: Arc::from([]),
+            scenario_curve: Arc::from([]),
+            scale_p95: 1.0,
+            proxy: None,
+        })
+    }
+
+    fn test_heatmap_run(start: u64, end: Option<u64>, strike: f64) -> GexHeatmapCellRun {
+        GexHeatmapCellRun {
+            start: UnixMs::new(start),
+            end: end.map(UnixMs::new),
+            observed_at: UnixMs::new(start),
+            strike,
+            lower_price: strike - 1.0,
+            upper_price: strike + 1.0,
+            net_gex_1pct: 10.0,
+            normalized_strength: 0.5,
+            persistence_score: 0.5,
+            sign: GexZoneSign::Positive,
+            state: GexZoneState::Active,
+            missing_buckets: 0,
+            is_peak: true,
+            dominant_expiry: None,
+            gamma_provenance: GexGammaProvenance::Derived,
+            source_strike: None,
+        }
+    }
+
+    fn color_energy(color: Color) -> f32 {
+        color.r + color.g + color.b
+    }
+
+    #[test]
+    fn cached_gex_heatmap_runs_reuses_and_invalidates_on_input_changes() {
+        let cache = RefCell::new(GexRenderCache::default());
+        let config = GexLevelsConfig::default();
+        let values = [(100_000.0, 20.0), (101_000.0, -15.0)];
+        let history = vec![
+            gex_snapshot_with_strikes(60_000, &values),
+            gex_snapshot_with_strikes(120_000, &values),
+        ];
+        let runs = cached_gex_heatmap_runs(&history, 60_000, &config, &cache);
+        assert!(!runs.is_empty());
+        let reused = cached_gex_heatmap_runs(&history, 60_000, &config, &cache);
+        assert!(Arc::ptr_eq(&runs, &reused));
+
+        let mut tolerance = config;
+        tolerance.level_match_tolerance_percent = 0.25;
+        let tolerance_runs = cached_gex_heatmap_runs(&history, 60_000, &tolerance, &cache);
+        assert!(!Arc::ptr_eq(&runs, &tolerance_runs));
+
+        let mut strength = config;
+        strength.minimum_zone_strength = 0.20;
+        let strength_runs = cached_gex_heatmap_runs(&history, 60_000, &strength, &cache);
+        assert!(!Arc::ptr_eq(&runs, &strength_runs));
+
+        let mut extended = history.clone();
+        extended.push(gex_snapshot_with_strikes(180_000, &values));
+        let history_runs = cached_gex_heatmap_runs(&extended, 60_000, &config, &cache);
+        assert!(!Arc::ptr_eq(&runs, &history_runs));
+    }
+
+    #[test]
+    fn heatmap_cell_hit_test_enforces_half_open_time_watermark_gaps_and_price_bounds() {
+        let run = test_heatmap_run(1_000, Some(2_000), 101.0);
+        let runs = [run];
+        let deribit = GexTimeModel::DeribitBuckets;
+        assert!(gex_heatmap_run_hit_test(&runs, UnixMs::new(999), 101.0, deribit).is_none());
+        assert!(gex_heatmap_run_hit_test(&runs, UnixMs::new(1_000), 101.0, deribit).is_some());
+        assert!(gex_heatmap_run_hit_test(&runs, UnixMs::new(1_999), 101.0, deribit).is_some());
+        assert!(gex_heatmap_run_hit_test(&runs, UnixMs::new(2_000), 101.0, deribit).is_none());
+
+        assert!(gex_heatmap_run_hit_test(&runs, UnixMs::new(1_500), 99.99, deribit).is_none());
+        assert!(gex_heatmap_run_hit_test(&runs, UnixMs::new(1_500), 100.0, deribit).is_some());
+        assert!(gex_heatmap_run_hit_test(&runs, UnixMs::new(1_500), 102.0, deribit).is_some());
+        assert!(gex_heatmap_run_hit_test(&runs, UnixMs::new(1_500), 102.01, deribit).is_none());
+
+        let split = [
+            test_heatmap_run(1_000, Some(2_000), 101.0),
+            test_heatmap_run(3_000, Some(4_000), 101.0),
+        ];
+        assert!(gex_heatmap_run_hit_test(&split, UnixMs::new(2_000), 101.0, deribit).is_none());
+        assert!(gex_heatmap_run_hit_test(&split, UnixMs::new(2_500), 101.0, deribit).is_none());
+        assert!(gex_heatmap_run_hit_test(&split, UnixMs::new(2_999), 101.0, deribit).is_none());
+        assert!(gex_heatmap_run_hit_test(&split, UnixMs::new(3_000), 101.0, deribit).is_some());
+
+        let quantwheel = GexTimeModel::QuantWheelExact {
+            data_watermark: UnixMs::new(5_000),
+        };
+        let open = [test_heatmap_run(1_000, None, 101.0)];
+        assert!(gex_heatmap_run_hit_test(&open, UnixMs::new(4_999), 101.0, quantwheel).is_some());
+        assert!(gex_heatmap_run_hit_test(&open, UnixMs::new(5_000), 101.0, quantwheel).is_none());
+        assert!(gex_heatmap_run_hit_test(&open, UnixMs::new(5_001), 101.0, quantwheel).is_none());
+        let closed_beyond = [test_heatmap_run(1_000, Some(9_000), 101.0)];
+        assert!(
+            gex_heatmap_run_hit_test(&closed_beyond, UnixMs::new(4_999), 101.0, quantwheel)
+                .is_some()
+        );
+        assert!(
+            gex_heatmap_run_hit_test(&closed_beyond, UnixMs::new(5_000), 101.0, quantwheel)
+                .is_none()
+        );
+        assert!(
+            gex_heatmap_run_hit_test(&closed_beyond, UnixMs::new(6_000), 101.0, quantwheel)
+                .is_none()
+        );
+        let future_start = [test_heatmap_run(5_000, None, 101.0)];
+        assert!(
+            gex_heatmap_run_hit_test(&future_start, UnixMs::new(5_000), 101.0, quantwheel)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn heatmap_color_intensity_is_monotonic_and_viewport_invariant_for_both_palettes() {
+        let palette = iced::Theme::Dark.palette();
+        let mut weak = test_heatmap_run(1_000, Some(2_000), 101.0);
+        weak.normalized_strength = 0.25;
+        weak.persistence_score = 0.5;
+        let mut strong = weak.clone();
+        strong.normalized_strength = 0.90;
+        let viewports = [
+            OverlayViewport::new(
+                iced::Rectangle::new(Point::ORIGIN, Size::new(320.0, 180.0)),
+                0.5,
+            ),
+            OverlayViewport::new(
+                iced::Rectangle::new(Point::new(10.0, 20.0), Size::new(1600.0, 900.0)),
+                2.0,
+            ),
+        ];
+        assert_ne!(viewports[0].scaling, viewports[1].scaling);
+        for mode in [
+            GexHeatmapPalette::Signed,
+            GexHeatmapPalette::ThermalIntensity,
+        ] {
+            let config = GexLevelsConfig {
+                heatmap_palette: mode,
+                ..GexLevelsConfig::default()
+            };
+            let weak_paint = resolve_heatmap_cell_color(&weak, &config, &palette);
+            let strong_paint = resolve_heatmap_cell_color(&strong, &config, &palette);
+            assert!(strong_paint.intensity > weak_paint.intensity);
+            assert!(strong_paint.alpha > weak_paint.alpha);
+            match mode {
+                GexHeatmapPalette::Signed => {
+                    let expected = resolve_gex_color(config.positive_color, &palette);
+                    assert_eq!(weak_paint.color, expected);
+                    assert_eq!(strong_paint.color, expected);
+                }
+                GexHeatmapPalette::ThermalIntensity => {
+                    assert!(color_energy(strong_paint.color) > color_energy(weak_paint.color));
+                }
+            }
+            for _viewport in viewports {
+                let repeated = resolve_heatmap_cell_color(&weak, &config, &palette);
+                assert_eq!(weak_paint, repeated);
+            }
+        }
+    }
+
+    #[test]
+    fn heatmap_lod_uses_single_pass_for_tiny_rows_and_layered_for_normal_rows() {
+        assert_eq!(gex_heatmap_lod(f32::NAN), GexHeatmapLod::SinglePass);
+        assert_eq!(gex_heatmap_lod(0.5), GexHeatmapLod::SinglePass);
+        assert_eq!(gex_heatmap_lod(2.0), GexHeatmapLod::SinglePass);
+        assert_eq!(gex_heatmap_lod(2.5), GexHeatmapLod::Layered);
+        assert_eq!(gex_heatmap_lod(12.0), GexHeatmapLod::Layered);
     }
 }

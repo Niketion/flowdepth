@@ -2,11 +2,12 @@ use data::{
     Dashboard, Pane,
     chart::{
         Autoscale, Basis, ViewConfig,
+        gex::{GexLevelsConfig, GexVisualizationMode},
         heatmap::{HeatmapStudy, ProfileKind},
         indicator::{HeatmapIndicator, KlineIndicator},
-        kline::{ClusterKind, ClusterScaling, KlineChartKind},
+        kline::{ClusterKind, ClusterScaling, Config as KlineConfig, KlineChartKind},
     },
-    layout::pane::{Axis, ContentKind, LinkGroup, PaneSetup, Settings},
+    layout::pane::{Axis, ContentKind, LinkGroup, PaneSetup, Settings, VisualConfig},
     news,
     stream::{PersistDepth, PersistStreamKind},
 };
@@ -235,8 +236,15 @@ fn candlestick(ticker: TickerInfo, gex_overlay: bool, link_group: Option<LinkGro
     let kind = ContentKind::CandlestickChart;
     let setup = pane_setup(kind, ticker);
     let mut indicators = vec![KlineIndicator::Volume];
+    let mut settings = settings_for(&setup);
     if gex_overlay {
         indicators.push(KlineIndicator::GexLevels);
+        settings.visual_config = Some(VisualConfig::Kline(Box::new(
+            KlineConfig::default().with_gex_levels(GexLevelsConfig {
+                visualization_mode: GexVisualizationMode::ExposureHeatmap,
+                ..GexLevelsConfig::default()
+            }),
+        )));
     }
 
     Pane::KlineChart {
@@ -244,7 +252,7 @@ fn candlestick(ticker: TickerInfo, gex_overlay: bool, link_group: Option<LinkGro
         kind: KlineChartKind::Candles,
         drawings: Vec::new(),
         stream_type: streams_for(&setup, kind),
-        settings: settings_for(&setup),
+        settings,
         indicators,
         link_group,
     }
@@ -564,6 +572,30 @@ mod tests {
         });
         assert!(has_gex_levels);
         assert!(has_standalone_gex);
+        assert_eq!(
+            KlineConfig::default().gex_levels().visualization_mode,
+            GexVisualizationMode::Classic
+        );
+        let has_exposure_heatmap = panes.iter().any(|pane| {
+            matches!(
+                pane,
+                Pane::KlineChart {
+                    kind: KlineChartKind::Candles,
+                    indicators,
+                    settings,
+                    ..
+                } if indicators.contains(&KlineIndicator::GexLevels)
+                    && settings
+                        .visual_config
+                        .as_ref()
+                        .and_then(VisualConfig::kline)
+                        .is_some_and(|config| {
+                            config.gex_levels().visualization_mode
+                                == GexVisualizationMode::ExposureHeatmap
+                        })
+            )
+        });
+        assert!(has_exposure_heatmap);
         assert!(panes.iter().any(|pane| matches!(pane, Pane::Ladder { .. })));
         assert!(
             panes
