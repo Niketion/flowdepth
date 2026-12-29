@@ -1,5 +1,5 @@
-use super::{AxisInteraction, Message, readable_text_on};
-use crate::style::UiTokens;
+use super::{AxisInteraction, Message};
+use crate::style::{UiTokens, readable_text_on};
 use crate::widget::chart::heatmap::{scene::camera::Camera, ui::AXIS_TEXT_SIZE};
 use data::chart::ticks::y::{PriceAxis, TickValue};
 use exchange::unit::{MinTicksize, Price, PriceStep};
@@ -325,7 +325,7 @@ impl canvas::Program<Message> for AxisYLabelCanvas<'_> {
                 frame.fill_text(canvas::Text {
                     content: label.to_owned(),
                     position: iced::Point::new(x, top_y + 0.5 * pill.height),
-                    color: readable_text_on(tokens.overlay_bg, tokens.text_primary),
+                    color: readable_text_on(tokens.overlay_bg, tokens.text_primary, 4.5),
                     size: AXIS_TEXT_SIZE.into(),
                     font: crate::style::AZERET_MONO,
                     align_x: iced::Alignment::Center.into(),

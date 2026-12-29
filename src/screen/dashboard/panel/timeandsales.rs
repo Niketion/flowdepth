@@ -1,6 +1,6 @@
 use super::Message;
 use crate::style;
-use data::config::theme::{composite_color, contrast_ratio};
+use data::config::theme::composite_color;
 use data::config::timezone::TimeLabelKind;
 pub use data::panel::timeandsales::Config;
 use data::panel::timeandsales::{
@@ -12,7 +12,7 @@ use exchange::unit::Qty;
 use exchange::{TickerInfo, Trade, UnixMs, unit::qty::volume_size_unit};
 
 use iced::widget::canvas::{self, Canvas, Path, Stroke, Text};
-use iced::{Alignment, Color, Element, Event, Point, Rectangle, Renderer, Size, Theme, mouse};
+use iced::{Alignment, Element, Event, Point, Rectangle, Renderer, Size, Theme, mouse};
 use std::collections::VecDeque;
 use std::time::Instant;
 
@@ -487,8 +487,16 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
                             tokens.negative.scale_alpha(STACKED_BAR_ALPHA),
                             tokens.panel_bg,
                         );
-                        let buy_color = readable_text_color(buy_background, tokens.text_primary);
-                        let sell_color = readable_text_color(sell_background, tokens.text_primary);
+                        let buy_color = style::readable_text_on(
+                            buy_background,
+                            tokens.text_primary,
+                            MIN_TEXT_CONTRAST,
+                        );
+                        let sell_color = style::readable_text_on(
+                            sell_background,
+                            tokens.text_primary,
+                            MIN_TEXT_CONTRAST,
+                        );
 
                         let buy_text = Text {
                             content: format!("B: {buy_text_content}"),
@@ -605,8 +613,13 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
                 let bg_color_alpha = row_background_alpha(quantity, max_filtered_qty_f32);
                 let row_background =
                     composite_color(side_color.scale_alpha(bg_color_alpha), tokens.panel_bg);
-                let mut text_color = readable_text_color(row_background, tokens.text_primary);
-                let mut meta_color = readable_text_color(row_background, tokens.text_secondary);
+                let mut text_color =
+                    style::readable_text_on(row_background, tokens.text_primary, MIN_TEXT_CONTRAST);
+                let mut meta_color = style::readable_text_on(
+                    row_background,
+                    tokens.text_secondary,
+                    MIN_TEXT_CONTRAST,
+                );
 
                 if is_scroll_paused
                     && y_position
@@ -755,7 +768,11 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
                     );
                     let center_x = pill_x + pill_width * 0.5;
                     let center_y = pill_y + pill_height * 0.5;
-                    let text_color = readable_text_color(tokens.overlay_bg, tokens.text_primary);
+                    let text_color = style::readable_text_on(
+                        tokens.overlay_bg,
+                        tokens.text_primary,
+                        MIN_TEXT_CONTRAST,
+                    );
                     frame.with_clip(pill_rect, |frame| {
                         frame.fill_text(Text {
                             content: label,
@@ -824,17 +841,6 @@ fn pause_banner_label(queued: usize) -> String {
         format!("Paused (+{queued} queued)")
     } else {
         "Paused".to_string()
-    }
-}
-
-fn readable_text_color(background: Color, preferred: Color) -> Color {
-    if contrast_ratio(preferred, background) >= MIN_TEXT_CONTRAST {
-        return preferred;
-    }
-    if contrast_ratio(Color::WHITE, background) >= contrast_ratio(Color::BLACK, background) {
-        Color::WHITE
-    } else {
-        Color::BLACK
     }
 }
 
@@ -910,7 +916,9 @@ fn trade_columns(width: f32, display: TickerDisplay, time_format: TimeFormat) ->
 mod column_tests {
     use super::*;
 
+    use data::config::theme::contrast_ratio;
     use exchange::unit::Price;
+    use iced::Color;
 
     fn tape_trade(time: UnixMs, price: f64, qty: f64) -> Trade {
         use exchange::unit::Qty;
@@ -1028,7 +1036,7 @@ mod column_tests {
     fn readable_text_color_maintains_contrast_on_row_backgrounds() {
         let tokens = style::UiTokens::from_theme(&Theme::Dark);
         assert_eq!(
-            readable_text_color(tokens.panel_bg, tokens.text_primary),
+            style::readable_text_on(tokens.panel_bg, tokens.text_primary, 4.5),
             tokens.text_primary
         );
         for background in [
@@ -1037,7 +1045,7 @@ mod column_tests {
             tokens.negative,
             Color::from_rgb(0.93, 0.94, 0.95),
         ] {
-            let chosen = readable_text_color(background, tokens.text_primary);
+            let chosen = style::readable_text_on(background, tokens.text_primary, 4.5);
             assert!(
                 contrast_ratio(chosen, background) >= 4.5,
                 "chosen text color must stay readable on the row background"

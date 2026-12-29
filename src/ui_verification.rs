@@ -2,10 +2,7 @@
 //! linked market isolation, and cross-resolution view construction.
 
 use crate::{
-    connector::{
-        ResolvedStream,
-        fetcher::InfoKind,
-    },
+    connector::{ResolvedStream, fetcher::InfoKind},
     layout::presets::WorkspacePreset,
     market_service::ConnectivityPhase,
     modal::command_palette::{CommandPalette, PaletteContext},
@@ -425,11 +422,7 @@ fn legacy_saved_state_v1_preserves_themes_classic_gex_and_heatmap_defaults() {
     assert_eq!(custom_json["name"], "custom");
 
     for (label, value, expected) in [
-        (
-            "legacy string",
-            json!("flowsurface"),
-            "FlowDepth Obsidian",
-        ),
+        ("legacy string", json!("flowsurface"), "FlowDepth Obsidian"),
         (
             "legacy object",
             json!({ "name": "flowsurface" }),
@@ -449,10 +442,7 @@ fn legacy_saved_state_v1_preserves_themes_classic_gex_and_heatmap_defaults() {
 
     let payload = legacy_saved_state_payload(json!("flowsurface"), Some(custom_json.clone()));
     let state = load_payload(&payload, "legacy-v1");
-    assert_eq!(
-        state.saved_state_version,
-        data::CURRENT_SAVED_STATE_VERSION
-    );
+    assert_eq!(state.saved_state_version, data::CURRENT_SAVED_STATE_VERSION);
     assert_eq!(state.selected_theme.0.to_string(), "FlowDepth Obsidian");
     let preserved_custom = state
         .custom_theme
@@ -461,10 +451,7 @@ fn legacy_saved_state_v1_preserves_themes_classic_gex_and_heatmap_defaults() {
     assert_eq!(preserved_custom.0.to_string(), "Custom");
 
     let object_theme_state = load_payload(
-        &legacy_saved_state_payload(
-            json!({ "name": "flowsurface" }),
-            Some(custom_json.clone()),
-        ),
+        &legacy_saved_state_payload(json!({ "name": "flowsurface" }), Some(custom_json.clone())),
         "legacy-v1-theme-object",
     );
     assert_eq!(
@@ -649,10 +636,9 @@ fn split(axis: Axis, ratio: f32, a: data::Pane, b: data::Pane) -> data::Pane {
 
 fn pane_ticker(state: &pane::State) -> Option<Ticker> {
     match &state.streams {
-        ResolvedStream::Ready(streams)
-        | ResolvedStream::PartiallyReady {
-            ready: streams, ..
-        } => streams.first().map(|stream| stream.ticker_info().ticker),
+        ResolvedStream::Ready(streams) | ResolvedStream::PartiallyReady { ready: streams, .. } => {
+            streams.first().map(|stream| stream.ticker_info().ticker)
+        }
         ResolvedStream::Waiting { streams, .. } | ResolvedStream::Blocked { streams, .. } => {
             streams.first().map(PersistStreamKind::ticker)
         }
@@ -712,11 +698,8 @@ fn linked_market_switch_never_modifies_independent_or_other_group_panes() {
     assert_eq!(dashboard.panes.len(), 4);
 
     let main_window = window::Id::unique();
-    let handles = AdapterHandles::spawn_venues(
-        &reqwest::Client::new(),
-        std::iter::empty::<Venue>(),
-        None,
-    );
+    let handles =
+        AdapterHandles::spawn_venues(&reqwest::Client::new(), std::iter::empty::<Venue>(), None);
 
     let pane_a = find_pane(&dashboard, Some(LinkGroup::A), btc.ticker);
     let pane_b = dashboard
@@ -728,9 +711,18 @@ fn linked_market_switch_never_modifies_independent_or_other_group_panes() {
         .expect("second link group A pane");
     let pane_c = find_pane(&dashboard, None, eth.ticker);
     let pane_d = find_pane(&dashboard, Some(LinkGroup::B), sol.ticker);
-    assert_eq!(pane_ticker(dashboard.panes.get(pane_b).unwrap()), Some(btc.ticker));
-    assert_eq!(pane_ticker(dashboard.panes.get(pane_c).unwrap()), Some(eth.ticker));
-    assert_eq!(pane_ticker(dashboard.panes.get(pane_d).unwrap()), Some(sol.ticker));
+    assert_eq!(
+        pane_ticker(dashboard.panes.get(pane_b).unwrap()),
+        Some(btc.ticker)
+    );
+    assert_eq!(
+        pane_ticker(dashboard.panes.get(pane_c).unwrap()),
+        Some(eth.ticker)
+    );
+    assert_eq!(
+        pane_ticker(dashboard.panes.get(pane_d).unwrap()),
+        Some(sol.ticker)
+    );
 
     dashboard.focus = Some((main_window, pane_a));
     let _ = dashboard.switch_tickers_in_group(&handles, main_window, avax);
@@ -742,7 +734,10 @@ fn linked_market_switch_never_modifies_independent_or_other_group_panes() {
         dashboard.panes.get(pane_a).unwrap().content.kind(),
         ContentKind::CandlestickChart
     );
-    assert_eq!(pane_ticker(dashboard.panes.get(pane_b).unwrap()), Some(avax.ticker));
+    assert_eq!(
+        pane_ticker(dashboard.panes.get(pane_b).unwrap()),
+        Some(avax.ticker)
+    );
     assert_eq!(
         tickers_in_group(&dashboard, None),
         vec![eth.ticker],
@@ -775,7 +770,10 @@ fn linked_market_switch_never_modifies_independent_or_other_group_panes() {
         vec![sol.ticker],
         "independent switch must not touch link group B"
     );
-    assert_eq!(pane_ticker(dashboard.panes.get(pane_d).unwrap()), Some(sol.ticker));
+    assert_eq!(
+        pane_ticker(dashboard.panes.get(pane_d).unwrap()),
+        Some(sol.ticker)
+    );
 }
 
 #[derive(Clone, Copy)]
@@ -842,11 +840,8 @@ fn views_construct_cleanly_across_resolutions_dpi_themes_and_data_states() {
         assert_tokens_contrast(theme, label);
     }
 
-    let handles = AdapterHandles::spawn_venues(
-        &reqwest::Client::new(),
-        std::iter::empty::<Venue>(),
-        None,
-    );
+    let handles =
+        AdapterHandles::spawn_venues(&reqwest::Client::new(), std::iter::empty::<Venue>(), None);
     let (tickers_table, _) =
         dashboard::tickers_table::TickersTable::new(handles, data::MarketMetadata::default());
     let main_window = Window::new(window::Id::unique());

@@ -1,5 +1,5 @@
-use super::{AxisInteraction, Message, readable_text_on};
-use crate::style::UiTokens;
+use super::{AxisInteraction, Message};
+use crate::style::{UiTokens, readable_text_on};
 use crate::widget::chart::heatmap::{
     scene::camera::Camera,
     ui::{AXIS_TEXT_SIZE, AxisZoomAnchor},
@@ -350,7 +350,7 @@ impl<'a> canvas::Program<Message> for AxisXLabelCanvas<'a> {
                 frame.fill_text(canvas::Text {
                     content: cursor_label.text,
                     position: iced::Point::new(cursor_label.x_px, y),
-                    color: readable_text_on(bg, tokens.text_primary),
+                    color: readable_text_on(bg, tokens.text_primary, 4.5),
                     size: AXIS_TEXT_SIZE.into(),
                     font: crate::style::AZERET_MONO,
                     align_x: iced::Alignment::Center.into(),

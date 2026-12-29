@@ -68,6 +68,16 @@ fn best_text_on(background: Color) -> Color {
     }
 }
 
+/// Picks the preferred text color when it stays readable on `background`;
+/// otherwise falls back to whichever of black or white has more contrast.
+pub fn readable_text_on(background: Color, preferred: Color, min_contrast: f32) -> Color {
+    if contrast_ratio(preferred, background) >= min_contrast {
+        preferred
+    } else {
+        best_text_on(background)
+    }
+}
+
 fn is_obsidian_theme(theme: &Theme) -> bool {
     theme.to_string() == "FlowDepth Obsidian"
 }

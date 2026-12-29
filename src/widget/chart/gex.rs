@@ -3,7 +3,6 @@ use data::chart::gex::{
     DeriveMakerGammaFlow, GammaLiquidityRegime, GammaVegaRegime, GexFreshness, GexSignModel,
     GexStrike, IntrinsicStressLevel, ObservedGammaDirection, OiProxyAgreement,
 };
-use data::config::theme::contrast_ratio;
 use iced::{
     Alignment, Background, Border, Color, Element, Length, Point, Rectangle, Renderer, Size, Theme,
     mouse,
@@ -143,16 +142,6 @@ struct GaugeVisual {
     muted: bool,
 }
 
-fn readable_text_color(preferred: Color, background: Color, minimum: f32) -> Color {
-    if contrast_ratio(preferred, background) >= minimum {
-        preferred
-    } else if contrast_ratio(Color::BLACK, background) >= contrast_ratio(Color::WHITE, background) {
-        Color::BLACK
-    } else {
-        Color::WHITE
-    }
-}
-
 fn gauge_tint(tokens: &style::UiTokens) -> Color {
     tokens.text_muted
 }
@@ -214,7 +203,7 @@ fn badge_container_style(tokens: &style::UiTokens, semantic: Semantic) -> contai
     let color = semantic.color(tokens);
     let subtle = semantic.subtle(tokens);
     container::Style {
-        text_color: Some(readable_text_color(color, subtle, 4.5)),
+        text_color: Some(style::readable_text_on(subtle, color, 4.5)),
         background: Some(Background::Color(subtle)),
         border: Border {
             color: color.scale_alpha(0.55),
@@ -361,9 +350,9 @@ fn analytics_section<'a>(
             .style(move |theme: &Theme| {
                 let tokens = style::UiTokens::from_theme(theme);
                 iced::widget::text::Style {
-                    color: Some(readable_text_color(
-                        semantic.color(&tokens),
+                    color: Some(style::readable_text_on(
                         semantic.subtle(&tokens),
+                        semantic.color(&tokens),
                         4.5,
                     )),
                 }
@@ -1172,7 +1161,7 @@ fn kpi_pill<'a>(
                 None => tokens.text_primary,
             };
             iced::widget::text::Style {
-                color: Some(readable_text_color(color, tokens.elevated_bg, 4.5)),
+                color: Some(style::readable_text_on(tokens.elevated_bg, color, 4.5)),
             }
         });
     let padding = match density {
@@ -1224,9 +1213,9 @@ fn status_badge<'a>(label: String, semantic: Semantic) -> Element<'a, gex::Messa
             .style(move |theme: &Theme| {
                 let tokens = style::UiTokens::from_theme(theme);
                 iced::widget::text::Style {
-                    color: Some(readable_text_color(
-                        semantic.color(&tokens),
+                    color: Some(style::readable_text_on(
                         semantic.subtle(&tokens),
+                        semantic.color(&tokens),
                         4.5,
                     )),
                 }
@@ -1251,7 +1240,7 @@ fn derive_flow_card<'a>(flow: Option<&DeriveMakerGammaFlow>) -> Element<'a, gex:
                 color: Some(if unavailable {
                     tokens.text_secondary
                 } else {
-                    readable_text_color(tokens.highlight, tokens.elevated_bg, 4.5)
+                    style::readable_text_on(tokens.elevated_bg, tokens.highlight, 4.5)
                 }),
             }
         });
@@ -1261,9 +1250,9 @@ fn derive_flow_card<'a>(flow: Option<&DeriveMakerGammaFlow>) -> Element<'a, gex:
         .style(|theme: &Theme| {
             let tokens = style::UiTokens::from_theme(theme);
             iced::widget::text::Style {
-                color: Some(readable_text_color(
-                    tokens.highlight,
+                color: Some(style::readable_text_on(
                     tokens.elevated_bg,
+                    tokens.highlight,
                     4.5,
                 )),
             }
@@ -1736,8 +1725,8 @@ fn draw_table_header(
     max_gex: f64,
     tokens: &style::UiTokens,
 ) {
-    let header_color = readable_text_color(tokens.text_secondary, tokens.panel_bg, 4.5);
-    let muted_color = readable_text_color(tokens.text_muted, tokens.panel_bg, 4.5);
+    let header_color = style::readable_text_on(tokens.panel_bg, tokens.text_secondary, 4.5);
+    let muted_color = style::readable_text_on(tokens.panel_bg, tokens.text_muted, 4.5);
     let (negative_x, zero_x, positive_x) = scale_label_positions(columns);
     draw_text_at(
         frame,
@@ -1807,7 +1796,7 @@ fn signed_exposure_color(value: f64, tokens: &style::UiTokens) -> Color {
     } else {
         tokens.text_secondary
     };
-    readable_text_color(preferred, tokens.panel_bg, 4.5)
+    style::readable_text_on(tokens.panel_bg, preferred, 4.5)
 }
 
 fn draw_strike_row(
@@ -1878,8 +1867,8 @@ fn draw_strike_row(
             tokens.positive,
         );
     }
-    let text_color = readable_text_color(tokens.text_primary, tokens.panel_bg, 4.5);
-    let muted_color = readable_text_color(tokens.text_secondary, tokens.panel_bg, 4.5);
+    let text_color = style::readable_text_on(tokens.panel_bg, tokens.text_primary, 4.5);
+    let muted_color = style::readable_text_on(tokens.panel_bg, tokens.text_secondary, 4.5);
     draw_cell_text_sized(
         frame,
         &format!("{:.2}", strike.strike),
@@ -2003,7 +1992,7 @@ fn draw_references(
             ),
             columns.level_bounds,
             y,
-            readable_text_color(tokens.accent, tokens.panel_bg, 4.5),
+            style::readable_text_on(tokens.panel_bg, tokens.accent, 4.5),
         );
     }
     if let (Some(y), Some(price)) = (flip_y, flip) {
@@ -2047,7 +2036,7 @@ fn draw_reference_band(
         label,
         columns.level_bounds,
         y,
-        readable_text_color(color, tokens.panel_bg, 4.5),
+        style::readable_text_on(tokens.panel_bg, color, 4.5),
     );
 }
 
@@ -2089,17 +2078,17 @@ fn draw_hover(
         background,
     );
     fill_rect_outline(frame, bounds, tokens.border_default, 1.0);
-    let heading_color = readable_text_color(tokens.text_primary, background, 4.5);
-    let label_color = readable_text_color(tokens.text_secondary, background, 4.5);
+    let heading_color = style::readable_text_on(background, tokens.text_primary, 4.5);
+    let label_color = style::readable_text_on(background, tokens.text_secondary, 4.5);
     let call_gex_color = if strike.call_gex_1pct >= 0.0 {
-        readable_text_color(tokens.positive, background, 4.5)
+        style::readable_text_on(background, tokens.positive, 4.5)
     } else {
-        readable_text_color(tokens.negative, background, 4.5)
+        style::readable_text_on(background, tokens.negative, 4.5)
     };
     let put_gex_color = if strike.put_gex_1pct >= 0.0 {
-        readable_text_color(tokens.positive, background, 4.5)
+        style::readable_text_on(background, tokens.positive, 4.5)
     } else {
-        readable_text_color(tokens.negative, background, 4.5)
+        style::readable_text_on(background, tokens.negative, 4.5)
     };
     let distance = strike.strike - spot;
     let rows: [(&str, String, Color); 6] = [

@@ -647,7 +647,7 @@ where
             py_local = py_local.clamp(half_txt, plot_height - half_txt);
 
             let bg_color = s.color();
-            let text_color = series_tag_text_color(bg_color);
+            let text_color = style::readable_text_on(bg_color, Color::WHITE, 4.5);
 
             let label_text = format_signed_pct(pct_label, step, true);
 
@@ -1596,16 +1596,6 @@ fn format_signed_pct(val: f32, step: f32, show_decimals: bool) -> String {
     formatted
 }
 
-fn series_tag_text_color(background: Color) -> Color {
-    let white_ratio = data::config::theme::contrast_ratio(Color::WHITE, background);
-    let dark_ratio = data::config::theme::contrast_ratio(Color::BLACK, background);
-    if white_ratio >= dark_ratio {
-        Color::WHITE
-    } else {
-        Color::BLACK
-    }
-}
-
 fn signed_pct_color(pct: &str, tokens: &style::UiTokens) -> Color {
     if pct.starts_with('+') {
         tokens.positive
@@ -2144,7 +2134,7 @@ mod signed_pct_formatting_tests {
 
 #[cfg(test)]
 mod series_tag_contrast_tests {
-    use super::series_tag_text_color;
+    use crate::style;
     use data::config::theme::contrast_ratio;
     use iced::Color;
 
@@ -2162,7 +2152,7 @@ mod series_tag_contrast_tests {
             Color::from_rgb8(0x80, 0x80, 0x80),
         ];
         for background in backgrounds {
-            let chosen = series_tag_text_color(background);
+            let chosen = style::readable_text_on(background, Color::WHITE, 4.5);
             assert!(chosen == Color::WHITE || chosen == Color::BLACK);
             let chosen_ratio = contrast_ratio(chosen, background);
             let other = if chosen == Color::WHITE {
@@ -2174,11 +2164,11 @@ mod series_tag_contrast_tests {
             assert!(chosen_ratio >= contrast_ratio(other, background));
         }
         assert_eq!(
-            series_tag_text_color(Color::from_rgb8(0x51, 0xD8, 0xD2)),
+            style::readable_text_on(Color::from_rgb8(0x51, 0xD8, 0xD2), Color::WHITE, 4.5),
             Color::BLACK
         );
         assert_eq!(
-            series_tag_text_color(Color::from_rgb8(0x0B, 0x11, 0x18)),
+            style::readable_text_on(Color::from_rgb8(0x0B, 0x11, 0x18), Color::WHITE, 4.5),
             Color::WHITE
         );
     }

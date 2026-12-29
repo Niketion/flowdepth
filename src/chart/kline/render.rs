@@ -1288,7 +1288,7 @@ impl<Y: Fn(Price) -> f32> ClusterCellContext<'_, '_, '_, Y> {
                 .is_some_and(|poc| poc.price == *price)
             {
                 let poc_outline = layout.pal.warning.base.color.scale_alpha(0.85);
-                let outline_height = layout.cell_h.min(1.0).max(0.5);
+                let outline_height = layout.cell_h.clamp(0.5, 1.0);
                 frame.fill_rectangle(
                     Point::new(area.table_left, row_top),
                     Size::new(table_width, outline_height),
@@ -2316,8 +2316,8 @@ mod tests {
     #[test]
     fn candle_border_is_brighter_on_dark_theme_and_darker_on_light() {
         let body = Color::from_rgb(0.18, 0.62, 0.45);
-        let dark_border = candle_border_color(body, &Theme::Dark.palette());
-        let light_border = candle_border_color(body, &Theme::Light.palette());
+        let dark_border = candle_border_color(body, Theme::Dark.palette());
+        let light_border = candle_border_color(body, Theme::Light.palette());
 
         assert!(relative_luminance(dark_border) > relative_luminance(body));
         assert!(relative_luminance(light_border) < relative_luminance(body));
@@ -2333,7 +2333,7 @@ mod tests {
         assert_eq!(min, FOOTPRINT_CELL_MIN_ALPHA);
         assert_eq!(high, FOOTPRINT_CELL_MAX_ALPHA);
         assert!(min < mid && mid < high);
-        assert!(FOOTPRINT_CELL_MAX_ALPHA <= 0.55);
+        const { assert!(FOOTPRINT_CELL_MAX_ALPHA <= 0.55) };
         assert!(mid < high * 0.6);
         assert!(footprint_bar_alpha(true) < footprint_bar_alpha(false));
         assert!(footprint_bar_alpha(false) < 1.0);
@@ -2349,11 +2349,11 @@ mod tests {
             .color
             .scale_alpha(footprint_cell_alpha(1.0));
         let background = composite_color(fill, palette.background.base.color);
-        let chosen = resolve_cell_text_color(fill, default_color, &palette);
+        let chosen = resolve_cell_text_color(fill, default_color, palette);
 
         assert_eq!(
             chosen,
-            ImbalanceSide::Buy.volume_text_color(100.0, 100.0, default_color, &palette)
+            ImbalanceSide::Buy.volume_text_color(100.0, 100.0, default_color, palette)
         );
         assert!(contrast_ratio(chosen, background) >= contrast_ratio(default_color, background));
         assert_eq!(

@@ -1239,12 +1239,12 @@ fn gex_heatmap_run_end(run: &GexHeatmapCellRun, time_model: GexTimeModel) -> Opt
     }
 }
 
-fn gex_heatmap_run_hit_test<'a>(
-    runs: &'a [GexHeatmapCellRun],
+fn gex_heatmap_run_hit_test(
+    runs: &[GexHeatmapCellRun],
     timestamp: UnixMs,
     price: f64,
     time_model: GexTimeModel,
-) -> Option<&'a GexHeatmapCellRun> {
+) -> Option<&GexHeatmapCellRun> {
     if let GexTimeModel::QuantWheelExact { data_watermark } = time_model
         && timestamp > data_watermark
     {
@@ -3005,13 +3005,13 @@ mod tests {
                 heatmap_palette: mode,
                 ..GexLevelsConfig::default()
             };
-            let weak_paint = resolve_heatmap_cell_color(&weak, &config, &palette);
-            let strong_paint = resolve_heatmap_cell_color(&strong, &config, &palette);
+            let weak_paint = resolve_heatmap_cell_color(&weak, &config, palette);
+            let strong_paint = resolve_heatmap_cell_color(&strong, &config, palette);
             assert!(strong_paint.intensity > weak_paint.intensity);
             assert!(strong_paint.alpha > weak_paint.alpha);
             match mode {
                 GexHeatmapPalette::Signed => {
-                    let expected = resolve_gex_color(config.positive_color, &palette);
+                    let expected = resolve_gex_color(config.positive_color, palette);
                     assert_eq!(weak_paint.color, expected);
                     assert_eq!(strong_paint.color, expected);
                 }
@@ -3020,7 +3020,7 @@ mod tests {
                 }
             }
             for _viewport in viewports {
-                let repeated = resolve_heatmap_cell_color(&weak, &config, &palette);
+                let repeated = resolve_heatmap_cell_color(&weak, &config, palette);
                 assert_eq!(weak_paint, repeated);
             }
         }

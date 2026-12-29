@@ -487,9 +487,10 @@ fn merge_button_only_for_native_popout() {
 
 #[test]
 fn stale_and_reconnect_statuses_render_compact_status_indicators() {
-    let mut state = State::default();
-
-    state.status = Status::Stale("feed stale for 45s".to_string());
+    let mut state = State {
+        status: Status::Stale("feed stale for 45s".to_string()),
+        ..Default::default()
+    };
     let stale_label = status_badge_label(&state.status).expect("stale badge label");
     assert!(!stale_label.is_empty());
     assert_eq!(stale_label, "! Stale");
@@ -530,10 +531,12 @@ fn maximized_pane_exposes_focused_badge_and_restore_action() {
     assert_eq!(tooltip, "Maximize");
 
     assert_eq!(crate::widget::PANE_CONTROL_BTN_HEIGHT, 24.0);
-    assert!(
-        crate::widget::PANE_CONTROL_BTN_HEIGHT < crate::style::sizing::PANE_HEADER_HEIGHT,
-        "pane control buttons must fit inside the pane header"
-    );
+    const {
+        assert!(
+            crate::widget::PANE_CONTROL_BTN_HEIGHT < crate::style::sizing::PANE_HEADER_HEIGHT,
+            "pane control buttons must fit inside the pane header"
+        )
+    };
 }
 
 #[test]

@@ -20,12 +20,12 @@ mod notify;
 mod power_guard;
 mod screen;
 mod style;
+#[cfg(test)]
+mod ui_verification;
 mod version;
 mod widget;
 mod window;
 mod windowing;
-#[cfg(test)]
-mod ui_verification;
 
 use connector::client::DataSources;
 use data::{layout::WindowSpec, sidebar};
@@ -756,13 +756,14 @@ impl Flowsurface {
                 }
             }
             Message::CommandPalette(message) => {
-                let ctx = command_palette_context(
-                    &self.workspace,
-                    self.window.main_window.id,
-                    self.modals.debug_terminal.enabled(),
-                );
-                let (task, action) = self.modals.command_palette.update(message, &ctx);
-                drop(ctx);
+                let (task, action) = {
+                    let ctx = command_palette_context(
+                        &self.workspace,
+                        self.window.main_window.id,
+                        self.modals.debug_terminal.enabled(),
+                    );
+                    self.modals.command_palette.update(message, &ctx)
+                };
                 let action_task = match action {
                     Some(action) => app::modals::handle_command_palette(
                         &mut self.workspace,

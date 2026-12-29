@@ -30,7 +30,7 @@ pub mod text_size {
 }
 
 pub mod tokens;
-pub use tokens::{UiTokens, radius, sizing, spacing};
+pub use tokens::{UiTokens, radius, readable_text_on, sizing, spacing};
 
 /// Icon glyph code points for the `icons` font (`assets/fonts/icons.ttf`).
 /// Values represent each glyph's `code` in `assets/fonts/fontello.json`.

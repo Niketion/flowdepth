@@ -1,4 +1,5 @@
-use super::{AxisLabel, AxisOverlayLabel, LabelContent, calc_label_rect, readable_text_on};
+use super::{AxisLabel, AxisOverlayLabel, LabelContent, calc_label_rect};
+use crate::style::readable_text_on;
 pub use data::chart::ticks::y::PriceAxis;
 use data::chart::ticks::{Y_LABEL_DENSITY, y::YTickLabel, y_labels_that_fit};
 use exchange::unit::Price;
@@ -203,7 +204,7 @@ impl canvas::Program<Message> for AxisLabelsY<'_> {
             // Last price (priority 2)
             if let Some(label) = self.last_price {
                 let (price, color) = label.get_with_color(palette);
-                let price_text_color = readable_text_on(color, palette.primary.strong.text);
+                let price_text_color = readable_text_on(color, palette.primary.strong.text, 4.5);
 
                 let candle_close_label = match self.basis {
                     Basis::Time(timeframe) => {
@@ -266,7 +267,11 @@ impl canvas::Program<Message> for AxisLabelsY<'_> {
                 let label = LabelContent {
                     content: rounded_price.to_string(self.axis.precision),
                     background_color: Some(crosshair_background),
-                    text_color: readable_text_on(crosshair_background, palette.secondary.base.text),
+                    text_color: readable_text_on(
+                        crosshair_background,
+                        palette.secondary.base.text,
+                        4.5,
+                    ),
                     text_size: crate::style::text_size::BODY,
                 };
 

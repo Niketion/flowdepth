@@ -1,4 +1,3 @@
-use super::readable_text_on;
 use crate::style::{self, UiTokens};
 use crate::widget::chart::heatmap::Message;
 use crate::widget::chart::heatmap::scene::Scene;
@@ -593,7 +592,8 @@ impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
 
                         frame.fill_rectangle(cell_pos, cell_size, final_bg_color);
 
-                        let text_color = readable_text_on(final_bg_color, tokens.text_primary);
+                        let text_color =
+                            style::readable_text_on(final_bg_color, tokens.text_primary, 4.5);
 
                         frame.fill_text(canvas::Text {
                             content: abbr_large_numbers(qty as f64),
@@ -978,7 +978,7 @@ impl<'a> OverlayCanvas<'a> {
                 control_rect.y + (control_rect.height * 0.5),
             ),
             size: iced::Pixels(PAUSED_CTRL_LABEL_TEXT_SIZE),
-            color: readable_text_on(tokens.overlay_bg, tokens.text_primary),
+            color: style::readable_text_on(tokens.overlay_bg, tokens.text_primary, 4.5),
             font: style::AZERET_MONO,
             align_x: Alignment::End.into(),
             align_y: Alignment::Center.into(),
