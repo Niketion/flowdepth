@@ -1087,12 +1087,7 @@ impl Flowsurface {
             let sidebar_view = self
                 .workspace
                 .sidebar
-                .view(
-                    self.market.audio_stream.volume(),
-                    self.market.market_connectivity.phase(),
-                    self.market.market_connectivity.connected_count(),
-                    self.market.market_connectivity.expected_count(),
-                )
+                .view(self.market.audio_stream.volume())
                 .map(Message::Sidebar);
 
             let dashboard_view = dashboard
@@ -1160,8 +1155,8 @@ impl Flowsurface {
                 sidebar::Position::Left => row![sidebar_view, dashboard_view],
                 sidebar::Position::Right => row![dashboard_view, sidebar_view],
             }
-            .spacing(4)
-            .padding(8);
+            .spacing(6)
+            .padding(6);
 
             // In embedded mode, keep the docked debug terminal inside the
             // workspace area so shell chrome stays at the top and bottom.

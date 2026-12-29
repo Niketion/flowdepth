@@ -21,10 +21,12 @@ use iced::{
         button::{Status as ButtonStatus, Style as ButtonStyle},
         column, container,
         container::Style as ContainerStyle,
-        row, rule, space, text,
+        responsive, row, rule, space, svg, text,
         text::Style as TextStyle,
     },
 };
+
+const BRAND_MARK_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18" fill="none"><path d="M1.5 9.2C3.1 9.2 3.7 4.6 5.4 4.6C7.1 4.6 7.8 12.4 9.5 12.4C11.2 12.4 11.9 6.2 13.6 6.2C15 6.2 15.7 9.2 16.5 9.2" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round"/><path d="M1.5 14.1C3.1 14.1 4.1 11.7 5.8 11.7C7.5 11.7 8.1 15.1 9.8 15.1C11.5 15.1 12.2 12.6 13.9 12.6C15.1 12.6 15.8 14.1 16.5 14.1" stroke="#ffffff" stroke-width="1.4" stroke-linecap="round" opacity="0.55"/></svg>"##;
 
 /// Borrowed state needed to render the global header for the main window.
 pub struct HeaderContext<'a> {
@@ -61,14 +63,6 @@ fn open_sidebar_menu(menu: data::sidebar::Menu) -> Message {
     Message::Sidebar(dashboard::sidebar::Message::ToggleSidebarMenu(Some(menu)))
 }
 
-fn phase_label(phase: ConnectivityPhase) -> &'static str {
-    match phase {
-        ConnectivityPhase::Online => "Online",
-        ConnectivityPhase::Connecting => "Connecting",
-        ConnectivityPhase::Offline => "Offline",
-    }
-}
-
 fn phase_color(phase: ConnectivityPhase, tokens: UiTokens) -> Color {
     match phase {
         ConnectivityPhase::Online => tokens.positive,
@@ -99,18 +93,21 @@ pub fn format_price_change(change: f32) -> String {
     }
 }
 
-/// Formats the header connection pill label, appending the real stream ratio
-/// only when there are expected streams.
+/// Formats the minimal header connection label. The real stream ratio is shown
+/// only while streams are missing; connected, connecting, and offline states
+/// stay compact so the header indicator does not compete with search.
 pub fn format_connectivity_label(
     phase: ConnectivityPhase,
     connected: usize,
     expected: usize,
 ) -> String {
-    let label = phase_label(phase);
-    if expected > 0 {
-        format!("{label} ({connected}/{expected})")
-    } else {
-        label.to_string()
+    match phase {
+        ConnectivityPhase::Online if expected > 0 && connected < expected => {
+            format!("Online ({connected}/{expected})")
+        }
+        ConnectivityPhase::Online => "Online".to_string(),
+        ConnectivityPhase::Connecting => "Connecting".to_string(),
+        ConnectivityPhase::Offline => "Offline".to_string(),
     }
 }
 
@@ -255,76 +252,22 @@ fn status_bar_surface(theme: &Theme) -> ContainerStyle {
     }
 }
 
-fn pill_button_style(theme: &Theme, status: ButtonStatus) -> ButtonStyle {
-    let tokens = UiTokens::from_theme(theme);
-
-    let (background, border_color, text_color) = match status {
-        ButtonStatus::Disabled => (tokens.input_bg, tokens.border_subtle, tokens.text_disabled),
-        ButtonStatus::Active => (tokens.input_bg, tokens.border_subtle, tokens.text_primary),
-        ButtonStatus::Hovered => (
-            tokens.accent_subtle,
-            tokens.accent_hover,
-            tokens.text_primary,
-        ),
-        ButtonStatus::Pressed => (tokens.selection_bg, tokens.accent, tokens.text_primary),
-    };
-
-    ButtonStyle {
-        text_color,
-        background: Some(background.into()),
-        border: Border {
-            radius: radius::SM.into(),
-            width: 1.0,
-            color: border_color,
-        },
-        ..Default::default()
-    }
+fn header_control_bg(tokens: UiTokens) -> Color {
+    data::config::theme::mix_color(tokens.elevated_bg, tokens.panel_bg, 0.60)
 }
 
-fn connectivity_pill_style(
-    theme: &Theme,
-    status: ButtonStatus,
-    phase: ConnectivityPhase,
-) -> ButtonStyle {
+fn header_control_style(theme: &Theme, status: ButtonStatus) -> ButtonStyle {
     let tokens = UiTokens::from_theme(theme);
-    let accent = phase_color(phase, tokens);
-
     let (background, border_color, text_color) = match status {
         ButtonStatus::Disabled => (tokens.input_bg, tokens.border_subtle, tokens.text_disabled),
         ButtonStatus::Active => (
-            tokens.input_bg,
-            accent.scale_alpha(0.55),
+            header_control_bg(tokens),
+            tokens.border_default,
             tokens.text_primary,
         ),
-        ButtonStatus::Hovered => (tokens.accent_subtle, accent, tokens.text_primary),
-        ButtonStatus::Pressed => (tokens.selection_bg, accent, tokens.text_primary),
-    };
-
-    ButtonStyle {
-        text_color,
-        background: Some(background.into()),
-        border: Border {
-            radius: radius::SM.into(),
-            width: 1.0,
-            color: border_color,
-        },
-        ..Default::default()
-    }
-}
-
-fn status_button_style(theme: &Theme, status: ButtonStatus, is_active: bool) -> ButtonStyle {
-    let tokens = UiTokens::from_theme(theme);
-
-    let (background, border_color, text_color) = match status {
-        ButtonStatus::Disabled => (tokens.input_bg, tokens.border_subtle, tokens.text_disabled),
-        ButtonStatus::Active if is_active => (tokens.accent_subtle, tokens.accent, tokens.accent),
-        ButtonStatus::Active => (tokens.input_bg, tokens.border_subtle, tokens.text_secondary),
-        ButtonStatus::Hovered if is_active => {
-            (tokens.accent_subtle, tokens.accent_hover, tokens.accent)
-        }
         ButtonStatus::Hovered => (
-            tokens.accent_subtle.scale_alpha(0.7),
-            tokens.accent_hover,
+            header_control_bg(tokens),
+            tokens.border_strong,
             tokens.text_primary,
         ),
         ButtonStatus::Pressed => (tokens.selection_bg, tokens.accent, tokens.text_primary),
@@ -334,12 +277,118 @@ fn status_button_style(theme: &Theme, status: ButtonStatus, is_active: bool) -> 
         text_color,
         background: Some(background.into()),
         border: Border {
+            radius: radius::MD.into(),
+            width: 1.0,
+            color: border_color,
+        },
+        ..Default::default()
+    }
+}
+
+fn search_button_style(theme: &Theme, status: ButtonStatus) -> ButtonStyle {
+    let tokens = UiTokens::from_theme(theme);
+    let (background, border_color, text_color) = match status {
+        ButtonStatus::Disabled => (tokens.input_bg, tokens.border_subtle, tokens.text_disabled),
+        ButtonStatus::Active => (tokens.app_bg, tokens.border_default, tokens.text_secondary),
+        ButtonStatus::Hovered => (tokens.app_bg, tokens.border_strong, tokens.text_primary),
+        ButtonStatus::Pressed => (tokens.selection_bg, tokens.accent, tokens.text_primary),
+    };
+
+    ButtonStyle {
+        text_color,
+        background: Some(background.into()),
+        border: Border {
+            radius: radius::MD.into(),
+            width: 1.0,
+            color: border_color,
+        },
+        ..Default::default()
+    }
+}
+
+fn connection_button_style(theme: &Theme, status: ButtonStatus) -> ButtonStyle {
+    let tokens = UiTokens::from_theme(theme);
+    let (background, border_color, text_color): (Option<iced::Background>, Color, Color) =
+        match status {
+            ButtonStatus::Disabled => (None, Color::TRANSPARENT, tokens.text_disabled),
+            ButtonStatus::Active => (None, Color::TRANSPARENT, tokens.text_primary),
+            ButtonStatus::Hovered => (
+                Some(tokens.accent_subtle.scale_alpha(0.6).into()),
+                Color::TRANSPARENT,
+                tokens.text_primary,
+            ),
+            ButtonStatus::Pressed => (
+                Some(tokens.selection_bg.into()),
+                tokens.accent.scale_alpha(0.5),
+                tokens.text_primary,
+            ),
+        };
+
+    ButtonStyle {
+        text_color,
+        background,
+        border: Border {
+            radius: radius::MD.into(),
+            width: 1.0,
+            color: border_color,
+        },
+        ..Default::default()
+    }
+}
+
+fn logs_button_style(theme: &Theme, status: ButtonStatus, is_active: bool) -> ButtonStyle {
+    let tokens = UiTokens::from_theme(theme);
+    let (background, border_color, text_color): (Option<iced::Background>, Color, Color) =
+        match status {
+            ButtonStatus::Disabled => (None, Color::TRANSPARENT, tokens.text_disabled),
+            ButtonStatus::Active if is_active => (
+                Some(tokens.accent_subtle.into()),
+                tokens.accent.scale_alpha(0.55),
+                tokens.accent,
+            ),
+            ButtonStatus::Active => (None, Color::TRANSPARENT, tokens.text_secondary),
+            ButtonStatus::Hovered if is_active => (
+                Some(tokens.accent_subtle.into()),
+                tokens.accent_hover,
+                tokens.accent,
+            ),
+            ButtonStatus::Hovered => (
+                Some(tokens.accent_subtle.scale_alpha(0.6).into()),
+                Color::TRANSPARENT,
+                tokens.text_primary,
+            ),
+            ButtonStatus::Pressed => (
+                Some(tokens.selection_bg.into()),
+                tokens.accent,
+                tokens.text_primary,
+            ),
+        };
+
+    ButtonStyle {
+        text_color,
+        background,
+        border: Border {
             radius: radius::SM.into(),
             width: 1.0,
             color: border_color,
         },
         ..Default::default()
     }
+}
+
+fn vertical_divider<'a>(height: f32) -> Element<'a, crate::Message> {
+    container(
+        Space::new()
+            .width(Length::Fixed(1.0))
+            .height(Length::Fixed(height)),
+    )
+    .width(Length::Fixed(1.0))
+    .height(Length::Fixed(height))
+    .style(|theme: &Theme| ContainerStyle {
+        background: Some(UiTokens::from_theme(theme).border_subtle.into()),
+        ..Default::default()
+    })
+    .into()
 }
 
 fn tag_chip<'a>(label: &'a str) -> Element<'a, Message> {
@@ -360,9 +409,16 @@ fn tag_chip<'a>(label: &'a str) -> Element<'a, Message> {
         .into()
 }
 
+fn compact_link_label(link_group: Option<LinkGroup>) -> String {
+    match link_group {
+        Some(_) => format_link_label(link_group),
+        None => "Indep.".to_string(),
+    }
+}
+
 fn link_chip<'a>(link_group: Option<LinkGroup>) -> Element<'a, Message> {
     let linked = link_group.is_some();
-    let label = format_link_label(link_group);
+    let label = compact_link_label(link_group);
 
     container(
         text(label)
@@ -417,31 +473,24 @@ pub fn header_view<'a>(ctx: HeaderContext<'a>) -> Element<'a, crate::Message> {
         expected_streams,
     } = ctx;
 
-    let brand_accent = container(
-        Space::new()
-            .width(Length::Fixed(2.0))
-            .height(Length::Fixed(14.0)),
-    )
-    .style(|theme: &Theme| ContainerStyle {
-        background: Some(UiTokens::from_theme(theme).accent.into()),
-        border: Border {
-            radius: radius::XS.into(),
-            ..Default::default()
-        },
-        ..Default::default()
-    });
+    let brand_mark = svg(svg::Handle::from_memory(BRAND_MARK_SVG))
+        .width(18)
+        .height(18)
+        .style(|theme: &Theme, _| svg::Style {
+            color: Some(UiTokens::from_theme(theme).accent),
+        });
 
     let brand = row![
-        brand_accent,
+        brand_mark,
         text("FLOWDEPTH")
             .font(Font {
                 weight: iced::font::Weight::Bold,
                 ..Default::default()
             })
-            .size(text_size::SECTION)
+            .size(15)
             .style(style::title_text),
     ]
-    .spacing(spacing::XS)
+    .spacing(spacing::XS + 2.0)
     .align_y(Alignment::Center);
 
     let layout_pill = button(
@@ -450,97 +499,68 @@ pub fn header_view<'a>(ctx: HeaderContext<'a>) -> Element<'a, crate::Message> {
             text(layout_name)
                 .size(text_size::SMALL)
                 .style(style::title_text),
+            text("▾")
+                .size(text_size::SMALL)
+                .style(style::secondary_text),
         ]
         .spacing(spacing::XS + 1.0)
         .align_y(Alignment::Center),
     )
-    .padding(padding::top(3.0).bottom(3.0).left(7.0).right(9.0))
-    .style(pill_button_style)
+    .height(Length::Fixed(30.0))
+    .padding(padding::left(9.0).right(9.0))
+    .style(header_control_style)
     .on_press(open_sidebar_menu(data::sidebar::Menu::Layout));
 
-    let market_pill: Option<Element<'a, crate::Message>> =
-        active_market.map(|(ticker_info, link_group)| {
-            let (symbol, market_kind) = ticker_info.ticker.display_symbol_and_type();
-            let venue_icon = style::venue_icon(ticker_info.ticker.exchange.venue());
-            let market_tag = format_market_tag(market_kind);
+    let market_group: Option<(
+        Element<'a, crate::Message>,
+        Option<Element<'a, crate::Message>>,
+    )> = active_market.map(|(ticker_info, link_group)| {
+        let (symbol, market_kind) = ticker_info.ticker.display_symbol_and_type();
+        let venue_icon = style::venue_icon(ticker_info.ticker.exchange.venue());
+        let market_tag = format_market_tag(market_kind);
 
-            let mut content = row![
+        let market_button = button(
+            row![
                 icon_text(venue_icon, sizing::ICON_SM).style(style::secondary_text),
                 text(symbol).size(text_size::BODY).style(style::title_text),
                 tag_chip(market_tag),
                 link_chip(link_group),
             ]
             .spacing(spacing::XS + 2.0)
-            .align_y(Alignment::Center);
+            .align_y(Alignment::Center),
+        )
+        .height(Length::Fixed(30.0))
+        .padding(padding::left(9.0).right(9.0))
+        .style(header_control_style)
+        .on_press(toggle_markets_message())
+        .into();
 
-            if let Some(stats) = ticker_stats {
-                content = content
-                    .push(
-                        style::mono_text(format_mark_price(
-                            stats.mark_price,
-                            ticker_info.min_ticksize,
-                        ))
-                        .size(text_size::BODY)
-                        .style(style::title_text),
-                    )
-                    .push(
-                        style::mono_text(format_price_change(stats.daily_price_chg))
-                            .size(text_size::BODY)
-                            .style(price_change_text_style(stats.daily_price_chg)),
-                    );
-            }
-
-            button(content)
-                .padding(padding::top(3.0).bottom(3.0).left(7.0).right(9.0))
-                .style(pill_button_style)
-                .on_press(toggle_markets_message())
-                .into()
+        let price_readout = ticker_stats.map(|stats| {
+            row![
+                style::mono_text(format_mark_price(
+                    stats.mark_price,
+                    ticker_info.min_ticksize,
+                ))
+                .size(text_size::SECTION)
+                .style(style::title_text),
+                style::mono_text(format_price_change(stats.daily_price_chg))
+                    .size(text_size::SECTION)
+                    .style(price_change_text_style(stats.daily_price_chg)),
+            ]
+            .spacing(spacing::SM)
+            .align_y(Alignment::Center)
+            .into()
         });
 
-    let search_button = button(
-        row![
-            icon_text(Icon::Search, sizing::ICON_SM).style(style::secondary_text),
-            text("Search / Commands")
-                .size(text_size::SMALL)
-                .style(style::title_text),
-            container(
-                style::mono_text(if cfg!(target_os = "macos") {
-                    "Cmd+K"
-                } else {
-                    "Ctrl+K"
-                })
-                .size(text_size::TINY)
-                .style(style::secondary_text),
-            )
-            .padding(padding::top(1.0).bottom(1.0).left(4.0).right(4.0))
-            .style(|theme: &Theme| {
-                let tokens = UiTokens::from_theme(theme);
-                ContainerStyle {
-                    background: Some(tokens.panel_bg.into()),
-                    border: Border {
-                        radius: radius::XS.into(),
-                        width: 1.0,
-                        color: tokens.border_subtle,
-                    },
-                    ..Default::default()
-                }
-            }),
-        ]
-        .spacing(spacing::SM)
-        .align_y(Alignment::Center),
-    )
-    .padding(padding::top(3.0).bottom(3.0).left(7.0).right(9.0))
-    .style(pill_button_style)
-    .on_press(Message::CommandPalette(
-        crate::modal::command_palette::Message::Toggle,
-    ));
+        (market_button, price_readout)
+    });
 
     let connection_label =
         format_connectivity_label(connectivity_phase, connected_streams, expected_streams);
     let connection_button = button(
         row![
             text("●")
-                .size(9)
+                .size(8)
                 .style(phase_text_style(connectivity_phase)),
             text(connection_label)
                 .size(text_size::SMALL)
@@ -549,20 +569,105 @@ pub fn header_view<'a>(ctx: HeaderContext<'a>) -> Element<'a, crate::Message> {
         .spacing(spacing::XS + 1.0)
         .align_y(Alignment::Center),
     )
-    .padding(padding::top(3.0).bottom(3.0).left(7.0).right(9.0))
-    .style(move |theme, status| connectivity_pill_style(theme, status, connectivity_phase))
+    .height(Length::Fixed(30.0))
+    .padding(padding::left(9.0).right(9.0))
+    .style(connection_button_style)
     .on_press(open_sidebar_menu(data::sidebar::Menu::Network));
 
-    let mut header_row = row![brand, layout_pill]
-        .spacing(spacing::SM)
-        .align_y(Alignment::Center);
-    if let Some(market_pill) = market_pill {
-        header_row = header_row.push(market_pill);
+    let search_hint = if cfg!(target_os = "macos") {
+        "Cmd+K"
+    } else {
+        "Ctrl+K"
+    };
+    let search: Element<'a, crate::Message> =
+        responsive(move |available| -> Element<'a, crate::Message> {
+            let width = available.width.min(280.0);
+            if width < 56.0 {
+                return Space::new().width(Length::Fixed(0.0)).into();
+            }
+
+            let (label, show_hint) = if width >= 276.0 {
+                ("Search symbols, panels, or commands...", true)
+            } else if width >= 180.0 {
+                ("Search symbols, panels...", false)
+            } else if width >= 84.0 {
+                ("Search...", false)
+            } else {
+                ("Search", false)
+            };
+
+            let mut content = row![
+                icon_text(Icon::Search, sizing::ICON_SM).style(style::secondary_text),
+                text(label)
+                    .size(text_size::SMALL)
+                    .style(style::secondary_text),
+            ]
+            .spacing(spacing::XS + 1.0)
+            .align_y(Alignment::Center);
+
+            if show_hint {
+                content = content.push(space::horizontal()).push(
+                    container(
+                        style::mono_text(search_hint)
+                            .size(text_size::TINY)
+                            .style(style::secondary_text),
+                    )
+                    .padding(padding::top(1.0).bottom(1.0).left(4.0).right(4.0))
+                    .style(|theme: &Theme| {
+                        let tokens = UiTokens::from_theme(theme);
+                        ContainerStyle {
+                            background: Some(tokens.panel_bg.into()),
+                            border: Border {
+                                radius: radius::XS.into(),
+                                width: 1.0,
+                                color: tokens.border_subtle,
+                            },
+                            ..Default::default()
+                        }
+                    }),
+                );
+            }
+
+            container(
+                button(content)
+                    .width(Length::Fixed(width))
+                    .height(Length::Fixed(30.0))
+                    .padding(padding::left(8.0).right(8.0))
+                    .style(search_button_style)
+                    .on_press(Message::CommandPalette(
+                        crate::modal::command_palette::Message::Toggle,
+                    )),
+            )
+            .width(Length::Fill)
+            .align_x(Alignment::End)
+            .clip(true)
+            .into()
+        })
+        .width(Length::Fill)
+        .height(Length::Shrink)
+        .into();
+
+    let mut header_row = row![
+        brand,
+        vertical_divider(20.0),
+        layout_pill,
+        vertical_divider(20.0),
+    ]
+    .spacing(spacing::SM)
+    .align_y(Alignment::Center);
+
+    if let Some((market_button, price_readout)) = market_group {
+        header_row = header_row.push(market_button);
+        if let Some(price_readout) = price_readout {
+            header_row = header_row.push(price_readout);
+        }
+        header_row = header_row.push(vertical_divider(20.0));
     }
+
     header_row = header_row
-        .push(space::horizontal())
-        .push(search_button)
-        .push(connection_button);
+        .push(connection_button)
+        .push(vertical_divider(20.0))
+        .push(search);
 
     let header_bar = column![
         container(header_row)
@@ -610,13 +715,31 @@ pub fn status_bar_view<'a>(ctx: StatusBarContext<'a>) -> Element<'a, crate::Mess
     );
     let activity_active =
         health.pending_backfills > 0 || health.loading_panes > 0 || health.reconnecting_panes > 0;
+    let activity_text = if activity_active {
+        activity_label
+    } else {
+        format!("✓ {activity_label}")
+    };
+    let activity_style = move |theme: &Theme| TextStyle {
+        color: Some({
+            let tokens = UiTokens::from_theme(theme);
+            if activity_active {
+                tokens.highlight
+            } else {
+                tokens.positive
+            }
+        }),
+    };
 
-    let activity_badge = container(text(activity_label).size(text_size::SMALL).style(
+    let warning_label = format_warning_label(health.stale_panes, health.blocked_panes);
+
+    let logs_label = format_logs_label(debug_terminal_enabled);
+    let logs_button = button(text(logs_label).size(text_size::SMALL).style(
         move |theme: &Theme| {
             let tokens = UiTokens::from_theme(theme);
             TextStyle {
-                color: Some(if activity_active {
-                    tokens.highlight
+                color: Some(if debug_terminal_enabled {
+                    tokens.accent
                 } else {
                     tokens.text_secondary
                 }),
@@ -624,40 +747,7 @@ pub fn status_bar_view<'a>(ctx: StatusBarContext<'a>) -> Element<'a, crate::Mess
         },
     ))
     .padding(padding::top(1.0).bottom(1.0).left(6.0).right(6.0))
-    .style(move |theme: &Theme| {
-        let tokens = UiTokens::from_theme(theme);
-        ContainerStyle {
-            background: Some(
-                if activity_active {
-                    tokens.highlight_subtle
-                } else {
-                    tokens.input_bg
-                }
-                .into(),
-            ),
-            border: Border {
-                radius: radius::SM.into(),
-                width: 1.0,
-                color: if activity_active {
-                    tokens.highlight.scale_alpha(0.75)
-                } else {
-                    tokens.border_subtle
-                },
-            },
-            ..Default::default()
-        }
-    });
-
-    let warning_label = format_warning_label(health.stale_panes, health.blocked_panes);
-
-    let logs_label = format_logs_label(debug_terminal_enabled);
-    let logs_button = button(
-        text(logs_label)
-            .size(text_size::SMALL)
-            .style(style::title_text),
-    )
-    .padding(padding::top(1.0).bottom(1.0).left(6.0).right(6.0))
-    .style(move |theme, status| status_button_style(theme, status, debug_terminal_enabled))
+    .style(move |theme, status| logs_button_style(theme, status, debug_terminal_enabled))
     .on_press(Message::ToggleDebugTerminal(!debug_terminal_enabled));
 
     let mut bar_row = row![
@@ -667,7 +757,10 @@ pub fn status_bar_view<'a>(ctx: StatusBarContext<'a>) -> Element<'a, crate::Mess
         text(feed_label)
             .size(text_size::SMALL)
             .style(style::title_text),
-        activity_badge,
+        vertical_divider(14.0),
+        text(activity_text)
+            .size(text_size::SMALL)
+            .style(activity_style),
     ]
     .spacing(spacing::SM)
     .align_y(Alignment::Center);
@@ -711,6 +804,7 @@ pub fn status_bar_view<'a>(ctx: StatusBarContext<'a>) -> Element<'a, crate::Mess
                 .size(text_size::SMALL)
                 .style(style::secondary_text),
         )
+        .push(vertical_divider(14.0))
         .push(
             style::mono_text(format_timezone_label(timezone))
                 .size(text_size::SMALL)
@@ -756,18 +850,22 @@ mod tests {
     }
 
     #[test]
-    fn connectivity_label_appends_only_real_stream_ratio() {
+    fn connectivity_label_shows_real_ratio_only_when_streams_are_missing() {
         assert_eq!(
             format_connectivity_label(ConnectivityPhase::Online, 4, 4),
-            "Online (4/4)"
+            "Online"
+        );
+        assert_eq!(
+            format_connectivity_label(ConnectivityPhase::Online, 2, 4),
+            "Online (2/4)"
         );
         assert_eq!(
             format_connectivity_label(ConnectivityPhase::Connecting, 2, 4),
-            "Connecting (2/4)"
+            "Connecting"
         );
         assert_eq!(
             format_connectivity_label(ConnectivityPhase::Offline, 0, 4),
-            "Offline (0/4)"
+            "Offline"
         );
         assert_eq!(
             format_connectivity_label(ConnectivityPhase::Online, 0, 0),
@@ -837,6 +935,8 @@ mod tests {
         assert_eq!(format_link_label(Some(LinkGroup::A)), "Link 1");
         assert_eq!(format_link_label(Some(LinkGroup::I)), "Link 9");
         assert_eq!(format_link_label(None), "Independent");
+        assert_eq!(compact_link_label(Some(LinkGroup::A)), "Link 1");
+        assert_eq!(compact_link_label(None), "Indep.");
     }
 
     #[test]

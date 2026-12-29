@@ -21,10 +21,10 @@ pub mod radius {
 }
 
 pub mod sizing {
-    pub const HEADER_HEIGHT: f32 = 36.0;
-    pub const STATUS_BAR_HEIGHT: f32 = 24.0;
-    pub const NAV_RAIL_WIDTH: f32 = 42.0;
-    pub const PANE_HEADER_HEIGHT: f32 = 32.0;
+    pub const HEADER_HEIGHT: f32 = 44.0;
+    pub const STATUS_BAR_HEIGHT: f32 = 26.0;
+    pub const NAV_RAIL_WIDTH: f32 = 44.0;
+    pub const PANE_HEADER_HEIGHT: f32 = 34.0;
     pub const ICON_SM: u16 = 12;
     pub const ICON_MD: u16 = 16;
 }
@@ -377,9 +377,10 @@ mod tests {
         assert_eq!(radius::SM, 3.0);
         assert_eq!(radius::MD, 4.0);
         assert_eq!(radius::LG, 6.0);
-        assert_eq!(sizing::HEADER_HEIGHT, 36.0);
-        assert_eq!(sizing::STATUS_BAR_HEIGHT, 24.0);
-        assert_eq!(sizing::NAV_RAIL_WIDTH, 42.0);
+        assert_eq!(sizing::HEADER_HEIGHT, 44.0);
+        assert_eq!(sizing::STATUS_BAR_HEIGHT, 26.0);
+        assert_eq!(sizing::NAV_RAIL_WIDTH, 44.0);
+        assert_eq!(sizing::PANE_HEADER_HEIGHT, 34.0);
         assert_eq!(sizing::ICON_SM, 12);
         assert_eq!(sizing::ICON_MD, 16);
     }

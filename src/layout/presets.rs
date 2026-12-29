@@ -69,7 +69,7 @@ impl WorkspacePreset {
                     split(
                         Axis::Vertical,
                         0.55,
-                        candlestick(ticker, false, link_group),
+                        candlestick(ticker, false, false, link_group),
                         footprint(ticker, link_group),
                     ),
                     split(
@@ -93,7 +93,7 @@ impl WorkspacePreset {
                     split(
                         Axis::Vertical,
                         0.6,
-                        candlestick(ticker, false, link_group),
+                        candlestick(ticker, false, false, link_group),
                         shader_heatmap(ticker, link_group),
                     ),
                     split(Axis::Vertical, 0.5, comparison(ticker, link_group), news()),
@@ -107,7 +107,7 @@ impl WorkspacePreset {
                     split(
                         Axis::Vertical,
                         0.58,
-                        candlestick(ticker, true, link_group),
+                        candlestick(ticker, true, false, link_group),
                         ladder(ticker, link_group),
                     ),
                     split(Axis::Vertical, 0.55, gex(ticker, link_group), news()),
@@ -115,39 +115,41 @@ impl WorkspacePreset {
             }
             Self::FullWorkspace => {
                 let link_group = Some(LinkGroup::A);
-                split(
+                let left_column = split(
                     Axis::Horizontal,
-                    0.5,
-                    split(
-                        Axis::Vertical,
-                        0.5,
-                        split(
-                            Axis::Horizontal,
-                            0.5,
-                            candlestick(ticker, false, link_group),
-                            footprint(ticker, link_group),
-                        ),
-                        split(
-                            Axis::Horizontal,
-                            0.5,
-                            shader_heatmap(ticker, link_group),
-                            ladder(ticker, link_group),
-                        ),
+                    0.72,
+                    shader_heatmap_with_basis(
+                        ticker,
+                        link_group,
+                        Some(Basis::Time(Timeframe::MS500)),
                     ),
+                    time_and_sales(ticker, link_group),
+                );
+                let center_column = split(
+                    Axis::Horizontal,
+                    0.42,
+                    candlestick(ticker, false, true, link_group),
+                    split(
+                        Axis::Horizontal,
+                        0.60,
+                        footprint(ticker, link_group),
+                        comparison(ticker, link_group),
+                    ),
+                );
+                let right_column = split(Axis::Horizontal, 0.52, gex(ticker, link_group), news());
+                split(
+                    Axis::Vertical,
+                    0.27,
+                    left_column,
                     split(
                         Axis::Vertical,
-                        0.5,
+                        0.384,
+                        center_column,
                         split(
-                            Axis::Horizontal,
-                            0.5,
-                            time_and_sales(ticker, link_group),
-                            gex(ticker, link_group),
-                        ),
-                        split(
-                            Axis::Horizontal,
-                            0.5,
-                            comparison(ticker, link_group),
-                            news(),
+                            Axis::Vertical,
+                            0.378,
+                            ladder(ticker, link_group),
+                            right_column,
                         ),
                     ),
                 )
@@ -180,7 +182,11 @@ fn split(axis: Axis, ratio: f32, a: Pane, b: Pane) -> Pane {
 }
 
 fn pane_setup(kind: ContentKind, ticker: TickerInfo) -> PaneSetup {
-    PaneSetup::new(kind, ticker, None, None, None)
+    pane_setup_with_basis(kind, ticker, None)
+}
+
+fn pane_setup_with_basis(kind: ContentKind, ticker: TickerInfo, basis: Option<Basis>) -> PaneSetup {
+    PaneSetup::new(kind, ticker, None, basis, None)
 }
 
 fn settings_for(setup: &PaneSetup) -> Settings {
@@ -232,10 +238,18 @@ fn kline_layout() -> ViewConfig {
     }
 }
 
-fn candlestick(ticker: TickerInfo, gex_overlay: bool, link_group: Option<LinkGroup>) -> Pane {
+fn candlestick(
+    ticker: TickerInfo,
+    gex_overlay: bool,
+    vwap: bool,
+    link_group: Option<LinkGroup>,
+) -> Pane {
     let kind = ContentKind::CandlestickChart;
     let setup = pane_setup(kind, ticker);
     let mut indicators = vec![KlineIndicator::Volume];
+    if vwap {
+        indicators.push(KlineIndicator::Vwap);
+    }
     let mut settings = settings_for(&setup);
     if gex_overlay {
         indicators.push(KlineIndicator::GexLevels);
@@ -278,8 +292,16 @@ fn footprint(ticker: TickerInfo, link_group: Option<LinkGroup>) -> Pane {
 }
 
 fn shader_heatmap(ticker: TickerInfo, link_group: Option<LinkGroup>) -> Pane {
+    shader_heatmap_with_basis(ticker, link_group, None)
+}
+
+fn shader_heatmap_with_basis(
+    ticker: TickerInfo,
+    link_group: Option<LinkGroup>,
+    basis: Option<Basis>,
+) -> Pane {
     let kind = ContentKind::ShaderHeatmap;
-    let setup = pane_setup(kind, ticker);
+    let setup = pane_setup_with_basis(kind, ticker, basis);
 
     Pane::ShaderHeatmap {
         studies: vec![HeatmapStudy::VolumeProfile(ProfileKind::default())],
@@ -545,6 +567,119 @@ mod tests {
         for addable in ContentKind::ADDABLE {
             assert!(kinds.contains(&addable), "missing {addable:?}");
         }
+    }
+
+    #[test]
+    fn full_workspace_uses_four_column_workstation_layout() {
+        fn approx(actual: f32, expected: f32) -> bool {
+            (actual - expected).abs() < 1e-6
+        }
+
+        let dashboard = WorkspacePreset::FullWorkspace.build_dashboard(None);
+        let Pane::Split {
+            axis,
+            ratio,
+            a: left_column,
+            b: rest,
+        } = &dashboard.pane
+        else {
+            panic!("full workspace must split into columns");
+        };
+        assert!(matches!(*axis, Axis::Vertical));
+        assert!(approx(*ratio, 0.27));
+
+        let Pane::Split {
+            axis,
+            ratio,
+            a: heatmap_pane,
+            b: time_and_sales_pane,
+        } = left_column.as_ref()
+        else {
+            panic!("left column must split vertically");
+        };
+        assert!(matches!(*axis, Axis::Horizontal));
+        assert!(approx(*ratio, 0.72));
+        assert_eq!(kind(heatmap_pane), ContentKind::ShaderHeatmap);
+        assert_eq!(kind(time_and_sales_pane), ContentKind::TimeAndSales);
+        match heatmap_pane.as_ref() {
+            Pane::ShaderHeatmap { settings, .. } => {
+                assert_eq!(settings.selected_basis, Some(Basis::Time(Timeframe::MS500)))
+            }
+            _ => unreachable!("left column top must be the shader heatmap"),
+        }
+
+        let Pane::Split {
+            axis,
+            ratio,
+            a: center_column,
+            b: dom_and_right,
+        } = rest.as_ref()
+        else {
+            panic!("remaining workspace must split into center and right");
+        };
+        assert!(matches!(*axis, Axis::Vertical));
+        assert!(approx(*ratio, 0.384));
+
+        let Pane::Split {
+            axis,
+            ratio,
+            a: candlestick_pane,
+            b: foot_and_comparison,
+        } = center_column.as_ref()
+        else {
+            panic!("center column must split vertically");
+        };
+        assert!(matches!(*axis, Axis::Horizontal));
+        assert!(approx(*ratio, 0.42));
+        assert_eq!(kind(candlestick_pane), ContentKind::CandlestickChart);
+        match candlestick_pane.as_ref() {
+            Pane::KlineChart { indicators, .. } => {
+                assert!(indicators.contains(&KlineIndicator::Volume));
+                assert!(indicators.contains(&KlineIndicator::Vwap));
+            }
+            _ => unreachable!("center top must be the candlestick chart"),
+        }
+
+        let Pane::Split {
+            axis,
+            ratio,
+            a: footprint_pane,
+            b: comparison_pane,
+        } = foot_and_comparison.as_ref()
+        else {
+            panic!("center column lower split must exist");
+        };
+        assert!(matches!(*axis, Axis::Horizontal));
+        assert!(approx(*ratio, 0.60));
+        assert_eq!(kind(footprint_pane), ContentKind::FootprintChart);
+        assert_eq!(kind(comparison_pane), ContentKind::ComparisonChart);
+
+        let Pane::Split {
+            axis,
+            ratio,
+            a: ladder_pane,
+            b: right_column,
+        } = dom_and_right.as_ref()
+        else {
+            panic!("DOM column must split from the right column");
+        };
+        assert!(matches!(*axis, Axis::Vertical));
+        assert!(approx(*ratio, 0.378));
+        assert_eq!(kind(ladder_pane), ContentKind::Ladder);
+
+        let Pane::Split {
+            axis,
+            ratio,
+            a: gex_pane,
+            b: news_pane,
+        } = right_column.as_ref()
+        else {
+            panic!("right column must split vertically");
+        };
+        assert!(matches!(*axis, Axis::Horizontal));
+        assert!(approx(*ratio, 0.52));
+        assert_eq!(kind(gex_pane), ContentKind::GexChart);
+        assert_eq!(kind(news_pane), ContentKind::NewsTracker);
     }
 
     #[test]
