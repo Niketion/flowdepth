@@ -2,7 +2,8 @@
 
 Status: accepted decisions for branch `refactor/enterprise-reengineering`
 (baseline `931e6bd`). Related documents: [ARCHITECTURE.md](ARCHITECTURE.md),
-[ROADMAP.md](ROADMAP.md), [UPSTREAM.md](UPSTREAM.md).
+[ROADMAP.md](ROADMAP.md), [UPSTREAM.md](UPSTREAM.md),
+[UI_DESIGN_SYSTEM.md](UI_DESIGN_SYSTEM.md).
 
 ## ADR-01 — Keep upstream paths and isolate Flowdepth seams
 
@@ -426,6 +427,125 @@ boundaries.
 
 **Evidence.** `c3f8276`, `dfc88d4`, `fb6b6d3`, `6ca3a05`.
 
+## ADR-18 — M14 UI/UX Redesign: FlowDepth Obsidian Design System, Application Shell, and GEX Exposure Heatmap Overlay
+
+**Status:** Accepted (M14, implemented and verified at `a16675f`)
+
+**Context.** The desktop UI used hard-coded colors and duplicated local contrast
+helpers, had ad-hoc pane chrome, and relied on a single heatmap color ramp. The
+Candlestick GEX overlay rendered only classic levels, zones, active projection,
+and synthetic proxy zones. M14 required a professional, tokenized redesign with
+an application shell, four editable workspace presets, a keyboard-first command
+palette, modernized charts and panels, and a priority GEX Exposure Heatmap
+overlay. All work had to preserve Rust + Iced + wgpu, the six-crate workspace
+boundaries, zero new external dependencies, saved-state v1 and all persisted
+formats, internal `flowsurface` identifiers, `.flowsurface-template.json`, and
+`FLOWSURFACE_DATA_PATH`.
+
+**Decision.** Implement the M14 design system and UI redesign in four layers:
+
+- **Design system (`data/src/config/theme.rs`, `src/style/tokens.rs`,
+  `src/style.rs`):** FlowDepth Obsidian is the default dark theme using exact
+  palette constants (`OBSIDIAN_APP_BG` `#0B1118`, `OBSIDIAN_PANEL_SURFACE`
+  `#111922`, `OBSIDIAN_ELEVATED_SURFACE` `#1B2935`, `OBSIDIAN_TEXT_PRIMARY`
+  `#E4EDF5`, `OBSIDIAN_ACCENT` `#51D8D2`, `OBSIDIAN_POSITIVE` `#38C99A`,
+  `OBSIDIAN_NEGATIVE` `#E16B79`, `OBSIDIAN_HIGHLIGHT` `#E1BD65`).
+  `default_theme()` returns `FlowDepth Obsidian`;
+  `legacy_flowsurface_theme()` keeps `Flowsurface Classic` selectable; legacy
+  saved-state theme `"flowsurface"` deserializes to `FlowDepth Obsidian` while
+  `"flowsurface_classic"` resolves to `Flowsurface Classic`. `UiTokens::from_theme`
+  derives semantic surfaces, borders, text hierarchy, interactive/focus tokens,
+  and semantic data colors from any built-in or custom Iced theme. Spacing,
+  radius, and sizing constants are compile-time asserted. The shared helper
+  `readable_text_on(background, preferred, min_contrast)` in
+  `src/style/tokens.rs` (re-exported by `src/style.rs`) replaces all local
+  contrast helpers in ticks/axes, heatmap overlays, Time & Sales, Comparison,
+  and GEX widgets (M14I-2).
+- **Shell, presets, and command palette (`src/screen/shell.rs`,
+  `src/layout/presets.rs`, `src/modal/command_palette.rs`,
+  `src/screen/dashboard/sidebar.rs`):** `shell.rs` provides the compact global
+  header (`HeaderContext`/`header_view`) and data-health status bar
+  (`StatusBarContext`/`status_bar_view`) derived only from real runtime state,
+  with no fabricated latency or throughput. The Obsidian navigation rail lives
+  in `src/screen/dashboard/sidebar.rs`. `WorkspacePreset::{ScalpingOrderFlow,
+  MarketStructure, OptionsIntelligence, FullWorkspace}` builds editable linked
+  dashboards (`build_dashboard`) and never overwrites user layouts; the Options
+  Intelligence preset enables `GexVisualizationMode::ExposureHeatmap` on its
+  Candlestick pane. `CommandPalette` (`PaletteContext`, `CommandAction`,
+  `matching_entries`) is opened and dismissed with `Ctrl+K`; the keyboard
+  subscription is keyed through `keyboard::listen().with(palette_open)` in
+  `src/main.rs` and guarded by `dock_receiver_active` while Windows native
+  docking is active.
+- **Charts, heatmap palettes, and panels:** charts, pane headers, focus badges,
+  linking pills, status indicators, DOM ladder, Time & Sales, Comparison,
+  standalone GEX chart, News Tracker, and Indicator Manager consume `UiTokens`,
+  `readable_text_on`, `AZERET_MONO` figures, and non-color-only state cues.
+  `HeatmapColorScheme` (`ThemeSemantic` default, `AmberThermal`,
+  `OceanContrast`) in `data/src/chart/heatmap.rs` is wired through
+  `ParamsUniform.depth[3]` scheme codes `0.0` / `1.0` / `2.0`
+  (`src/widget/chart/heatmap/scene/uniform.rs`) and
+  `src/widget/chart/heatmap/shaders/heatmap_tex.wgsl` for GPU texture rendering,
+  matching `HeatmapPalette::from_theme_and_scheme`
+  (`src/widget/chart/heatmap/scene/depth_grid.rs`).
+- **GEX Exposure Heatmap overlay (`data/src/chart/gex/`,
+  `src/chart/kline/overlay/gex.rs`, `src/indicators/editors/gex.rs`):**
+  `GexVisualizationMode::{Classic, Zones, ExposureHeatmap}` defaults to
+  `Classic`; `GexHeatmapPalette::{Signed, ThermalIntensity}` defaults to
+  `Signed`; display controls live on `GexLevelsConfig`
+  (`visualization_mode`, `heatmap_palette`, `heatmap_opacity`,
+  `heatmap_intensity`, `show_heatmap_legend`). `GexHeatmapCellRun` in
+  `data/src/chart/gex/types.rs` and `build_gex_heatmap_runs` in
+  `data/src/chart/gex/zones.rs` build contiguous temporal runs with symmetric,
+  non-overlapping strike-interval bounds; runs stop at temporal gaps, split on
+  strength/sign/state changes, never merge open QuantWheel intervals, and
+  preserve exact Deribit bucket ends vs QuantWheel observation watermarks
+  (`GexZoneFrame::interval_end`). `src/chart/kline/overlay/gex.rs` renders
+  layer-1 exposure fills via `draw_gex_zone_background_heatmap` from
+  `GexRenderCache`-cached merged runs (`cached_gex_heatmap_runs`), keeps
+  viewport-invariant normalization (`gex_heatmap_effective_intensity`), hit-tests
+  only real half-open run intervals (`gex_heatmap_run_hit_test`), exposes
+  provenance in tooltips (`draw_gex_hover_tooltip`, `draw_gex_zone_tooltip`,
+  `GexHeatmapTooltipData`; synthetic proxy visuals carry explicit `GEX Monitor
+  synthetic zone` provenance and `Projection` markers), and gates
+  `draw_gex_zone_cores` strictly to `GexVisualizationMode::Classic` so old
+  foreground zone cores do not clash with `Zones` or `ExposureHeatmap`. The
+  editor exposes mode, palette, opacity, intensity, and legend controls.
+- **Compatibility and type layout:** `VisualConfig::Kline(Box<kline::Config>)`
+  boxes the large variant for `clippy::large_enum_variant` while remaining
+  JSON-identical. Legacy `GexLevelsConfig`, heatmap configs, and saved-state v1
+  payloads deserialize with `Classic` / `ThemeSemantic` defaults. User-facing
+  branding uses `Flowdepth`; internal Rust package names, `flowsurface`
+  identifiers, `.flowsurface-template.json`, and `FLOWSURFACE_DATA_PATH` stay
+  unchanged. `Cargo.lock` is unchanged in M14
+  (`git diff c7fa474..a16675f -- Cargo.lock` empty), and `indicator-engine/`,
+  `data/indicators/sources`, and `indicators/sources` are untouched.
+
+**Consequences.** The UI uses one semantic token system and one contrast
+helper, with readable text on any theme and non-color-only state cues. Presets
+create editable linked workspaces without overwriting user layouts. The GEX
+overlay gains an opt-in Exposure Heatmap mode while keeping `Classic` as the
+compatible default and all GEX persistence at schema 1. The M14 suite adds 66
+tests (763 default / 742 all-features; 4 tests in `src/ui_verification.rs`
+covering legacy saved-state v1 themes and defaults, linked-market switch
+isolation, cross-resolution/DPI/themes/data-state view construction, and GEX
+modes/presets), with zero new `#[allow(...)]`. Local 14-command qualification
+passed on `a16675f` (763 default, 742 all-features, 6 doctests, 9+27 indicators,
+standalone cache 32/32, GEX 47/47, `workspace_architecture` 3/3), 5 release
+benchmark suites show zero confirmed regressions, and cross-platform
+`Refactor CI` run `52429886641` passed Linux (12m03s), Windows (12m46s), and
+macOS (18m04s). The upstream merge-tree adds 1 conflicting path / 1 notice vs
+M13 (117 / 119 at `a16675f` vs 116 / 118 at `6ca3a05`; merge tree OID
+`86c421bd8de7195b0d132af77369b9a678e81fce`) from shared upstream UI paths; the
+new M14 files `src/style/tokens.rs`, `src/layout/presets.rs`,
+`src/screen/shell.rs`, `src/modal/command_palette.rs`,
+`src/ui_verification.rs`, and `docs/architecture/UI_DESIGN_SYSTEM.md` do not
+conflict with `upstream/main`. Manual GUI smoke testing remains pending human
+execution per `AGENTS.md`.
+
+**Evidence.** `c3bbcd7`, `77b74d8`, `5a2edf6`, `c4dd24a`, `3094ee2`,
+`bc35585`, `cc83fb6`, `3ebadda`, `80632c4`, `fdfec55`, `264748f`, `b2e26ac`,
+`8e77277`, `8990731`, `83ce6ee`, `a16675f`.
+
 ## Supporting decisions
 
 | Area | Decision | Evidence |
@@ -434,3 +554,8 @@ boundaries.
 | Application shell | Move `Flowsurface::update` message families into free `pub(crate)` handlers under `src/app/`; skip iceberg clones when no detector is active | `8b75807`, `2b2fe70` |
 | Cleanup | Remove stale targeted `#[allow(...)]` attributes, dead DTO fields and restating comments; no behavioral change | `e3bbaee` |
 | Quality gate | Check default features and workspace doctests in CI beside all-features checks, clippy, tests and indicator validation | `7b2ce01` |
+| M14 design system | FlowDepth Obsidian default dark theme, `UiTokens::from_theme`, shared `readable_text_on`, legacy `"flowsurface"` -> `FlowDepth Obsidian` with `Flowsurface Classic` preset | `77b74d8`, `a16675f` |
+| M14 shell and presets | `shell.rs` header/status bar from real state, four editable `WorkspacePreset`s, `Ctrl+K` `CommandPalette` keyed by `with(palette_open)` with Windows `dock_receiver_active` guard | `5a2edf6`, `c4dd24a`, `3094ee2` |
+| M14 charts and panels | Tokenized charts, footprint, axes, drawing toolbar, `HeatmapColorScheme` shader schemes, DOM/T&S/Comparison/standalone GEX/News/Indicator Manager | `cc83fb6`, `3ebadda`, `264748f`, `b2e26ac`, `8e77277`, `8990731` |
+| M14 GEX Exposure Heatmap | Opt-in `ExposureHeatmap` mode with `Signed`/`ThermalIntensity` palettes, `GexHeatmapCellRun` temporal runs, `GexRenderCache`, Classic-only zone cores, editor controls | `80632c4`, `fdfec55` |
+| M14 UI verification | `ui_verification.rs` legacy saved-state, linked-pane, cross-resolution, and GEX/preset tests; +66 tests (763/742) | `83ce6ee`, `a16675f` |

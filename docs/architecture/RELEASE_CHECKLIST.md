@@ -1,40 +1,42 @@
 # Release Qualification Checklist and Operational Runbook
 
-Status: M13 release qualification pack for branch
-`refactor/enterprise-reengineering` at latest verified code commit `6ca3a05`
-(M13 code complete: 4 atomic commits `c3f8276`, `dfc88d4`, `fb6b6d3`, `6ca3a05`).
-M13 is Done & Verified (automated cross-platform qualification; manual GUI
+Status: M14 release qualification pack for branch
+`refactor/enterprise-reengineering` at latest verified code commit `a16675f`
+(M14 code complete: 16 atomic commits `c3bbcd7`..`a16675f`).
+M14 is Done & Verified (automated cross-platform qualification; manual GUI
 smoke test pending human execution). Manual GUI smoke tests still require human
 execution per `AGENTS.md`. Local qualification platform: Windows x64,
-`rustc 1.95.0` (local
-11-command gate on `6ca3a05` with `RUSTFLAGS="-D warnings"`: 697 default / 676
-all-features / 6 doctests / 9+27 indicators; standalone `flowsurface-cache`
-32/32 and `flowsurface-gex` 47/47 tests). `Refactor CI` run `52382916696` on
-`6ca3a05` passed Linux `ubuntu-latest` (job `162037061709`, 8m12s), Windows
-`windows-latest` (job `162037060907`, 15m03s), and macOS `macos-15-intel`
-(job `162037059193`, 16m18s; rerun after initial queued job `162027771508` was
-cancelled in the runner queue before starting any step). M12 was qualified at
-`8932952` (final `Refactor CI` run `52361919885` passed Linux, macOS, and
-Windows).
+`rustc 1.95.0`; local 14-command gate on `a16675f` with
+`RUSTFLAGS="-D warnings"` and `--locked`: 763 default passed / 0 failed / 13
+ignored; 742 all-features passed / 0 failed / 12 ignored; 6 doctests; 9/9 core
++ 27/27 catalog indicator sources; standalone `flowsurface-cache` 32/32,
+`flowsurface-gex` 47/47, and `workspace_architecture` 3/3 tests. Five release
+benchmark suites recorded with zero confirmed regressions. `Refactor CI` run
+`52429886641` on `a16675f` passed Linux `ubuntu-latest` (job `162186415149`,
+12m03s), Windows `windows-latest` (job `162186415314`, 12m46s), and macOS
+`macos-15-intel` (job `162186415429`, 18m04s). M13 was qualified at `6ca3a05`
+(`Refactor CI` run `52382916696` passed Linux, Windows, and macOS); M12 was
+qualified at `8932952` (final `Refactor CI` run `52361919885` passed Linux,
+macOS, and Windows).
 
 Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md),
-[UPSTREAM.md](UPSTREAM.md), [BENCHMARKS.md](BENCHMARKS.md),
-[ROADMAP.md](ROADMAP.md).
+[UI_DESIGN_SYSTEM.md](UI_DESIGN_SYSTEM.md), [UPSTREAM.md](UPSTREAM.md),
+[BENCHMARKS.md](BENCHMARKS.md), [ROADMAP.md](ROADMAP.md).
 
 ## 1. Final Release Qualification Checklist
 
 ### 1.1 Code quality and formatting
 
-- [x] `cargo fmt --all -- --check` passed on `6ca3a05` (Windows x64, `rustc 1.95.0`, `RUSTFLAGS="-D warnings"`).
-- [x] `cargo clippy --workspace --all-targets --locked -- -D warnings` passed (default features) on `6ca3a05`.
-- [x] `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` passed (all features) on `6ca3a05`.
-- [x] Zero targeted `#[allow(...)]` regressions in `6ca3a05`; M12J1 audited and cleaned stale allows, and M13D narrowed cache/GEX public APIs and removed dead `quantwheel_expiry_filter`.
+- [x] `cargo fmt --all -- --check` passed on `a16675f` (Windows x64, `rustc 1.95.0`, `RUSTFLAGS="-D warnings"`).
+- [x] `cargo clippy --workspace --all-targets --locked -- -D warnings` passed (default features) on `a16675f`.
+- [x] `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` passed (all features) on `a16675f`.
+- [x] Zero targeted `#[allow(...)]` regressions in `a16675f`; M12J1 audited and cleaned stale allows, M13D narrowed cache/GEX public APIs and removed dead `quantwheel_expiry_filter`, and M14I-2 resolved workspace Clippy lints with zero new `#[allow(...)]`.
 - [x] `.github/workflows/develop-ci.yml` `quality` job hardened in `4ce0429` with default-features Clippy, tests, and doctests alongside the existing all-features steps, so PRs targeting `develop` run all bounded WebSocket tests.
 
-### 1.2 Complete 11-command workspace quality gate
+### 1.2 Complete 14-command workspace quality gate
 
-Verified locally on `6ca3a05` (Windows x64, `rustc 1.95.0`) with
-`RUSTFLAGS="-D warnings"` as used by CI:
+Verified locally on `a16675f` (Windows x64, `rustc 1.95.0`) with
+`RUSTFLAGS="-D warnings"` and `--locked` as used by CI:
 
 | # | Command | Result |
 | ---: | --- | --- |
@@ -43,29 +45,32 @@ Verified locally on `6ca3a05` (Windows x64, `rustc 1.95.0`) with
 | 3 | `cargo check --workspace --all-targets --all-features --locked` | Passed |
 | 4 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Passed |
 | 5 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Passed |
-| 6 | `cargo test --workspace --all-targets --locked` | 697 passed, 0 failed, 13 ignored (+3 M13E architecture invariant tests vs M12's 694) |
-| 7 | `cargo test --workspace --all-targets --all-features --locked` | 676 passed, 0 failed, 12 ignored (+3 M13E architecture invariant tests vs M12's 673) |
+| 6 | `cargo test --workspace --all-targets --locked` | 763 passed, 0 failed, 13 ignored (+66 M14 tests vs M13's 697: 316 bin + 3 `workspace_architecture` + 32 `flowsurface-cache` + 169+15 `flowsurface-data` + 100+11 `flowsurface-exchange` + 47 `flowsurface-gex` + 65+5 `flowsurface-indicator-engine`) |
+| 7 | `cargo test --workspace --all-targets --all-features --locked` | 742 passed, 0 failed, 12 ignored (+66 M14 tests vs M13's 676) |
 | 8 | `cargo test --workspace --doc --locked` | 6 passed, 0 failed |
 | 9 | `cargo test --workspace --doc --all-features --locked` | 6 passed, 0 failed |
 | 10 | `cargo run --locked -p flowsurface-indicator-engine --bin flowsurface-indicator -- test data/indicators/sources --namespace core` | 9/9 passed |
 | 11 | `cargo run --locked -p flowsurface-indicator-engine --bin flowsurface-indicator -- test indicators/sources --namespace catalog` | 27/27 passed |
+| 12 | `cargo check/clippy/test -p flowsurface-cache --locked` | 32 passed, 0 failed, 0 ignored |
+| 13 | `cargo check/clippy/test -p flowsurface-gex --locked` | 47 passed, 0 failed, 0 ignored |
+| 14 | `cargo test --test workspace_architecture --locked` | 3/3 passed |
 
 #### Test breakdown
 
 | Configuration | Result |
 | --- | --- |
-| Default features (`--all-targets --locked`) | **697 passed, 0 failed, 13 ignored** (+3 M13E architecture invariant tests vs M12's 694) |
-| All features (`--all-targets --all-features --locked`) | **676 passed, 0 failed, 12 ignored** (+3 M13E architecture invariant tests vs M12's 673) |
+| Default features (`--all-targets --locked`) | **763 passed, 0 failed, 13 ignored** (+66 M14 tests vs M13's 697) |
+| All features (`--all-targets --all-features --locked`) | **742 passed, 0 failed, 12 ignored** (+66 M14 tests vs M13's 676) |
 | Doctests (default and `--all-features`) | **6 passed, 0 failed** each |
 | Indicator engine sources | **9/9 core + 27/27 catalog passed** |
 | Standalone `flowsurface-cache` (`cargo check/clippy/test -p flowsurface-cache --locked`) | **32 passed, 0 failed, 0 ignored** |
 | Standalone `flowsurface-gex` (`cargo check/clippy/test -p flowsurface-gex --locked`) | **47 passed, 0 failed, 0 ignored** |
 | Root architecture tests (`cargo test --test workspace_architecture --locked`; clippy default and `--all-features`) | **3/3 passed** |
 
-Default breakdown: 264 bin + 3 `workspace_architecture` + 32 `flowsurface-cache` +
-155+15 `flowsurface-data` + 100+11 `flowsurface-exchange` + 47 `flowsurface-gex` +
-65+5 `flowsurface-indicator-engine`. All-features breakdown: 264 bin + 3
-`workspace_architecture` + 32 `flowsurface-cache` + 155+15 `flowsurface-data` +
+Default breakdown: 316 bin + 3 `workspace_architecture` + 32 `flowsurface-cache` +
+169+15 `flowsurface-data` + 100+11 `flowsurface-exchange` + 47 `flowsurface-gex` +
+65+5 `flowsurface-indicator-engine`. All-features breakdown: 316 bin + 3
+`workspace_architecture` + 32 `flowsurface-cache` + 169+15 `flowsurface-data` +
 79+11 `flowsurface-exchange` + 47 `flowsurface-gex` + 65+5
 `flowsurface-indicator-engine`.
 
@@ -75,7 +80,7 @@ Indicator engine sources: 9/9 core and 27/27 catalog passed.
 
 #### Ignored and opt-in tests
 
-These tests are excluded from the default 11-command gate and were not counted
+These tests are excluded from the default 14-command gate and were not counted
 in the pass totals above (the standalone `flowsurface-cache` and
 `flowsurface-gex` runs report 0 ignored tests):
 
@@ -106,47 +111,49 @@ cargo test --release -p flowsurface-exchange --locked ws_backpressure_replay_ben
 
 #### Not yet executed
 
-- [x] M13 `Refactor CI` run `52382916696` on `6ca3a05`: Linux `ubuntu-latest`
-  (job `162037061709`, 8m12s) passed; Windows `windows-latest` (job
-  `162037060907`, 15m03s) passed; macOS `macos-15-intel` (job `162037059193`,
-  16m18s) passed on its rerun after initial queued job `162027771508` was
-  cancelled in the runner queue before starting any step.
-- [x] Final macOS rerun confirmation for `Refactor CI` run `52382916696` on
-  `6ca3a05`: passed (`macos-15-intel`, job `162037059193`, 16m18s).
+- [x] M14 `Refactor CI` run `52429886641` on `a16675f`: Linux `ubuntu-latest`
+  (job `162186415149`, 12m03s) passed; Windows `windows-latest` (job
+  `162186415314`, 12m46s) passed; macOS `macos-15-intel` (job `162186415429`,
+  18m04s) passed.
 - [ ] Manual GUI smoke tests still require human execution (not launched per `AGENTS.md`):
+  - FlowDepth Obsidian visuals (default dark theme, surfaces, borders, text hierarchy, accent/focus states, semantic data colors).
+  - Global Header, navigation rail, and data-health Status Bar.
+  - `Ctrl+K` Command Palette (open/dismiss, keyboard navigation, actions).
+  - Workspace Presets (four presets, editable copies, no overwrite of user layouts).
+  - Liquidity Heatmap color schemes (`ThemeSemantic`, `AmberThermal`, `OceanContrast`) in canvas and GPU shader rendering.
+  - GEX Exposure Heatmap overlay (`GexVisualizationMode` / `GexHeatmapPalette`, temporal runs, tooltips, editor, projection/proxy labels) visually.
   - Native popout docking on Windows.
   - Live feed reconnect/backfill visual verification.
   - Heatmap and shader-heatmap visual gap rendering.
   - Clean exit and restart with persisted cache.
 - [x] Non-Windows compilation of the Windows-only native popout docking guards
-  verified by Linux `ubuntu-latest` and macOS `macos-15-intel` on `6ca3a05`
-  (`Refactor CI` run `52382916696`) and by previous Linux/macOS runs.
+  verified by Linux `ubuntu-latest` and macOS `macos-15-intel` on `a16675f`
+  (`Refactor CI` run `52429886641`) and by previous Linux/macOS runs.
 
 ### 1.3 Compatibility and invariants
 
 | Check | Result |
 | --- | --- |
-| `Cargo.lock` vs `origin/develop` (`af06eb9`) | `git diff origin/develop..6ca3a05 -- Cargo.lock` adds only the two new local workspace packages (`flowsurface-cache`, `flowsurface-gex`) and updates the `flowsurface` dependency list; zero external dependencies were added, upgraded, or removed |
-| `indicator-engine/` vs `origin/develop` (`af06eb9`) | `git diff origin/develop..6ca3a05 -- indicator-engine/` is empty |
-| `data/indicators/sources` and `indicators/sources` vs `origin/develop` (`af06eb9`) | Both paths are unchanged at `6ca3a05` |
-| Workspace dependency boundaries | `cargo test --test workspace_architecture --locked` 3/3 passed on `6ca3a05`; `flowsurface-cache` and `flowsurface-gex` have no direct GUI/rendering dependencies, do not depend on `flowsurface`, and inherit a transitive `iced_core` dependency through `flowsurface-data`; compatibility facades are pure re-exports; internal crate modules/singletons are private; cache `default` features exclude `test-support` |
-| Saved state | `saved-state.json` v1 preserved |
+| `Cargo.lock` vs `origin/develop` (`af06eb9`) | At `a16675f`, `git diff origin/develop..a16675f -- Cargo.lock` adds only the two new local workspace packages (`flowsurface-cache`, `flowsurface-gex`) and updates the `flowsurface` dependency list; zero external dependencies were added, upgraded, or removed; `git diff c7fa474..a16675f -- Cargo.lock` is empty (zero M14 drift) |
+| `indicator-engine/` vs `origin/develop` (`af06eb9`) | `git diff origin/develop..a16675f -- indicator-engine/` is empty; `git diff c7fa474..a16675f -- indicator-engine/` is empty (zero M14 drift) |
+| `data/indicators/sources` and `indicators/sources` vs `origin/develop` (`af06eb9`) | Both paths are unchanged at `a16675f` and their M14 diffs vs `c7fa474` are empty |
+| Workspace dependency boundaries | `cargo test --test workspace_architecture --locked` 3/3 passed on `a16675f`; `flowsurface-cache` and `flowsurface-gex` have no direct GUI/rendering dependencies, do not depend on `flowsurface`, and inherit a transitive `iced_core` dependency through `flowsurface-data`; compatibility facades are pure re-exports; internal crate modules/singletons are private; cache `default` features exclude `test-support` |
+| Saved state | `saved-state.json` v1 preserved; M14 additions are backward-compatible (legacy GEX configs default to `GexVisualizationMode::Classic`, heatmap configs default to `HeatmapColorScheme::ThemeSemantic`, legacy `"flowsurface"` theme deserializes to `FlowDepth Obsidian` with `"Flowsurface Classic"` preserved as a selectable preset, and `VisualConfig::Kline(Box<kline::Config>)` is JSON-identical) |
 | Market cache | `market.redb` schema 3 / `FSCACHE1` preserved |
 | GEX snapshot cache | `gex_option_chain_v1.json` schema 1 preserved |
-| Dashboard templates | Template v1 preserved |
-| Indicator catalog | Indicator catalog v1 preserved |
-| Upstream merge-tree | `6ca3a05` vs `upstream/main` (`1db6b67`, tag `v0.9.1`): merge tree OID `043008013d57c357bb840a9ffa253e485fa601b7`; 116 conflicting paths / 118 conflict notices (60 content, 5 add/add, 51 modify/delete, 2 other); 3 more than `af06eb9` (113 / 115), zero removed and zero new conflicts introduced by M13; `cache/`, `gex/`, and `tests/workspace_architecture.rs` do not conflict with `upstream/main`; the 3 added conflicts remain `exchange/Cargo.toml`, `exchange/src/adapter/hub/bybit/stream.rs`, `exchange/src/adapter/hub/mexc/stream.rs` (M11.1); see [UPSTREAM.md](UPSTREAM.md) |
+| Dashboard templates | Template v1 preserved; internal `flowsurface` identifiers, `.flowsurface-template.json`, and `FLOWSURFACE_DATA_PATH` retained while user-facing branding is `Flowdepth` |
+| Indicator catalog | Indicator catalog v1 preserved; indicator sources unchanged |
+| Upstream merge-tree | `a16675f` vs `upstream/main` (`1db6b67`, tag `v0.9.1`): merge tree OID `86c421bd8de7195b0d132af77369b9a678e81fce`; 117 conflicting paths / 119 conflict notices (59 content, 5 add/add, 53 modify/delete, 2 other); +1 path/notice vs M13 `6ca3a05` (116 / 118; merge tree OID `043008013d57c357bb840a9ffa253e485fa601b7`) from shared upstream UI paths reworked by M14; M14 adds zero new branch-introduced conflict paths, and the new M14 files (`src/style/tokens.rs`, `src/layout/presets.rs`, `src/screen/shell.rs`, `src/modal/command_palette.rs`, `src/ui_verification.rs`, `docs/architecture/UI_DESIGN_SYSTEM.md`) do not conflict with `upstream/main`; the 3 branch-introduced conflicts remain `exchange/Cargo.toml`, `exchange/src/adapter/hub/bybit/stream.rs`, `exchange/src/adapter/hub/mexc/stream.rs` (M11.1); see [UPSTREAM.md](UPSTREAM.md) |
 
 ### 1.4 Release and PR readiness
 
 - [x] `refactor/enterprise-reengineering` pushed and cross-platform
-  `.github/workflows/refactor-ci.yml` quality-only workflow verified: M13
-  `Refactor CI` run `52382916696` on `6ca3a05` passed Linux `ubuntu-latest`
-  (job `162037061709`, 8m12s), Windows `windows-latest` (job `162037060907`,
-  15m03s), and macOS `macos-15-intel` (job `162037059193`, 16m18s; rerun after
-  initial queued job `162027771508` was cancelled in the runner queue before
-  starting any step). Final M12 run `52361919885` on `8932952` passed Linux,
-  macOS, and Windows.
+  `.github/workflows/refactor-ci.yml` quality-only workflow verified: M14
+  `Refactor CI` run `52429886641` on `a16675f` passed Linux `ubuntu-latest`
+  (job `162186415149`, 12m03s), Windows `windows-latest` (job `162186415314`,
+  12m46s), and macOS `macos-15-intel` (job `162186415429`, 18m04s). Previous
+  M13 run `52382916696` on `6ca3a05` passed Linux, Windows, and macOS; final
+  M12 run `52361919885` on `8932952` passed Linux, macOS, and Windows.
 - [ ] Optional manual GUI run with an isolated `FLOWSURFACE_DATA_PATH` still
   requires human execution (do not launch the GUI without an explicit user
   request); record the built commit, platform, and any manual limitations.
@@ -155,10 +162,10 @@ cargo test --release -p flowsurface-exchange --locked ws_backpressure_replay_ben
   with explicit AI-assistance disclosure: AGY as architect/reviewer and
   Freebuff MCP as implementation agent. Include compatibility impact.
 - [ ] Decide whether to remove or archive the root `TODO.md` before the final PR.
-- [x] Local 11-command workspace quality gate, compatibility invariants, and
-  release checklist/runbook are complete for `6ca3a05`; M13 is Done & Verified
+- [x] Local 14-command workspace quality gate, compatibility invariants, and
+  release checklist/runbook are complete for `a16675f`; M14 is Done & Verified
   (automated cross-platform qualification; manual GUI smoke test pending human
-  execution) with run `52382916696` passed on Linux, Windows, and macOS.
+  execution) with run `52429886641` passed on Linux, Windows, and macOS.
 
 ## 2. Operational Runbook
 
@@ -220,7 +227,7 @@ against the normal data directory when testing.
   its backups before removing them from the isolated directory. Saved-state v1
   remains compatible.
 
-## 3. Independent AGY Review Log (Phase II: M9A – M13)
+## 3. Independent AGY Review Log (Phase II: M9A – M14)
 
 AGY acted as architect/reviewer; Freebuff MCP acted as implementation agent.
 Completed tasks either passed independent review on the first pass (`APPROVED`
@@ -230,7 +237,9 @@ after independent diff review and validation) or had concrete
 `495b6f1` and `88a45dd`. The M12 documentation pack was committed in
 `00afd48`. The M13 documentation pack was committed in `c7fa474`
 (`docs(architecture): synchronize M13 workspace docs, benchmarks, and green CI
-run 52382916696 [skip-ci]`).
+run 52382916696 [skip-ci]`). The M14 documentation pack is synchronized for
+verified code `a16675f` (M14J-2 docs completion, conversation
+`2026-12-29T02-37-17.215Z`).
 
 ### M9A — Correctness remediation
 
@@ -345,3 +354,30 @@ Freebuff persistent conversation IDs: `2026-12-28T19-36-12.881Z` (M13A–M13D); 
 | M13 compatibility invariants | `6ca3a05` vs `origin/develop` (`af06eb9`) and `upstream/main` (`1db6b67`) | — | Verified | `Cargo.lock` adds only the two local workspace packages with zero external dependency changes; `indicator-engine/`, `data/indicators/sources`, `indicators/sources` unchanged; all persistence formats preserved; upstream merge-tree OID `043008013d57c357bb840a9ffa253e485fa601b7`, 116 conflicting paths / 118 notices vs `origin/develop` 113 / 115 (zero new by M13) |
 | M13 cross-platform CI | `6ca3a05`, `Refactor CI` run `52382916696` | — | PASSED on Linux, Windows, and macOS | Linux `ubuntu-latest` (job `162037061709`) passed in 8m12s; Windows `windows-latest` (job `162037060907`) passed in 15m03s; macOS `macos-15-intel` (job `162037059193`) passed in 16m18s (rerun after initial queued job `162027771508` was cancelled in the runner queue before starting any step) |
 | M13F docs | Verified code `6ca3a05`; docs committed in `c7fa474` (`docs(architecture): synchronize M13 workspace docs, benchmarks, and green CI run 52382916696 [skip-ci]`) | `2026-12-28T20-42-21.214Z` | Committed in `c7fa474` | Seven documentation files updated; `git diff --check` clean; cross-platform CI run `52382916696` passed on Linux, Windows, and macOS |
+
+### M14 — Flowdepth Professional UI/UX Redesign — Done & Verified (automated cross-platform qualification; manual GUI smoke test pending human execution)
+
+Freebuff persistent conversation IDs: `2026-12-28T22-09-34.046Z` (M14A–M14D1); `2026-12-28T23-10-09.389Z` (M14D1–M14F2); `2026-12-29T00-16-21.630Z` (M14F2–M14G2); `2026-12-29T00-57-13.480Z` (M14G2–M14H1); `2026-12-29T01-13-56.667Z` (M14H1–M14H2); `2026-12-29T01-27-45.114Z` (M14H2–M14I1); `2026-12-29T01-45-04.362Z` (M14I1–M14J); `2026-12-29T02-37-17.215Z` (M14J-2 docs)
+
+| Task | Commit(s) and subject | Conversation ID | Review cycle | Verified tests / evidence |
+| --- | --- | --- | --- | --- |
+| M14A-1 | `c3bbcd7` `docs(architecture): reconcile M13F commit and define M14 UI/UX design system and roadmap` | `2026-12-28T22-09-34.046Z` | `APPROVED` (first pass) | Documentation-only; reconciled M13F references, added the M14 roadmap/checklist, and created `docs/architecture/UI_DESIGN_SYSTEM.md` |
+| M14B-1 | `77b74d8` `feat(style): introduce FlowDepth Obsidian theme and UiTokens design system` | `2026-12-28T22-09-34.046Z` | `REQUEST_CHANGES` (`pane_background` focus washout, `startup_backdrop` transparency, `add_view_card` pressed contrast) -> `APPROVED` | FlowDepth Obsidian palette constants and `default_theme()`/`legacy_flowsurface_theme()` in `data/src/config/theme.rs`; `UiTokens::from_theme` in `src/style/tokens.rs`, re-exported by `src/style.rs`; covered by M14 local gate on `a16675f` |
+| M14C-1 | `5a2edf6` `feat(layout): add four editable workspace presets` | `2026-12-28T22-09-34.046Z` | `APPROVED` (first pass) | `WorkspacePreset::{ScalpingOrderFlow, MarketStructure, OptionsIntelligence, FullWorkspace}` in `src/layout/presets.rs`; presets instantiate editable copies and never overwrite user layouts |
+| M14C-2 | `c4dd24a` `feat(shell): add global header, data-health status bar, and Obsidian navigation rail` | `2026-12-28T22-09-34.046Z` | `APPROVED` (first pass) | `src/screen/shell.rs` global header and data-health status bar derived from real runtime state only; Obsidian navigation rail in `src/screen/dashboard/sidebar.rs` |
+| M14D-1 | `3094ee2` `feat(shell): add keyboard-first Ctrl+K command palette` | `2026-12-28T22-09-34.046Z`, `2026-12-28T23-10-09.389Z` | `REQUEST_CHANGES` (Iced `keyboard::listen().with(palette_open)` subscription keying + Windows `dock_receiver_active` guard) -> `APPROVED` | `CommandPalette`/`PaletteContext`/`CommandAction`/`matching_entries` in `src/modal/command_palette.rs`; covered by M14 local gate on `a16675f` |
+| M14D-2 | `bc35585` `feat(pane): modernize pane headers, focus badges, linking pills, and status indicators` | `2026-12-28T23-10-09.389Z` | `APPROVED` (first pass) | Responsive pane headers, focus badges, link pills, and status indicators in `src/screen/dashboard/pane/view.rs` |
+| M14E-1 | `cc83fb6` `feat(charts): redesign candlestick, footprint, axes, and drawing toolbar` | `2026-12-28T23-10-09.389Z` | `APPROVED` (first pass) | Tokenized chart chrome, `Azeret Mono` figures, axes, footprint cells, and drawing toolbar |
+| M14E-2 | `3ebadda` `feat(heatmap): add configurable liquidity palettes, shader scheme support, and Obsidian overlays` | `2026-12-28T23-10-09.389Z` | `REQUEST_CHANGES` (wire `HeatmapColorScheme` into `ParamsUniform.depth[3]` and `heatmap_tex.wgsl` for `AmberThermal` & `OceanContrast` GPU texture rendering) -> `APPROVED` | `HeatmapColorScheme::{ThemeSemantic, AmberThermal, OceanContrast}` in `data/src/chart/heatmap.rs`; scheme codes 0/1/2 in `scene/uniform.rs` (`params.depth.w`) and `heatmap_tex.wgsl`; Obsidian heatmap overlays |
+| M14F-1 | `80632c4` `feat(gex): add visualization modes, heatmap palette config, and contiguous temporal runs` | `2026-12-28T23-10-09.389Z` | `REQUEST_CHANGES` (`clippy::neg_cmp_op_on_partial_ord` in `zones.rs` + box `VisualConfig::Kline(Box<kline::Config>)` for `clippy::large_enum_variant`) -> `APPROVED` | `GexVisualizationMode::{Classic, Zones, ExposureHeatmap}`, `GexHeatmapPalette::{Signed, ThermalIntensity}`, `GexHeatmapCellRun`, and `build_gex_heatmap_runs`; 348 lines of GEX run tests added in `data/src/chart/gex/tests.rs` |
+| M14F-2 | `fdfec55` `feat(gex): implement GEX Exposure Heatmap overlay renderer, tooltips, and editor` | `2026-12-28T23-10-09.389Z`, `2026-12-29T00-16-21.630Z` | `REQUEST_CHANGES` (gate `draw_gex_zone_cores` strictly to `GexVisualizationMode::Classic` to prevent foreground clash with `Zones` / `ExposureHeatmap`) -> `APPROVED` | Layered renderer, `GexRenderCache`, cached merged runs, tooltips, and settings editor controls in `src/chart/kline/overlay/gex.rs` and `src/indicators/editors/gex.rs` |
+| M14G-1 | `264748f` `feat(panels): redesign DOM ladder and Time & Sales with Obsidian tokens` | `2026-12-29T00-16-21.630Z` | `APPROVED` (first pass) | Tokenized DOM ladder and Time & Sales with monospaced figures (`src/screen/dashboard/panel/{ladder,timeandsales}.rs`) |
+| M14G-2 | `b2e26ac` `feat(comparison): redesign comparison chart with Obsidian tokens and contrast-checked legends` | `2026-12-29T00-16-21.630Z`, `2026-12-29T00-57-13.480Z` | `APPROVED` (first pass) | Tokenized comparison chart and shared contrast-checked legend text (`src/widget/chart/comparison.rs`) |
+| M14H-1 | `8e77277` `feat(gex): redesign standalone GEX options chart with Obsidian tokens and KPI hierarchy` | `2026-12-29T00-57-13.480Z`, `2026-12-29T01-13-56.667Z` | `REQUEST_CHANGES` (fix duplicate `format!` arg & rustfmt) -> `APPROVED` | Standalone GEX options chart tokenized with KPI hierarchy (`src/widget/chart/gex.rs`) |
+| M14H-2 | `8990731` `feat(panels): redesign News Tracker and Indicator Manager with Obsidian tokens` | `2026-12-29T01-13-56.667Z`, `2026-12-29T01-27-45.114Z` | `APPROVED` (first pass) | Tokenized News Tracker and Indicator Manager (`src/chart/news.rs`, `src/indicators/mod.rs`) |
+| M14I-1 | `83ce6ee` `test(ui): add cross-resolution, legacy saved-state, and linked-pane verification suite` | `2026-12-29T01-27-45.114Z`, `2026-12-29T01-45-04.362Z` | `APPROVED` (first pass) | `src/ui_verification.rs`: 4 tests for legacy saved-state v1/themes/Classic GEX and heatmap defaults, linked-market switch isolation, cross-resolution/DPI/themes/data-state view construction, and GEX modes/preset opt-in |
+| M14I-2 | `a16675f` `refactor(ui): consolidate contrast helpers, resolve workspace clippy lints, and align branding` | `2026-12-29T01-45-04.362Z` | `APPROVED` (first pass) | Shared `readable_text_on` in `src/style/tokens.rs` replaced local contrast helpers across ticks, heatmap overlays, Time & Sales, Comparison, and GEX widgets; workspace Clippy lints resolved with zero new `#[allow(...)]`; `Flowdepth` branding aligned while internal `flowsurface` identifiers, `.flowsurface-template.json`, and `FLOWSURFACE_DATA_PATH` are retained |
+| M14 local qualification | Verified code `a16675f` | — | Verified | 14-command Windows gate (Windows x64, `rustc 1.95.0`, `RUSTFLAGS="-D warnings"`, `--locked`): fmt/check/clippy passed; 763 default passed / 0 failed / 13 ignored (+66 vs M13's 697); 742 all-features passed / 0 failed / 12 ignored (+66 vs M13's 676); 6 doctests; 9/9 core + 27/27 catalog; standalone `flowsurface-cache` 32/32 and `flowsurface-gex` 47/47; `workspace_architecture` 3/3; zero new `#[allow(...)]`; five release benchmark suites recorded in [BENCHMARKS.md](BENCHMARKS.md) with zero confirmed regressions vs M13 `6ca3a05` |
+| M14 compatibility invariants | `a16675f` vs `origin/develop` (`af06eb9`) and `upstream/main` (`1db6b67`) | — | Verified | `git diff c7fa474..a16675f -- Cargo.lock` empty (zero M14 drift; vs `origin/develop` still only the two M13 local packages); `indicator-engine/`, `data/indicators/sources`, `indicators/sources` unchanged in M14 and vs `origin/develop`; saved-state v1 (backward-compatible `GexVisualizationMode::Classic`, `HeatmapColorScheme::ThemeSemantic`, `"flowsurface"` -> `FlowDepth Obsidian` with `"Flowsurface Classic"` preset, `VisualConfig::Kline(Box<kline::Config>)` JSON-identical), `market.redb` schema 3 / `FSCACHE1`, `gex_option_chain_v1.json` schema 1, template v1, and indicator catalog v1 preserved; upstream merge-tree OID `86c421bd8de7195b0d132af77369b9a678e81fce`, 117 conflicting paths / 119 notices (59 content, 5 add/add, 53 modify/delete, 2 other) vs M13 `6ca3a05` 116 / 118 (+1 path/notice from shared upstream UI paths; new M14 files do not conflict) |
+| M14 cross-platform CI | `a16675f`, `Refactor CI` run `52429886641` | — | PASSED on Linux, Windows, and macOS | Linux `ubuntu-latest` (job `162186415149`) passed in 12m03s; Windows `windows-latest` (job `162186415314`) passed in 12m46s; macOS `macos-15-intel` (job `162186415429`) passed in 18m04s |
+| M14J docs | Verified code `a16675f`; M14J-2 documentation synchronization | `2026-12-29T02-37-17.215Z` | Done & Verified (documentation synchronized) | Synchronized `TODO.md` and `docs/architecture/{UI_DESIGN_SYSTEM,ADR,BENCHMARKS,ROADMAP,UPSTREAM,ARCHITECTURE,RELEASE_CHECKLIST}.md` for `a16675f`; `git diff --check` clean; manual GUI smoke test pending human execution per `AGENTS.md` |

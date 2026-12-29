@@ -560,11 +560,85 @@ binary test build: **7.3x faster for `flowsurface-cache`** (5.91s vs 43.61s) and
 warm-dependency rebuilds (`cargo clean -p <pkg>`); cold workspace builds were
 not separately timed and remain dominated by compiling `iced`/`wgpu`.
 
+## Milestone 14 — M14J Release Benchmarks and Persistent Soak (`a16675f`, 2026-12-29)
+
+Release benchmarks and persistent soak measured on verified M14 code commit
+`a16675f` (Windows x64, `rustc 1.95.0`; sequential prebuilt release binaries,
+zero concurrent compilation). All five release benchmark suites passed and no
+confirmed regression vs M13 `6ca3a05` was found.
+
+### `exchange/market_data` (`a16675f`)
+
+| Benchmark | Case | Median |
+| --- | --- | ---: |
+| `depth_snapshot_replace` | 50 levels/side | 954.0 ns |
+| `depth_snapshot_replace` | 500 levels/side | 8.40 us |
+| `depth_snapshot_replace` | 2000 levels/side | 38.16 us |
+| `depth_incremental_diff` | 10-order diff / 500-level book | 227.7 ns |
+| `depth_incremental_diff` | 100-order diff / 500-level book | 1.61 us |
+| `depth_incremental_diff` | 10-order diff / 2000-level book | 266.2 ns |
+| `depth_incremental_diff` | 100-order diff / 2000-level book | 2.00 us |
+| `depth_payload_parse` | 100 levels/side | 7.34 us |
+| `depth_payload_parse` | 500 levels/side | 34.46 us |
+| `depth_payload_parse` | 2000 levels/side | 137.65 us |
+| `depth_clone_and_mid_price` | 500 levels/side | 6.06 us |
+| `depth_clone_and_mid_price` | 2000 levels/side | 26.66 us |
+| `trade_buffer_batching` | 1000 trades per ingest+flush batch | 4.12 us |
+
+### `data/domain_hotpaths` (`a16675f`)
+
+| Benchmark | Case | Median |
+| --- | --- | ---: |
+| `gex_snapshot_compute` | 200 strikes | 1.88 ms |
+| `gex_snapshot_compute` | 1000 strikes | 9.51 ms |
+| `time_series_trade_ingest` | 5000 trades / 50 candles (5% dup) | 150.91 us |
+| `tick_aggr_ingest` | 5000 trades / 100-trade ticks | 60.76 us |
+
+### `data/e2e_replay` (`a16675f`)
+
+| Workload | Median | Frame budget | Heap |
+| --- | ---: | ---: | --- |
+| `ticker_store_multi_market_burst` | 254.35 us | 1.53% | steady `0 B` |
+| `ticker_store_reconnect_backfill` | 21.92 us | 0.13% | steady `0 B` |
+| `orderflow_iceberg_replay` | 39.82 us | 0.24% | steady `0 B` |
+| `gex_multi_underlying_burst` | 3.55 ms | 21.33% | steady `0 B` |
+| `extended_session_memory_retention` | 676.92 us | 4.06% | steady `0 B` |
+
+- **`data` persistent soak (120 cycles / 6 markets):** median `70.80 us`
+  (p95 `108.50 us`, p99 `126.70 us`, peak `2.66 MiB`,
+  `final_store_approx_bytes = 1.68 MiB`, `retained_after_drop = 0 B`); live heap
+  checkpoints `45.56 KiB` / `1.02 MiB` / `2.00 MiB` / `2.40 MiB` / `2.61 MiB`,
+  byte-for-byte identical to M13 `6ca3a05`.
+
+### WebSocket backpressure (`flowsurface-exchange`, `ws_backpressure_replay_benchmark`)
+
+- Median `3.50 ms` (p95 `3.67 ms`, p99 `3.98 ms`); `queue_hwm=512`,
+  `co_d/k/t=24/456/24`, `of_gaps=8`, `overflow=8`, `raw_slot_hwm=512`,
+  `raw_peak_bytes=8,388,608`.
+
+### Application replay (`flowsurface`, `bench_replay`)
+
+| Workload | Median | Frame budget | Notes |
+| --- | ---: | ---: | --- |
+| `dashboard_stream_index_multi_pane_popout_burst` | 318.92 us | 1.91% | `no_match_fallbacks=0` |
+| `dashboard_reconnect_backfill_replay` | 19.25 us | 0.12% | — |
+| `cache_worker_saturation_replay` | 82.30 us | 0.49% | `aux_drain_latency` median `1.30 us`, `queue_hwm=16`, `peak_reserved_bytes=61,440`, `control_admitted=true` |
+
+- **`flowsurface` sustained session persistent soak (96 cycles / 12 panes):**
+  median `464.00 us` (2.78% frame budget; p95 `711.90 us`, p99 `1.25 ms`);
+  `cache_final_reserved_bytes=0`; checkpoints cycle 1/48/96
+  `store_approx_bytes` `20,448` / `709,776` / `1,275,024`; discontinuities
+  `15 / 15`; byte-for-byte identical to M13 `6ca3a05`.
+
+**Verdict:** All five release benchmark suites passed on `a16675f`; zero
+confirmed regressions vs M13 `6ca3a05`.
+
 ## How to reproduce
 
-Run from the repository root on a machine with the same toolchain. The M11.1 persistent
-soak benchmarks run as part of the `flowsurface-data` `e2e_replay` and `flowsurface`
-`bench_replay` commands below in the release/`bench` profile:
+Run from the repository root on a machine with the same toolchain. The persistent
+soak benchmarks (M11.1, M12, M13, and M14) run as part of the `flowsurface-data`
+`e2e_replay` and `flowsurface` `bench_replay` commands below in the
+release/`bench` profile:
 
 ```bash
 cargo bench --locked -p flowsurface-exchange --bench market_data
