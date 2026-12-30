@@ -633,10 +633,53 @@ confirmed regression vs M13 `6ca3a05` was found.
 **Verdict:** All five release benchmark suites passed on `a16675f`; zero
 confirmed regressions vs M13 `6ca3a05`.
 
+## Milestone 14.2 — M14.2 Focused Release Benchmarks (`34edd05`, 2026-12-30)
+
+Focused release benchmarks on Windows x64, `rustc 1.95.0`, 2026-12-30.
+
+### `flowsurface-exchange` (`market_data`)
+
+| Benchmark | Case | Median |
+| --- | --- | ---: |
+| `depth_snapshot_replace` | 50 levels | 972.2 ns |
+| `depth_snapshot_replace` | 500 levels | 8.59 us |
+| `depth_snapshot_replace` | 2000 levels | 37.94 us |
+| `depth_incremental_diff` | 10/500 | 233.6 ns |
+| `depth_incremental_diff` | 100/500 | 1.65 us |
+| `depth_incremental_diff` | 10/2000 | 261.8 ns |
+| `depth_incremental_diff` | 100/2000 | 1.83 us |
+| `depth_payload_parse` | 100 levels | 7.43 us |
+| `depth_payload_parse` | 500 levels | 34.86 us |
+| `depth_payload_parse` | 2000 levels | 137.43 us |
+| `depth_clone_and_mid_price` | 500 levels/side | 6.50 us |
+| `depth_clone_and_mid_price` | 2000 levels/side | 24.68 us |
+| `trade_buffer_batching` | 1000 trades | 3.90 us (`256.51 M trades/s`) |
+
+### `flowsurface-data` (`domain_hotpaths`)
+
+| Benchmark | Case | Median | Notes |
+| --- | --- | ---: | --- |
+| `gex_snapshot_compute` | 200 strikes | 1.90 ms | p95 `2.09 ms`, `527.25 ops/s` |
+| `gex_snapshot_compute` | 1000 strikes | 9.41 ms | p95 `9.88 ms`, `106.22 ops/s` |
+| `time_series_trade_ingest` | — | 138.45 us | `36.11 M trades/s` |
+| `tick_aggr_ingest` | — | 62.44 us | `80.07 M trades/s` |
+
+### Application replay (`flowsurface`, `bench_replay`)
+
+| Workload | Median | Frame budget | Notes |
+| --- | ---: | ---: | --- |
+| `dashboard_stream_index_multi_pane_popout_burst` | 318.06 us | 1.91% | `no_match_fallbacks=0` |
+| `dashboard_reconnect_backfill_replay` | 19.67 us | 0.12% | — |
+| `cache_worker_saturation_replay` | 84.93 us | 0.51% | `aux_drain_latency` median `1.20 us`, `queue_hwm=16`, `peak_reserved_bytes=61,440`, `control_admitted=true` |
+
+- **Sustained session persistent soak (96 cycles / 12 panes):** median `480.50 us` (2.88% frame budget), `no_match_fallbacks=0`, `cache_final_reserved_bytes=0`; checkpoints cycle 1/48/96 `store_approx_bytes` `20,448` / `709,776` / `1,275,024`; discontinuities `15 / 15`.
+
+**Verdict:** All focused release benchmarks passed on `34edd05`; zero confirmed regressions vs M14 `a16675f`.
+
 ## How to reproduce
 
 Run from the repository root on a machine with the same toolchain. The persistent
-soak benchmarks (M11.1, M12, M13, and M14) run as part of the `flowsurface-data`
+soak benchmarks (M11.1, M12, M13, M14, and M14.2) run as part of the `flowsurface-data`
 `e2e_replay` and `flowsurface` `bench_replay` commands below in the
 release/`bench` profile:
 

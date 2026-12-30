@@ -1,8 +1,8 @@
-# Flowdepth UI Design System — M14 / M14.1 Implemented Specification
+# Flowdepth UI Design System — M14 / M14.1 / M14.2 Implemented Specification
 
-Status: Implemented & Verified at `1ef9d40` (M14.1 visual qualification and UI/UX refinement complete; local 14-command quality gate and real GPU visual qualification passed; remote `Refactor CI` pending push).
-Branch: `refactor/enterprise-reengineering` at `1ef9d40` (M14.1: 8 atomic commits `cd34cc8`..`1ef9d40` on top of M14 documentation HEAD `69c9064`; baseline `c7fa474` / M13 code commit `6ca3a05`).
-Scope: synchronized design system record for M14B–M14J and M14.1; implementation and verification evidence are recorded here and in [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md).
+Status: Implemented & Verified at `34edd05` (M14.2 UI/UX polish and functional alignment complete; local 14-command quality gate and AGY real-GPU wgpu headless visual verification passed; remote `Refactor CI` pending push).
+Branch: `refactor/enterprise-reengineering` at `34edd05` (M14.2: 13 atomic commits `bafffdf`..`34edd05` on top of M14.1 documentation HEAD `f8783a0`; previous M14.1 verified code `1ef9d40`; baseline `c7fa474` / M13 code commit `6ca3a05`).
+Scope: synchronized design system record for M14B–M14J, M14.1, and M14.2; implementation and verification evidence are recorded here and in [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md).
 
 Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ROADMAP.md](ROADMAP.md), [ADR.md](ADR.md), [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md).
 
@@ -50,20 +50,20 @@ Implemented in `src/style/tokens.rs` and re-exported from `src/style.rs`: `UiTok
 
 | Role | Font | Size |
 | --- | --- | --- |
-| Compact metadata / rail labels | Default UI sans-serif | 11 px |
-| UI body / pane labels | Default UI sans-serif | 12 px |
-| Section / panel headings | Default UI sans-serif | 14 px |
-| Titles / modal headings | Default UI sans-serif | 16 px |
-| Financial figures | `Azeret Mono` | 11 / 12 / 14 px compact scale |
+| Compact metadata / rail labels | Inter (`UI_FONT_MEDIUM`) | 11 px |
+| UI body / pane labels | Inter (`UI_FONT`) | 12 px |
+| Section / panel headings | Inter (`UI_FONT_SEMIBOLD`) | 14 px |
+| Titles / modal headings | Inter (`UI_FONT_SEMIBOLD` / `UI_FONT_BOLD`) | 16 px |
+| Financial figures | `Azeret Mono` (`AZERET_MONO`) | 11 / 12 / 14 px compact scale |
 
 Rules:
 
-- The UI uses the clean default sans-serif at the compact scale `11/12/14/16 px`.
+- The UI uses bundled Inter v4.1 at the compact scale `11/12/14/16 px`, loaded through `UI_FONT`, `UI_FONT_MEDIUM`, `UI_FONT_SEMIBOLD`, and `UI_FONT_BOLD` (`src/style.rs`).
 - All financial figures, prices, timestamps, sizes, quantities, and delta values use `Azeret Mono` (`AZERET_MONO`, already embedded in `src/style.rs`). No new font dependency is added.
 - Numeric columns align consistently so values scan vertically.
 - State changes never depend on red/green alone; colors are always paired with signs, arrows, labels, or layout position.
 
-Implemented with `AZERET_MONO` from `src/style.rs` for prices, timestamps, sizes, quantities, and delta values across charts, panels, and legends.
+Implemented with bundled Inter v4.1 (`assets/fonts/Inter-{Regular,Medium,SemiBold}.ttf`, SIL OFL 1.1 attribution in `assets/fonts/LICENSE.txt`, zero Cargo changes) for UI chrome and labels, and `AZERET_MONO` for prices, timestamps, sizes, quantities, and delta values across charts, panels, and legends (M14.2C-1). `src/style/icons.rs` provides 46 uniform 20×20 outline SVG `UiIcon`s with cached handles, and `src/style/controls.rs` provides standard/primary/ghost/icon/danger/chip/segmented/nav buttons, inputs, pick_list + menu, checkbox, toggler, cards, badges, and status dots; `widget::pick_list` uses Obsidian outlined dropdowns globally (M14.2C-2). Extended `UiTokens`, `text_size`, and `sizing` live in `src/style/tokens.rs`.
 
 ## 4. Verified Pane Inventory
 
@@ -100,12 +100,12 @@ Implemented with `AZERET_MONO` from `src/style.rs` for prices, timestamps, sizes
 +--------------------------------------------------------------------------+
 ```
 
-- **Global Header (44px):** Flowdepth brand, workspace selector, linked market/exchange display, Command Palette entry (`Ctrl+K`), and a health pill derived from real feed/cache state.
-- **Icon Navigation Rail (44px wide):** narrow icon-only navigation for primary views, workspaces, and tools. Selected and focused states use accent plus shape/border cues; every icon has a tooltip and keyboard access.
-- **Pane Grid and native windows:** `pane_grid` area with split, drag, focus, and maximize behavior; native popout windows and redocking remain supported. Pane headers are compact and responsive: secondary controls collapse first, while market, timeframe, source, and health indicators stay visible.
-- **Data-Health Status Bar (26px):** compact, non-intrusive bottom bar. It shows only real runtime metrics such as connection state, reconnect/backfill status, cache worker state, dropped/resync counters, last update time, and GEX freshness/watermark state. It must show zero fabricated latency or throughput; unmeasured values are omitted or shown as `—`.
+- **Global Header (44px, M14.2D-1):** Flowdepth brand, workspace selector, separator, market selector, real venue selector, price, signed % change, `Live` dot, layout/save/add actions, responsive Search `(Ctrl+K)`, and a health pill derived from real feed/cache state.
+- **Icon Navigation Rail (44px wide, M14.2D-1):** narrow outline SVG icon-only navigation for primary views, workspaces, and tools. Selected and focused states use accent plus shape/border cues; every icon has a tooltip and keyboard access.
+- **Pane Grid and native windows:** `pane_grid` area with split, drag, focus, and maximize behavior; native popout windows and redocking remain supported. Pane headers are 32px tall (M14.2D-2) and responsive: single-row clipped left title + right outline action controls + 1px bottom divider; secondary controls collapse first, while market, timeframe, source, and health indicators stay visible.
+- **Data-Health Status Bar (30px, M14.2D-1; 26px in M14.1):** compact, non-intrusive bottom bar. It shows only real runtime metrics such as venue/connection, backfill status, warnings, Logs toggle, Local + UTC clocks, cache worker state, dropped/resync counters, last update time, and GEX freshness/watermark state. It must show zero fabricated latency or throughput; unmeasured values are omitted or shown as `—`.
 
-Implemented in `src/screen/shell.rs` (`HeaderContext` + `header_view`, `StatusBarContext` + `status_bar_view`, and pure formatting helpers such as `format_price_change`, `format_connectivity_label`, `format_feed_status_label`, and `format_warning_label`). The Obsidian navigation rail is implemented in `src/screen/dashboard/sidebar.rs`. The Command Palette is implemented in `src/modal/command_palette.rs` (`CommandPalette`, `PaletteContext`, `CommandAction`, `CommandEntry`, `matching_entries`) and opens or dismisses with `Ctrl+K`; the keyboard subscription is keyed through `keyboard::listen().with(palette_open)` in `src/main.rs` and guarded by `dock_receiver_active` while Windows native docking is active. The global header is 44px tall, the navigation rail is 44px wide, and the status bar is 26px tall (M14.1). Pane headers show recognizable component titles on all eight panes, and modifier controls use neutral dark outlined styling.
+Implemented in `src/screen/shell.rs` (`HeaderContext` + `header_view`, `StatusBarContext` + `status_bar_view`, and pure formatting helpers such as `format_price_change`, `format_connectivity_label`, `format_feed_status_label`, and `format_warning_label`). The Obsidian navigation rail is implemented in `src/screen/dashboard/sidebar.rs`. The Command Palette is implemented in `src/modal/command_palette.rs` (`CommandPalette`, `PaletteContext`, `CommandAction`, `CommandEntry`, `matching_entries`) and opens or dismisses with `Ctrl+K`; the keyboard subscription is keyed through `keyboard::listen().with(palette_open)` in `src/main.rs` and guarded by `dock_receiver_active` while Windows native docking is active. The global header is 44px tall, the navigation rail is 44px wide, and the status bar is 30px tall (M14.2; 26px in M14.1). Pane headers are 32px tall with single-row clipped left titles, right-aligned outline action controls, and a 1px bottom divider (M14.2D-2). Pane headers show recognizable component titles on all eight panes, and modifier controls use neutral dark outlined styling.
 
 ## 6. Editable Workspace Presets
 
@@ -118,7 +118,7 @@ Four built-in workspaces are editable copies. Applying a preset creates or edits
 | Options Intelligence (`OptionsIntelligence`) | Candlestick Chart with the GEX Exposure Heatmap overlay (`GexVisualizationMode::ExposureHeatmap`), DOM/Ladder, GEX Options Chart, News Tracker |
 | Full Workspace (`FullWorkspace`) | 4-column workspace at 27% / 28% / 17% / 28% width: all eight addable views — Candlestick Chart, Footprint Chart, Liquidity Heatmap, DOM/Ladder, Time & Sales, GEX Options Chart, Comparison Chart, News Tracker — with recognizable component titles on all 8 panes and neutral dark outlined modifier controls |
 
-Implemented in `src/layout/presets.rs` as `WorkspacePreset::{ScalpingOrderFlow, MarketStructure, OptionsIntelligence, FullWorkspace}` (`WorkspacePreset::ALL`, `name`, `short_name`, `summary`, `build_dashboard`); preset panes use `LinkGroup::A` for linked markets. Preset persistence uses backward-compatible layout/template defaults. Missing preset fields load defaults; saved-state v1 and template v1 remain valid. Applying a preset creates an editable copy and never overwrites an existing user layout; presets round-trip and retarget to another market. The Full Workspace preset uses a 4-column layout with column widths 27% / 28% / 17% / 28%; the global header is 44px, the navigation rail is 44px wide, and the status bar is 26px tall (M14.1). All eight panes show recognizable component titles, and modifier controls use neutral dark outlined styling.
+Implemented in `src/layout/presets.rs` as `WorkspacePreset::{ScalpingOrderFlow, MarketStructure, OptionsIntelligence, FullWorkspace}` (`WorkspacePreset::ALL`, `name`, `short_name`, `summary`, `build_dashboard`); preset panes use `LinkGroup::A` for linked markets. Preset persistence uses backward-compatible layout/template defaults. Missing preset fields load defaults; saved-state v1 and template v1 remain valid. Applying a preset creates an editable copy and never overwrites an existing user layout; presets round-trip and retarget to another market. The Full Workspace preset uses a 4-column layout with column widths 27% / 28% / 17% / 28%; the global header is 44px, the navigation rail is 44px wide, and the status bar is 30px tall (M14.2; 26px in M14.1); pane headers are 32px tall. All eight panes show recognizable component titles, and modifier controls use neutral dark outlined styling.
 
 ## 7. Priority Feature — GEX Exposure Heatmap Overlay (Candlestick Chart)
 
@@ -157,25 +157,44 @@ Implemented by `GexHeatmapCellRun` (`data/src/chart/gex/types.rs`) and `build_ge
 ### 7.4 Renderer, Tooltips, Editor, and Tests
 
 - **Layered renderer:** draw order is (1) exposure/zone background fills, (2) GEX levels and zones, (3) active projection and synthetic proxy styling, (4) candles and existing chart content, (5) crosshair, selection, and tooltips. All layers use the existing chart mapping and clipping; layer 1 consumes cached merged runs. Implemented in `src/chart/kline/overlay/gex.rs`: `draw_gex_zone_background_heatmap` (layer 1), `draw_gex_zone_background_zones`, `draw_gex_zone_cores` (strictly gated to `GexVisualizationMode::Classic` so it does not clash with `Zones` / `ExposureHeatmap`), `draw_gex_projection_marker`, and the existing classic/foreground passes. Heatmap normalization uses each run's `normalized_strength` adjusted by config intensity (`gex_heatmap_effective_intensity`), independent of the visible viewport (`heatmap_color_intensity_is_monotonic_and_viewport_invariant_for_both_palettes`).
-- **Tooltips:** show strike, price band, effective time/watermark, provider provenance (Deribit bucket or QuantWheel exact time), exposure value and sign, normalized intensity, and mode/palette. Never show future or interpolated values; label synthetic and projection data explicitly. Implemented by `draw_gex_hover_tooltip`, `draw_gex_proxy_tooltip`, `draw_gex_zone_tooltip`, `GexHeatmapTooltipData`, and `gex_heatmap_run_hit_test`; hover tooltips use dynamic width, synthetic proxy visuals carry an explicit `Proxy` badge and `GEX Monitor synthetic zone` provenance, projection visuals use the explicit projection marker, and stale data is suppressed (M14.1).
+- **Tooltips:** show strike, price band, effective time/watermark, provider provenance (Deribit bucket or QuantWheel exact time), exposure value and sign, normalized intensity, and mode/palette. Never show future or interpolated values; label synthetic and projection data explicitly. Implemented by `draw_gex_hover_tooltip`, `draw_gex_proxy_tooltip`, `draw_gex_zone_tooltip`, `GexHeatmapTooltipData`, and `gex_heatmap_run_hit_test`; hover tooltips use dynamic width, synthetic proxy visuals carry an explicit `Proxy` badge and `GEX Monitor synthetic zone` provenance, projection visuals use the explicit projection marker, and stale data is suppressed (M14.1). M14.2I: hover tooltips use `overlay_bg`, 1px `border_strong`, `radius::MD` (4px), Inter title (`UI_FONT_SEMIBOLD`) + Azeret Mono figures, and clamp/flip inside bounds with zero edge clipping; the heatmap legend chip uses `UI_FONT_MEDIUM`/`AZERET_MONO`, 1px `border_default`, and `radius::SM` (3px); the `VWAP` label uses a subtle dark pill backdrop (`tokens.panel_bg.scale_alpha(0.85)`), right-aligned above the VWAP line and clear of the live projection/marker rail so it does not collide with rightmost Volume Bubbles or `CW`/`PW`/`GF` badges. Tests `vwap_label_pill_sits_left_of_anchor_and_above_the_line`, `gex_tooltip_stays_inside_bounds_near_every_edge`, and `gex_tooltip_width_never_exceeds_bounds` cover this polish.
 - **Settings editor:** expose mode (`Classic` / `Zones` / `ExposureHeatmap`), palette (`Signed` / `ThermalIntensity`), and display controls alongside existing GEX settings. Legacy settings load as `Classic`. Implemented in `src/indicators/editors/gex.rs` with `GexVisualizationMode::ALL`, `GexHeatmapPalette::ALL`, `heatmap_opacity`, `heatmap_intensity`, and `show_heatmap_legend`.
 - **Tests:** cover legacy `Classic` defaults, strike-interval band geometry, Deribit bucket and QuantWheel exact-time watermark validity, zero future leakage, zero gap interpolation, viewport-invariant normalization across pan and zoom, distinct projection/proxy labels, merged-run cache reuse and invalidation, tooltip/settings serialization, and existing GEX overlay regressions. Implemented tests include `heatmap_runs_merge_contiguous_equivalent_deribit_frames`, `heatmap_runs_stop_at_temporal_gaps_without_interpolation`, `heatmap_runs_split_on_strength_change_sign_flip_or_fading`, `heatmap_runs_preserve_open_quantwheel_interval_without_future_end`, `heatmap_runs_have_non_overlapping_strike_bounds`, `cached_gex_heatmap_runs_reuses_and_invalidates_on_input_changes`, `heatmap_cell_hit_test_enforces_half_open_time_watermark_gaps_and_price_bounds`, `quantwheel_open_interval_ends_at_exact_data_watermark_on_every_timeframe`, `quantwheel_historical_endpoint_is_viewport_invariant`, and `heatmap_color_intensity_is_monotonic_and_viewport_invariant_for_both_palettes`. The opt-in GPU headless snapshot test `render_m14_1_visual_qualification_snapshots` in `src/ui_verification.rs` (`#[ignore = "requires GPU rendering; set FLOWSURFACE_VISUAL_OUT"]`, run via `cargo test --bin flowsurface --locked render_m14_1_visual_qualification_snapshots -- --ignored`) renders 13 real wgpu snapshots covering all 3 GEX overlay modes, both palettes, a 16-hour continuous multi-regime series (VWAP, Volume Bubbles, fading strike, honest 2-hour temporal gap, dashed active projection, dynamic-width hover tooltip, synthetic `Proxy` badge, `Stale` suppression), and Full Workspace at `2560×1440`, `3840×2160`, `1920×1080` at `125%` (`2400×1350`) and `150%` (`2880×1620`) DPI, `Classic`, and `Custom` themes (verified on Windows 11 Pro x64 / NVIDIA GeForce RTX 5070).
 
-## 8. Preserved Architectural and Format Invariants
+## 8. Settings Page Architecture & Modal Disposition (M14.2)
+
+`src/screen/settings_page.rs` implements a dedicated main-window Settings Page (M14.2F `883745e`, M14.2G `98cc651`). It uses a non-serialized `SettingsPageState`, a 240px left navigation column plus scrollable content, 10 categories, a search filter, and `← Back to Workspace`. Opening or leaving the page preserves the active workspace, panes, and subscriptions without touching `SavedState`; Settings Page state is never written to `saved-state.json`.
+
+| Surface | Disposition | Details |
+| --- | --- | --- |
+| General | Integrated into main-window Settings Page | Timezone, UI scale, sidebar position, volume/size unit with restart badge. |
+| Appearance | Integrated into main-window Settings Page | Theme selection and embedded Theme Editor. |
+| Workspaces & Layouts | Integrated into main-window Settings Page | Presets, saved layouts, clone/rename/delete/template management. |
+| Market Data & Connections | Integrated into main-window Settings Page | Embedded Network/Proxy config, trade-fetch/backfill preferences, QuantWheel config. |
+| Charts & Order Flow | Integrated into main-window Settings Page | Global chart defaults distinct from per-pane configs. |
+| Indicators & Analytics | Integrated into main-window Settings Page | Catalog info, global indicator/GEX/News preferences. |
+| Audio & Notifications | Integrated into main-window Settings Page | Embedded audio volume and trade sound toggles. |
+| Storage & Cache | Integrated into main-window Settings Page | Cache clear with confirmation and data folder access. |
+| Diagnostics | Integrated into main-window Settings Page | Debug Terminal toggle, logging, and runtime status. |
+| About | Integrated into main-window Settings Page | Version, repository, license/attribution. |
+| Command Palette (`Ctrl+K`), Market Selector (`TickersTable`), Add View selector, Layout Manager quick modal, Confirmation dialogs, Debug Terminal window/drawer | Kept as specialized application modals/overlays | Global keyboard/quick-access surfaces and transient confirmations remain overlays; the Settings Page preserves the active workspace underneath. |
+| Pane Settings modal, Indicator Manager & per-indicator editors, Candlestick drawing toolbar & drawing configuration | Kept as contextual per-pane controls | These settings are scoped to a pane or chart instance and stay next to the content they change. |
+
+## 9. Preserved Architectural and Format Invariants
 
 | Invariant | Requirement |
 | --- | --- |
 | Stack | Rust + Iced + wgpu; no new UI framework or renderer |
-| Workspace boundaries | Six workspace crates enforced by `tests/workspace_architecture.rs` (3/3 passed at `1ef9d40`); `flowsurface-cache` and `flowsurface-gex` keep no direct GUI/rendering dependencies and do not depend on `flowsurface` |
-| Dependencies | Zero new external dependencies in M14/M14.1; `git diff 69c9064..HEAD -- Cargo.lock indicator-engine/ data/indicators/sources indicators/sources` is empty (vs `origin/develop` still only the two M13 local packages) |
-| Persistence | Saved-state v1 (backward-compatible `GexVisualizationMode::Classic`, `HeatmapColorScheme::ThemeSemantic`, `"flowsurface"` -> `FlowDepth Obsidian` with `"Flowsurface Classic"` preset, `VisualConfig::Kline(Box<kline::Config>)` JSON-identical); `market.redb` schema 3 / `FSCACHE1`; `gex_option_chain_v1.json` schema 1; template v1; indicator catalog v1 |
+| Workspace boundaries | Six workspace crates enforced by `tests/workspace_architecture.rs` (3/3 passed at `34edd05`); `flowsurface-cache` and `flowsurface-gex` keep no direct GUI/rendering dependencies and do not depend on `flowsurface` |
+| Dependencies | Zero new external dependencies in M14/M14.1/M14.2; `git diff f8783a0..34edd05 -- Cargo.lock indicator-engine/ data/indicators/sources indicators/sources` is empty (vs `origin/develop` still only the two M13 local packages) |
+| Persistence | Saved-state v1 (backward-compatible `GexVisualizationMode::Classic`, `HeatmapColorScheme::ThemeSemantic`, `"flowsurface"` -> `FlowDepth Obsidian` with `"Flowsurface Classic"` preset, `VisualConfig::Kline(Box<kline::Config>)` JSON-identical); `market.redb` schema 3 / `FSCACHE1`; `gex_option_chain_v1.json` schema 1; template v1; indicator catalog v1; Settings Page state (`SettingsPageState`) is never serialized into `saved-state.json` |
 | Compatibility | Built-in and custom Iced themes remain supported; legacy saved layouts, legacy `HeatmapChart` panes, and `Classic` GEX defaults load and work; internal `flowsurface` identifiers, `.flowsurface-template.json`, and `FLOWSURFACE_DATA_PATH` are retained while user-facing branding is `Flowdepth` |
 
-Verification at `1ef9d40` (Windows x64, `rustc 1.95.0`, `RUSTFLAGS="-D warnings"`, `--locked`): complete 14-command workspace quality gate passed (fmt/check/clippy default and `--all-features`; **771 passed, 0 failed, 14 ignored** default; **750 passed, 0 failed, 13 ignored** `--all-features`; **6 doctests passed, 0 failed** each; **9/9 core + 27/27 catalog**; standalone `flowsurface-cache` **32/32**, `flowsurface-gex` **47/47**, `workspace_architecture` **3/3**), with zero new `#[allow(...)]`. Invariants: `git diff 69c9064..HEAD -- Cargo.lock indicator-engine/ data/indicators/sources indicators/sources` is empty; saved-state v1, `market.redb` schema 3, and `gex_option_chain_v1.json` schema 1 are preserved. Real GPU visual qualification on Windows 11 Pro x64 / NVIDIA GeForce RTX 5070 with isolated `FLOWSURFACE_DATA_PATH` audited the release desktop executable across all 4 presets, all 8 view types, modals, maximize/restore, native popout, and themes; 13 real wgpu headless renders verified all 3 GEX overlay modes, both palettes, the 16-hour multi-regime series, and Full Workspace `2560×1440`, `3840×2160`, `1920×1080` at `125%`/`150%` DPI, `Classic`, and `Custom` themes. Live captures used 1920×1080 displays (`1920×1032` work area, `1280×720` resized); high-resolution/DPI variants were verified via real wgpu headless GPU rendering. Cross-platform `Refactor CI` for M14.1 is not yet pushed; the branch remains local pending explicit push authorization. Status: **Done & Verified** (local quality gate and real GPU visual qualification complete; remote CI pending push).
+Verification at `34edd05` (Windows x64, `rustc 1.95.0`, `RUSTFLAGS="-D warnings"`, `--locked`): complete 14-command workspace quality gate passed (fmt/check/clippy default and `--all-features`; **795 passed, 0 failed, 15 ignored** default; **774 passed, 0 failed, 14 ignored** `--all-features`; **6 doctests passed, 0 failed** each; **9/9 core + 27/27 catalog**; standalone `flowsurface-cache` **32/32**, `flowsurface-gex` **47/47**, `workspace_architecture` **3/3**), with zero new `#[allow(...)]`. Invariants: `git diff f8783a0..34edd05 -- Cargo.lock indicator-engine/ data/indicators/sources indicators/sources` is empty; saved-state v1, `market.redb` schema 3, and `gex_option_chain_v1.json` schema 1 are preserved; Settings Page state is never serialized into `saved-state.json`. AGY automated real-GPU wgpu headless visual verification on Windows 11 Pro x64 / NVIDIA GeForce RTX 5070 passed 25 renders across `render_m14_2_visual_snapshots` and `render_m14_1_visual_qualification_snapshots` using deterministic fixtures: Full Workspace `1280×720`, `1920×1080`, `2560×1440`, `3840×2160`, `125%`/`150%` DPI, `Classic`, `Custom`; Settings Page General/Appearance/Network; secondary surfaces Debug Terminal/Command Palette/Add View/Confirm Dialog; and all 7 GEX overlay modes/palettes/states. This is automated GPU rendering, not interactive manual GUI smoke testing or live exchange API runtime verification, which remain pending explicit human execution (desktop GUI was not launched per `AGENTS.md`). Branch `refactor/enterprise-reengineering` remains local (not pushed/merged/released); remote `Refactor CI` is pending push. Status: **Done & Verified** (local quality gate and real GPU visual verification complete; remote CI pending push).
 
-## 9. Milestone Map
+## 10. Milestone Map
 
-All M14 tasks are complete and approved at `a16675f`; all M14.1 visual qualification and UI/UX refinement tasks are complete and approved at `1ef9d40` (8 atomic commits `cd34cc8`..`1ef9d40` on top of M14 documentation HEAD `69c9064`). The AGY independent review log is in [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) section 3.
+All M14 tasks are complete and approved at `a16675f`; all M14.1 visual qualification and UI/UX refinement tasks are complete and approved at `1ef9d40` (8 atomic commits `cd34cc8`..`1ef9d40` on top of M14 documentation HEAD `69c9064`); all M14.2 UI/UX polish and functional alignment tasks are complete and approved at `34edd05` (13 atomic commits `bafffdf`..`34edd05` on top of M14.1 documentation HEAD `f8783a0`; `REQUEST_CHANGES` fixed first on M14.2D-2, M14.2E-3, and M14.2H). The AGY independent review log is in [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) section 3.
 
 - **M14A-1 `c3bbcd7`:** baseline discovery, M13F reconciliation, and this specification.
 - **M14B-1 `77b74d8`:** FlowDepth Obsidian default theme and `UiTokens`/`readable_text_on` design system.
@@ -202,6 +221,20 @@ All M14 tasks are complete and approved at `a16675f`; all M14.1 visual qualifica
 - **M14.1-6 `0850375`:** GEX Exposure Heatmap thermal areas, dynamic-width tooltips, legend swatch spacing, and OHLC toolbar clearance.
 - **M14.1-7 `658e065`:** opt-in GPU headless visual qualification snapshots for GEX modes and HiDPI/themes matrix (13 real wgpu renders).
 - **M14.1-8 `1ef9d40`:** ticker lookup simplification in `src/ui_verification.rs` (fixed `clippy::unnecessary_find_map`).
+- **M14.2A `bafffdf`:** `Ladder(_)` depth routing and uninitialized consumers (`ingestion.rs`), `DynamicBucket` UTC rollover and HTTP 429/418 `Retry-After` cooldowns, and Binance spot cooldown gate.
+- **M14.2B `b8064f8`:** deterministic fixtures for all eight workspace views and secondary snapshots plus opt-in `render_m14_2_visual_snapshots`.
+- **M14.2C-1 `d4fe3ab`:** bundled Inter v4.1 fonts (`UI_FONT*`) and extended `UiTokens`/`text_size`/`sizing`.
+- **M14.2C-2 `e357969`:** 46 outline SVG `UiIcon`s and Obsidian control primitives; global outlined `widget::pick_list`.
+- **M14.2D-1 `055f6f5`:** 44px Global Header, 44px outline SVG Navigation Rail, and 30px Bottom Status Bar.
+- **M14.2D-2 `605f93b`:** 32px pane headers with single-row clipped left title, right outline action controls, and 1px bottom divider.
+- **M14.2E-1 `4cffa8d`:** DOM/Ladder depth bar fix and Obsidian 3-column ladder; polished Time & Sales table.
+- **M14.2E-2 `f08d397`:** Footprint table default, ladder spread, single-line Comparison legend + non-overlapping current-value pills, compact Candlestick toolbar.
+- **M14.2E-3 `a975882`:** News Tracker compact table and GEX Options 4-KPI histogram.
+- **M14.2F `883745e`:** dedicated main-window Settings Page preserving the active workspace.
+- **M14.2G `98cc651`:** integrated Appearance, Workspaces & Layouts, Market Data & Connections, and Audio into the Settings Page.
+- **M14.2H `95a0ede`:** unified secondary modals, Debug Terminal, Command Palette, and Add View with Obsidian controls; removed 5 dead legacy helpers.
+- **M14.2I `34edd05`:** GEX overlay VWAP pill clearance, legend chip typography/border, and Obsidian hover tooltips with zero edge clipping.
 
 M14 final status: **Done & Verified (automated cross-platform qualification; manual GUI smoke test pending human execution)**.
 M14.1 final status: **Done & Verified (local quality gate and real GPU visual qualification complete; remote CI pending push)**.
+M14.2 final status: **Done & Verified (local quality gate and real GPU visual verification complete; remote CI pending push)**.
