@@ -10,6 +10,7 @@ use iced::{
     widget::{button, container, pane_grid, responsive, row, space, text, tooltip},
 };
 
+use super::view::{compact_more_button, pane_header_hairline};
 use super::{Content, Event, Message, State};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,30 +148,26 @@ impl State {
         allow_native_popout: bool,
     ) -> Element<'_, Message> {
         container(responsive(move |size| -> Element<'_, Message> {
-            let controls: Element<'_, Message> =
-                if size.width >= 900.0 && self.modal != Some(Modal::Controls) {
-                    self.view_controls(id, panes, maximized, is_popout, allow_native_popout)
-                } else {
-                    row![
-                        link_group_button(id, self.link_group, |id| {
-                            Message::PaneEvent(id, Event::ShowModal(Modal::LinkGroup))
-                        }),
-                        button(text("...").size(crate::style::text_size::EMPHASIS))
-                            .on_press(Message::PaneEvent(id, Event::ShowModal(Modal::Controls)))
-                            .style(move |theme, status| {
-                                style::button::pane_control(
-                                    theme,
-                                    status,
-                                    self.modal == Some(Modal::Controls)
-                                        || self.modal == Some(Modal::Settings),
-                                )
-                            })
-                    ]
-                    .spacing(style::spacing::XXS)
-                    .align_y(Alignment::Center)
-                    .into()
-                };
-            row![
+            let compact_more_active =
+                self.modal == Some(Modal::Controls) || self.modal == Some(Modal::Settings);
+            let compact_controls: Element<'_, Message> = row![
+                link_group_button(id, self.link_group, |id| {
+                    Message::PaneEvent(id, Event::ShowModal(Modal::LinkGroup))
+                }),
+                compact_more_button(id, compact_more_active),
+            ]
+            .spacing(style::spacing::XXS)
+            .align_y(Alignment::Center)
+            .into();
+
+            let controls: Element<'_, Message> = if panes > 1 && !maximized {
+                compact_controls
+            } else if size.width >= 900.0 && self.modal != Some(Modal::Controls) {
+                self.view_controls(id, panes, maximized, is_popout, allow_native_popout)
+            } else {
+                compact_controls
+            };
+            let header: Element<'_, Message> = row![
                 container(
                     row![self.view_gex_header(id, size.width), space::horizontal()]
                         .align_y(Alignment::Center)
@@ -183,7 +180,12 @@ impl State {
             .padding([0.0, style::spacing::XS])
             .align_y(Alignment::Center)
             .height(style::sizing::PANE_HEADER_HEIGHT)
-            .into()
+            .into();
+
+            container(iced::widget::stack![header, pane_header_hairline()])
+                .width(Length::Fill)
+                .height(Length::Fixed(style::sizing::PANE_HEADER_HEIGHT))
+                .into()
         }))
         .height(style::sizing::PANE_HEADER_HEIGHT)
         .width(Length::Fill)
@@ -233,7 +235,8 @@ impl State {
         let reference_button = button(
             container(
                 text(label)
-                    .size(crate::style::text_size::SMALL)
+                    .size(style::text_size::TABLE_LABEL)
+                    .font(style::UI_FONT_MEDIUM)
                     .wrapping(iced::widget::text::Wrapping::None),
             )
             .width(Length::Shrink.max(260.0))
@@ -241,6 +244,7 @@ impl State {
         )
         .width(Length::Shrink)
         .height(widget::PANE_CONTROL_BTN_HEIGHT)
+        .padding([2.0, 6.0])
         .on_press(Message::PaneEvent(
             id,
             Event::ShowModal(Modal::GexLiquidityReference(
@@ -269,11 +273,8 @@ impl State {
         .delay(widget::DEFAULT_TOOLTIP_DELAY);
         let mut header = row![
             text("GEX Options")
-                .size(13)
-                .font(iced::Font {
-                    weight: iced::font::Weight::Semibold,
-                    ..Default::default()
-                })
+                .size(style::text_size::PANE_TITLE)
+                .font(style::UI_FONT_SEMIBOLD)
                 .style(style::title_text)
                 .align_y(Alignment::Center)
                 .line_height(1.4)
@@ -287,7 +288,9 @@ impl State {
                 Some(GexChartAsset::from_underlying(*underlying)),
                 move |asset| Message::PaneEvent(id, Event::GexAssetSelected(asset)),
             )
-            .text_size(crate::style::text_size::SECTION)
+            .text_size(style::text_size::TABLE_LABEL)
+            .line_height(iced::Pixels(18.0))
+            .padding([2.0, 6.0])
             .width(if width >= 300.0 { 82 } else { 64 }),
         );
         header.push(reference_button).into()

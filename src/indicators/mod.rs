@@ -26,10 +26,6 @@ use model::{Filter, active, available, definition, has_advanced, matching};
 fn message(pane: pane_grid::Pane, action: Action) -> Message {
     Message::PaneEvent(pane, pane::Event::IndicatorMenu(action))
 }
-pub fn toolbar_icon() -> iced::widget::svg::Svg<'static> {
-    icons::indicator(Icon::Levels, 14.0)
-}
-
 fn panel_style(theme: &iced::Theme) -> container::Style {
     let tokens = style::UiTokens::from_theme(theme);
     container::Style {

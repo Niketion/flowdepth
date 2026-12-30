@@ -22,7 +22,7 @@ pub mod drag_handle;
 pub mod multi_split;
 pub mod toast;
 
-pub const PANE_CONTROL_BTN_HEIGHT: f32 = 24.0;
+pub const PANE_CONTROL_BTN_HEIGHT: f32 = 22.0;
 
 pub const DEFAULT_TOOLTIP_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
 
@@ -353,63 +353,35 @@ where
 {
     let is_active = link_group.is_some();
 
+    let link_icon =
+        style::icons::ui_icon_styled(style::icons::UiIcon::Link, 13, move |theme: &Theme| {
+            let tokens = style::UiTokens::from_theme(theme);
+            if is_active {
+                tokens.accent
+            } else {
+                tokens.text_muted
+            }
+        });
+
     let content: Element<'a, Message> = if let Some(group) = link_group {
         row![
-            style::icon_text(Icon::Link, 10),
-            style::mono_text(group.to_string()).size(style::text_size::SMALL),
+            link_icon,
+            text(group.to_string())
+                .size(style::text_size::TINY)
+                .font(style::UI_FONT_MEDIUM)
+                .style(|theme: &Theme| iced::widget::text::Style {
+                    color: Some(style::UiTokens::from_theme(theme).accent),
+                }),
         ]
         .spacing(style::spacing::XXS)
         .align_y(Center)
         .into()
     } else {
-        style::icon_text(Icon::Link, 10).into()
+        link_icon.into()
     };
 
     let btn = button(content)
-        .style(move |theme: &Theme, status| {
-            let tokens = style::UiTokens::from_theme(theme);
-
-            let (text_color, border_color, background) = match (is_active, status) {
-                (_, button::Status::Disabled) => (tokens.text_disabled, tokens.border_subtle, None),
-                (true, button::Status::Active) => (
-                    tokens.accent,
-                    tokens.accent.scale_alpha(0.55),
-                    Some(tokens.accent_subtle.into()),
-                ),
-                (true, button::Status::Hovered) => (
-                    tokens.accent_hover,
-                    tokens.accent_hover,
-                    Some(tokens.selection_bg.into()),
-                ),
-                (true, button::Status::Pressed) => (
-                    tokens.accent_pressed,
-                    tokens.accent_pressed,
-                    Some(tokens.accent_subtle.into()),
-                ),
-                (false, button::Status::Active) => (tokens.text_muted, Color::TRANSPARENT, None),
-                (false, button::Status::Hovered) => (
-                    tokens.text_primary,
-                    tokens.border_strong,
-                    Some(tokens.elevated_bg.into()),
-                ),
-                (false, button::Status::Pressed) => (
-                    tokens.text_primary,
-                    tokens.accent.scale_alpha(0.65),
-                    Some(tokens.accent_subtle.into()),
-                ),
-            };
-
-            button::Style {
-                text_color,
-                background,
-                border: iced::Border {
-                    radius: style::radius::SM.into(),
-                    width: 1.0,
-                    color: border_color,
-                },
-                ..Default::default()
-            }
-        })
+        .style(move |theme: &Theme, status| style::controls::ghost_button(theme, status, is_active))
         .on_press(on_press(id))
         .padding([0.0, style::spacing::XS])
         .height(PANE_CONTROL_BTN_HEIGHT)

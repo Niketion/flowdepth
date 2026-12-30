@@ -356,11 +356,6 @@ pub mod button {
                 tokens.accent.scale_alpha(0.5),
                 Some(tokens.accent_subtle.scale_alpha(0.5).into()),
             ),
-            (false, Status::Disabled) => (
-                tokens.text_disabled,
-                tokens.border_subtle,
-                Some(tokens.input_bg.into()),
-            ),
             (true, Status::Active) => (
                 tokens.accent,
                 tokens.accent,
@@ -376,20 +371,25 @@ pub mod button {
                 tokens.accent_pressed,
                 Some(tokens.accent_subtle.into()),
             ),
+            (false, Status::Disabled) => (
+                tokens.text_disabled,
+                tokens.border_subtle,
+                Some(tokens.disabled_bg.into()),
+            ),
             (false, Status::Active) => (
                 tokens.text_secondary,
                 tokens.border_default,
-                Some(tokens.input_bg.into()),
+                Some(tokens.control_bg.into()),
             ),
             (false, Status::Hovered) => (
                 tokens.text_primary,
                 tokens.border_strong,
-                Some(tokens.elevated_bg.into()),
+                Some(tokens.control_hover_bg.into()),
             ),
             (false, Status::Pressed) => (
                 tokens.text_primary,
-                tokens.accent.scale_alpha(0.65),
-                Some(tokens.accent_subtle.into()),
+                tokens.border_strong,
+                Some(tokens.control_active_bg.into()),
             ),
         };
 
@@ -401,36 +401,6 @@ pub mod button {
                 color: border_color,
             },
             background,
-            ..Default::default()
-        }
-    }
-
-    pub fn pane_control(theme: &Theme, status: Status, is_active: bool) -> Style {
-        let tokens = UiTokens::from_theme(theme);
-
-        Style {
-            text_color: match status {
-                Status::Disabled => tokens.text_disabled,
-                _ if is_active => tokens.accent,
-                Status::Active => tokens.text_muted,
-                Status::Hovered | Status::Pressed => tokens.text_primary,
-            },
-            background: match status {
-                Status::Disabled => None,
-                Status::Active if is_active => Some(tokens.accent_subtle.into()),
-                Status::Active => None,
-                Status::Hovered => Some(tokens.elevated_bg.into()),
-                Status::Pressed => Some(tokens.accent_subtle.into()),
-            },
-            border: Border {
-                radius: radius::SM.into(),
-                width: 1.0,
-                color: match status {
-                    Status::Disabled => Color::TRANSPARENT,
-                    _ if is_active => tokens.accent.scale_alpha(0.65),
-                    _ => Color::TRANSPARENT,
-                },
-            },
             ..Default::default()
         }
     }
@@ -635,7 +605,7 @@ pub fn pane_title_bar(theme: &Theme) -> Style {
         border: Border {
             width: 0.0,
             color: Color::TRANSPARENT,
-            radius: radius::LG.into(),
+            radius: radius::MD.into(),
         },
         ..Default::default()
     }
@@ -654,7 +624,7 @@ pub fn pane_background(theme: &Theme, is_focused: bool) -> Style {
             } else {
                 tokens.border_default
             },
-            radius: radius::LG.into(),
+            radius: radius::MD.into(),
         },
         ..Default::default()
     }

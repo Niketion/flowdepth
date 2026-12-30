@@ -530,7 +530,7 @@ fn maximized_pane_exposes_focused_badge_and_restore_action() {
     assert!(matches!(message, Message::MaximizePane(_)));
     assert_eq!(tooltip, "Maximize");
 
-    assert_eq!(crate::widget::PANE_CONTROL_BTN_HEIGHT, 24.0);
+    assert_eq!(crate::widget::PANE_CONTROL_BTN_HEIGHT, 22.0);
     const {
         assert!(
             crate::widget::PANE_CONTROL_BTN_HEIGHT < crate::style::sizing::PANE_HEADER_HEIGHT,

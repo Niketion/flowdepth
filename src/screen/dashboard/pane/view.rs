@@ -19,7 +19,7 @@ use crate::{
         panel::{self, ladder::Ladder, timeandsales::TimeAndSales},
         tickers_table::TickersTable,
     },
-    style::{self, Icon, icon_text},
+    style::{self, Icon, icon_text, icons::UiIcon},
     widget::{self, button_with_tooltip, chart::heatmap::HeatmapShader, link_group_button},
     window::{self, Window},
 };
@@ -39,7 +39,9 @@ use exchange::{
 };
 use iced::{
     Alignment, Element, Length, Renderer, Theme, padding,
-    widget::{Row, button, center, column, container, pane_grid, responsive, row, text, tooltip},
+    widget::{
+        Row, button, center, column, container, pane_grid, responsive, row, rule, text, tooltip,
+    },
 };
 
 use super::{Content, Event, LoadingSource, Message, State, Status};
@@ -80,9 +82,6 @@ impl State {
         let content = pane_grid::Content::new(body)
             .style(move |theme| style::pane_background(theme, is_focused));
 
-        let top_right_buttons =
-            self.view_top_right_controls(id, panes, maximized, is_popout, allow_native_popout);
-
         self.view_title_bar(
             content,
             id,
@@ -91,7 +90,6 @@ impl State {
             is_popout,
             allow_native_popout,
             top_left_buttons,
-            top_right_buttons,
         )
     }
 
@@ -116,11 +114,8 @@ impl State {
 
         let mut top_left_buttons = row![
             text(component_title)
-                .size(13)
-                .font(iced::Font {
-                    weight: iced::font::Weight::Semibold,
-                    ..Default::default()
-                })
+                .size(style::text_size::PANE_TITLE)
+                .font(style::UI_FONT_SEMIBOLD)
                 .style(style::title_text)
                 .align_y(Alignment::Center)
                 .line_height(1.4)
@@ -135,7 +130,6 @@ impl State {
                 StreamPairKind::SingleSource(ti) => (ti, 0),
             };
 
-            let exchange_icon = icon_text(style::venue_icon(base_ti.ticker.exchange.venue()), 14);
             let mut label = {
                 let symbol = base_ti.ticker.display_symbol_and_type().0;
                 match base_ti.ticker.market_type() {
@@ -147,15 +141,11 @@ impl State {
                 label = format!("{label} +{extra}");
             }
 
-            let content = row![
-                exchange_icon.align_y(Alignment::Center).line_height(1.4),
-                text(label)
-                    .size(crate::style::text_size::SECTION)
-                    .align_y(Alignment::Center)
-                    .line_height(1.4)
-            ]
-            .align_y(Alignment::Center)
-            .spacing(style::spacing::XS);
+            let content = text(label)
+                .size(style::text_size::TABLE_LABEL)
+                .font(style::UI_FONT_MEDIUM)
+                .align_y(Alignment::Center)
+                .line_height(1.4);
 
             let tickers_list_btn = button(content)
                 .on_press(Message::PaneEvent(
@@ -174,13 +164,11 @@ impl State {
 
             top_left_buttons = top_left_buttons.push(tickers_list_btn);
         } else if !self.has_stream() {
-            let content = row![
-                text("Choose a ticker")
-                    .size(crate::style::text_size::EMPHASIS)
-                    .align_y(Alignment::Center)
-                    .line_height(1.4)
-            ]
-            .align_y(Alignment::Center);
+            let content = text("Choose a ticker")
+                .size(style::text_size::TABLE_LABEL)
+                .font(style::UI_FONT_MEDIUM)
+                .align_y(Alignment::Center)
+                .line_height(1.4);
 
             let tickers_list_btn = button(content)
                 .on_press(Message::PaneEvent(
@@ -928,36 +916,49 @@ impl State {
         maximized: bool,
         is_popout: bool,
         allow_native_popout: bool,
-    ) -> pane_grid::Controls<'a, Message> {
-        let compact_button = container(
-            button(
-                text("...")
-                    .size(crate::style::text_size::EMPHASIS)
-                    .align_y(Alignment::End),
-            )
-            .on_press(Message::PaneEvent(id, Event::ShowModal(Modal::Controls)))
-            .style(move |theme, status| {
-                style::button::pane_control(
-                    theme,
-                    status,
-                    self.modal == Some(Modal::Controls) || self.modal == Some(Modal::Settings),
-                )
-            })
-            .padding([2.0, 6.0]),
-        )
-        .align_y(Alignment::Center)
-        .padding(style::spacing::XS);
-
-        let compact_control: Element<'a, Message> = compact_button.into();
-
-        if self.modal == Some(Modal::Controls) {
-            pane_grid::Controls::new(compact_control)
-        } else {
-            pane_grid::Controls::dynamic(
-                self.view_controls(id, panes, maximized, is_popout, allow_native_popout),
-                compact_control,
-            )
+    ) -> Element<'a, Message> {
+        if panes > 1 && !maximized {
+            return self.view_compact_pane_controls(id);
         }
+
+        responsive(move |size| -> Element<'a, Message> {
+            let controls: Element<'a, Message> =
+                if size.width >= FULL_CONTROLS_MIN_WIDTH && self.modal != Some(Modal::Controls) {
+                    self.view_controls(id, panes, maximized, is_popout, allow_native_popout)
+                } else {
+                    self.view_compact_pane_controls(id)
+                };
+
+            container(controls)
+                .width(Length::Fill)
+                .height(Length::Fixed(style::sizing::PANE_HEADER_HEIGHT))
+                .align_x(Alignment::End)
+                .align_y(Alignment::Center)
+                .into()
+        })
+        .width(Length::Fill)
+        .height(Length::Fixed(style::sizing::PANE_HEADER_HEIGHT))
+        .into()
+    }
+
+    fn view_compact_pane_controls<'a>(&'a self, id: pane_grid::Pane) -> Element<'a, Message> {
+        let more_active =
+            self.modal == Some(Modal::Controls) || self.modal == Some(Modal::Settings);
+        let mut controls = row![]
+            .spacing(style::spacing::XXS)
+            .align_y(Alignment::Center);
+
+        if !matches!(self.content, Content::Starter) && !matches!(self.content, Content::News(_)) {
+            controls = controls.push(link_group_button(id, self.link_group, |id| {
+                Message::PaneEvent(id, Event::ShowModal(Modal::LinkGroup))
+            }));
+        }
+        controls = controls.push(compact_more_button(id, more_active));
+
+        container(controls)
+            .align_y(Alignment::Center)
+            .padding(style::spacing::XS)
+            .into()
     }
 
     fn view_title_bar<'a>(
@@ -969,7 +970,6 @@ impl State {
         is_popout: bool,
         allow_native_popout: bool,
         top_left_buttons: Row<'a, Message>,
-        top_right_buttons: pane_grid::Controls<'a, Message>,
     ) -> pane_grid::Content<'a, Message, Theme, Renderer> {
         if matches!(self.content, Content::Gex { .. }) {
             return content.title_bar(
@@ -980,25 +980,37 @@ impl State {
                     is_popout,
                     allow_native_popout,
                 ))
-                .padding([style::spacing::XXS, 0.0])
+                .padding([0.0, 0.0])
                 .style(style::pane_title_bar),
             );
         }
 
-        let title_bar = pane_grid::TitleBar::new(
+        let right_controls =
+            self.view_top_right_controls(id, panes, maximized, is_popout, allow_native_popout);
+        let header = row![
             container(
                 top_left_buttons
-                    .padding(padding::left(style::spacing::XS))
                     .align_y(Alignment::Center)
                     .spacing(style::spacing::XS)
-                    .height(Length::Fixed(style::sizing::PANE_HEADER_HEIGHT)),
             )
-            .padding(padding::right(PANE_CONTROLS_RESERVE))
+            .width(Length::Fill)
+            .height(Length::Fixed(style::sizing::PANE_HEADER_HEIGHT))
+            .align_y(Alignment::Center)
+            .padding(padding::left(style::spacing::SM).right(style::spacing::XS))
             .clip(true),
+            right_controls
+        ]
+        .width(Length::Fill)
+        .height(Length::Fixed(style::sizing::PANE_HEADER_HEIGHT))
+        .align_y(Alignment::Center);
+
+        let title_bar = pane_grid::TitleBar::new(
+            container(iced::widget::stack![header, pane_header_hairline()])
+                .width(Length::Fill)
+                .height(Length::Fixed(style::sizing::PANE_HEADER_HEIGHT)),
         )
-        .controls(top_right_buttons)
-        .style(style::pane_title_bar)
-        .always_show_controls();
+        .padding([0.0, 0.0])
+        .style(style::pane_title_bar);
 
         content.title_bar(title_bar)
     }
@@ -1014,20 +1026,13 @@ impl State {
         let modal_btn_style = |modal: Modal| {
             let is_active = self.modal == Some(modal);
             move |theme: &Theme, status: button::Status| {
-                style::button::pane_control(theme, status, is_active)
-            }
-        };
-
-        let control_btn_style = |is_active: bool| {
-            move |theme: &Theme, status: button::Status| {
-                style::button::pane_control(theme, status, is_active)
+                style::controls::icon_button(theme, status, is_active)
             }
         };
 
         let treat_as_starter =
             matches!(&self.content, Content::Starter) || !self.content.initialized();
 
-        let tooltip_pos = tooltip::Position::Bottom;
         let mut buttons = row![];
 
         let show_modal = |modal: Modal| Message::PaneEvent(pane, Event::ShowModal(modal));
@@ -1038,63 +1043,60 @@ impl State {
             }));
         }
         if !treat_as_starter && !matches!(self.content, Content::News(_)) {
-            buttons = buttons.push(button_with_tooltip(
-                icon_text(Icon::Cog, 12),
+            buttons = buttons.push(pane_control_button(
+                UiIcon::Sliders,
                 show_modal(Modal::Settings),
-                Some("Settings"),
-                tooltip_pos,
+                "Settings",
                 modal_btn_style(Modal::Settings),
             ));
         }
         if self.supports_indicator_modal() {
-            buttons = buttons.push(button_with_tooltip(
-                crate::indicators::toolbar_icon(),
+            buttons = buttons.push(pane_control_button(
+                UiIcon::Activity,
                 show_modal(Modal::Indicators),
-                Some("Indicators"),
-                tooltip_pos,
+                "Indicators",
                 modal_btn_style(Modal::Indicators),
-            ));
-        }
-
-        if is_popout && allow_native_popout {
-            buttons = buttons.push(button_with_tooltip(
-                icon_text(Icon::Popout, 12),
-                Message::Merge(pane),
-                Some("Merge"),
-                tooltip_pos,
-                control_btn_style(is_popout),
-            ));
-        } else if total_panes > 1 && allow_native_popout {
-            buttons = buttons.push(button_with_tooltip(
-                icon_text(Icon::Popout, 12),
-                Message::Popout,
-                Some("Pop out"),
-                tooltip_pos,
-                control_btn_style(is_popout),
             ));
         }
 
         if total_panes > 1 {
             let (resize_icon, message, resize_tooltip) = pane_resize_control(is_maximized, pane);
 
-            buttons = buttons.push(button_with_tooltip(
-                icon_text(resize_icon, 12),
+            buttons = buttons.push(pane_control_button(
+                resize_icon,
                 message,
-                Some(resize_tooltip),
-                tooltip_pos,
-                control_btn_style(is_maximized),
+                resize_tooltip,
+                move |theme, status| style::controls::icon_button(theme, status, is_maximized),
             ));
+        }
 
-            buttons = buttons.push(button_with_tooltip(
-                icon_text(Icon::Close, 12),
+        if is_popout && allow_native_popout {
+            buttons = buttons.push(pane_control_button(
+                UiIcon::Popout,
+                Message::Merge(pane),
+                "Merge",
+                move |theme, status| style::controls::icon_button(theme, status, is_popout),
+            ));
+        } else if total_panes > 1 && allow_native_popout {
+            buttons = buttons.push(pane_control_button(
+                UiIcon::Popout,
+                Message::Popout,
+                "Pop out",
+                move |theme, status| style::controls::icon_button(theme, status, is_popout),
+            ));
+        }
+
+        if total_panes > 1 {
+            buttons = buttons.push(pane_control_button(
+                UiIcon::Close,
                 Message::ClosePane(pane),
-                Some("Close pane"),
-                tooltip_pos,
-                control_btn_style(false),
+                "Close pane",
+                |theme, status| style::controls::icon_button(theme, status, false),
             ));
         }
 
         buttons
+            .spacing(style::spacing::XXS)
             .padding(padding::right(style::spacing::XS).left(style::spacing::XS))
             .align_y(Alignment::Center)
             .height(Length::Fixed(style::sizing::PANE_HEADER_HEIGHT))
@@ -1405,7 +1407,7 @@ pub(super) fn should_show_popout_button(
     }
 }
 
-const PANE_CONTROLS_RESERVE: f32 = 40.0;
+const FULL_CONTROLS_MIN_WIDTH: f32 = 170.0;
 const FOCUSED_BADGE_LABEL: &str = "Focused";
 const RESTORE_ACTION_LABEL: &str = "Restore";
 const STALE_BADGE_LABEL: &str = "! Stale";
@@ -1432,14 +1434,67 @@ pub(super) fn status_badge_label(status: &Status) -> Option<&'static str> {
     }
 }
 
+fn pane_control_button<'a>(
+    icon: UiIcon,
+    message: Message,
+    tooltip_label: &'static str,
+    style_fn: impl Fn(&Theme, button::Status) -> button::Style + 'static,
+) -> Element<'a, Message> {
+    let content = container(style::icons::ui_icon(icon, 14))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center);
+
+    let btn = button(content)
+        .on_press(message)
+        .style(style_fn)
+        .padding(0)
+        .width(22.0)
+        .height(22.0);
+
+    widget::tooltip(btn, Some(tooltip_label), tooltip::Position::Bottom)
+}
+
+pub(super) fn compact_more_button<'a>(
+    id: pane_grid::Pane,
+    is_active: bool,
+) -> Element<'a, Message> {
+    pane_control_button(
+        UiIcon::MoreHorizontal,
+        Message::PaneEvent(id, Event::ShowModal(Modal::Controls)),
+        "Pane controls",
+        move |theme, status| style::controls::icon_button(theme, status, is_active),
+    )
+}
+
+pub(super) fn pane_header_divider(theme: &Theme) -> iced::widget::rule::Style {
+    let tokens = style::UiTokens::from_theme(theme);
+
+    iced::widget::rule::Style {
+        color: tokens.divider,
+        radius: iced::border::Radius::default(),
+        fill_mode: iced::widget::rule::FillMode::Full,
+        snap: true,
+    }
+}
+
+pub(super) fn pane_header_hairline<'a>() -> Element<'a, Message> {
+    container(rule::horizontal(1.0).style(pane_header_divider))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_y(Alignment::End)
+        .into()
+}
+
 pub(super) fn pane_resize_control(
     is_maximized: bool,
     pane: pane_grid::Pane,
-) -> (Icon, Message, &'static str) {
+) -> (UiIcon, Message, &'static str) {
     if is_maximized {
-        (Icon::ResizeSmall, Message::Restore, RESTORE_ACTION_LABEL)
+        (UiIcon::Minimize, Message::Restore, RESTORE_ACTION_LABEL)
     } else {
-        (Icon::ResizeFull, Message::MaximizePane(pane), "Maximize")
+        (UiIcon::Maximize, Message::MaximizePane(pane), "Maximize")
     }
 }
 
@@ -1466,7 +1521,7 @@ fn focused_badge<'a>(label: &'a str) -> Element<'a, Message> {
 fn restore_button<'a>(label: &'a str) -> Element<'a, Message> {
     button(
         row![
-            icon_text(Icon::ResizeSmall, 11),
+            style::icons::ui_icon(UiIcon::Minimize, 12),
             text(label).size(style::text_size::SMALL),
         ]
         .spacing(style::spacing::XS)
