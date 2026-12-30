@@ -33,32 +33,21 @@ impl GexLayoutDensity {
             Self::Minimal
         }
     }
-
-    fn min_analytics_height(self) -> f32 {
-        match self {
-            Self::Full => 400.0,
-            Self::Compact => 540.0,
-            Self::Minimal => 680.0,
-        }
-    }
 }
 
-const GEX_COMPACT_HEADER_HEIGHT: f32 = 260.0;
+const ANALYTICS_MIN_HEIGHT: f32 = 640.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct GexViewLayout {
     density: GexLayoutDensity,
     show_analytics: bool,
-    compact_header: bool,
 }
 
 impl GexViewLayout {
     fn for_size(size: Size) -> Self {
-        let density = GexLayoutDensity::for_width(size.width);
         Self {
-            density,
-            show_analytics: size.height >= density.min_analytics_height(),
-            compact_header: size.height < GEX_COMPACT_HEADER_HEIGHT,
+            density: GexLayoutDensity::for_width(size.width),
+            show_analytics: size.height >= ANALYTICS_MIN_HEIGHT,
         }
     }
 }
@@ -102,14 +91,7 @@ fn view_sized(chart: &gex::GexChart, size: Size) -> Element<'_, gex::Message> {
         .into();
     }
 
-    let header = header_view(
-        chart,
-        snapshot,
-        density,
-        layout.compact_header,
-        layout.show_analytics,
-        size.width,
-    );
+    let header = header_view(chart, snapshot);
     let table = canvas(GexProfileTable {
         snapshot,
         strikes: visible,
@@ -138,7 +120,8 @@ fn view_sized(chart: &gex::GexChart, size: Size) -> Element<'_, gex::Message> {
     if layout.show_analytics {
         content = content.push(analytics_view(chart, snapshot, density));
     }
-    content.push(table).into()
+    content = content.push(table);
+    content.push(summary_strip(chart, snapshot, visible)).into()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,34 +186,6 @@ fn card_style(theme: &Theme) -> container::Style {
             color: tokens.border_default,
             width: 1.0,
             radius: style::radius::MD.into(),
-        },
-        ..Default::default()
-    }
-}
-
-fn kpi_tile_style(theme: &Theme) -> container::Style {
-    let tokens = style::UiTokens::from_theme(theme);
-    container::Style {
-        text_color: Some(tokens.text_primary),
-        background: Some(Background::Color(tokens.elevated_bg)),
-        border: Border {
-            color: tokens.border_default,
-            width: 1.0,
-            radius: style::radius::MD.into(),
-        },
-        ..Default::default()
-    }
-}
-
-fn meta_badge_style(theme: &Theme) -> container::Style {
-    let tokens = style::UiTokens::from_theme(theme);
-    container::Style {
-        text_color: Some(tokens.text_secondary),
-        background: Some(Background::Color(tokens.panel_bg)),
-        border: Border {
-            color: tokens.border_default,
-            width: 1.0,
-            radius: style::radius::SM.into(),
         },
         ..Default::default()
     }
@@ -546,6 +501,9 @@ fn analytics_view<'a>(
     }
     if !is_proxy {
         sections.push(agreement_card(chart, snapshot, &expiry, density));
+    }
+    if cfg.show_header_derive_flow && !is_proxy {
+        sections.push(derive_flow_card(chart.derive_flow()));
     }
     cards_layout(sections, density)
 }
@@ -1090,8 +1048,8 @@ fn zoom_button<'a>(
     message: gex::Message,
 ) -> Element<'a, gex::Message> {
     let icon = svg(svg::Handle::from_memory(bytes))
-        .width(15)
-        .height(15)
+        .width(13)
+        .height(13)
         .opacity(if enabled { 1.0_f32 } else { 0.38_f32 })
         .style(move |theme: &Theme, _| {
             let tokens = style::UiTokens::from_theme(theme);
@@ -1104,9 +1062,9 @@ fn zoom_button<'a>(
             }
         });
     let mut control = button(icon)
-        .width(24)
-        .height(24)
-        .padding(4)
+        .width(20)
+        .height(20)
+        .padding(3)
         .style(tool_button_style);
     if enabled {
         control = control.on_press(message);
@@ -1147,14 +1105,6 @@ fn format_net_gex(value: Option<f64>) -> String {
     }
 }
 
-fn format_absolute_gex(value: f64) -> String {
-    if value.is_finite() && value > 0.0 {
-        format_exposure(value)
-    } else {
-        "—".into()
-    }
-}
-
 fn derive_flow_summary(flow: Option<&DeriveMakerGammaFlow>) -> (String, String) {
     let Some(flow) = flow else {
         return (
@@ -1178,18 +1128,27 @@ fn derive_flow_summary(flow: Option<&DeriveMakerGammaFlow>) -> (String, String) 
     )
 }
 
+fn kpi_tile_style(theme: &Theme) -> container::Style {
+    let tokens = style::UiTokens::from_theme(theme);
+    container::Style {
+        text_color: Some(tokens.text_primary),
+        background: Some(Background::Color(tokens.elevated_bg)),
+        border: Border {
+            color: tokens.border_default,
+            width: 1.0,
+            radius: style::radius::MD.into(),
+        },
+        ..Default::default()
+    }
+}
+
 fn kpi_pill<'a>(
     label: &'static str,
     value: String,
     value_semantic: Option<Semantic>,
-    density: GexLayoutDensity,
 ) -> Element<'a, gex::Message> {
-    let value_size = match density {
-        GexLayoutDensity::Minimal => style::text_size::SMALL,
-        GexLayoutDensity::Full | GexLayoutDensity::Compact => style::text_size::BODY,
-    };
     let value_text = style::mono_text(value)
-        .size(value_size)
+        .size(style::text_size::BODY)
         .wrapping(iced::widget::text::Wrapping::None)
         .style(move |theme: &Theme| {
             let tokens = style::UiTokens::from_theme(theme);
@@ -1201,12 +1160,6 @@ fn kpi_pill<'a>(
                 color: Some(style::readable_text_on(tokens.elevated_bg, color, 4.5)),
             }
         });
-    let padding = match density {
-        GexLayoutDensity::Minimal => [style::spacing::XXS, style::spacing::XS],
-        GexLayoutDensity::Full | GexLayoutDensity::Compact => {
-            [style::spacing::XS, style::spacing::SM]
-        }
-    };
     container(
         column![
             text(label)
@@ -1217,28 +1170,155 @@ fn kpi_pill<'a>(
         ]
         .spacing(style::spacing::XXS),
     )
-    .padding(padding)
+    .width(Length::FillPortion(1))
+    .padding([style::spacing::XS, style::spacing::SM])
     .style(kpi_tile_style)
     .into()
 }
 
-fn meta_badge<'a>(label: &'static str, value: String) -> Element<'a, gex::Message> {
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct GexSummaryTotals {
+    calls: f64,
+    puts: f64,
+    net: f64,
+}
+
+fn summary_totals(
+    snapshot: &data::chart::gex::GexSnapshot,
+    visible: &[GexStrike],
+) -> GexSummaryTotals {
+    let sum = |value: fn(&GexStrike) -> f64| {
+        visible
+            .iter()
+            .map(value)
+            .filter(|value| value.is_finite())
+            .sum::<f64>()
+    };
+    let calls = sum(|strike| strike.call_gex_1pct);
+    let puts = sum(|strike| strike.put_gex_1pct);
+    let net = snapshot
+        .net_gex_1pct
+        .filter(|value| value.is_finite())
+        .unwrap_or_else(|| sum(|strike| strike.net_gex_1pct));
+    GexSummaryTotals { calls, puts, net }
+}
+
+fn summary_strip_style(theme: &Theme) -> container::Style {
+    let tokens = style::UiTokens::from_theme(theme);
+    container::Style {
+        text_color: Some(tokens.text_primary),
+        background: Some(Background::Color(tokens.elevated_bg)),
+        border: Border {
+            color: tokens.border_subtle,
+            width: 1.0,
+            radius: style::radius::SM.into(),
+        },
+        ..Default::default()
+    }
+}
+
+fn summary_cell<'a>(
+    label: &'static str,
+    value: String,
+    semantic: Option<Semantic>,
+) -> Element<'a, gex::Message> {
+    let value_text = style::mono_text(value)
+        .size(style::text_size::BODY)
+        .wrapping(iced::widget::text::Wrapping::None)
+        .style(move |theme: &Theme| {
+            let tokens = style::UiTokens::from_theme(theme);
+            let color = match semantic {
+                Some(semantic) => semantic.color(&tokens),
+                None => tokens.text_primary,
+            };
+            iced::widget::text::Style {
+                color: Some(style::readable_text_on(tokens.elevated_bg, color, 4.5)),
+            }
+        });
     container(
-        row![
+        column![
             text(label)
                 .size(9)
                 .style(style::muted_text)
                 .wrapping(iced::widget::text::Wrapping::None),
-            text(value)
-                .size(style::text_size::SMALL)
-                .style(style::secondary_text)
-                .wrapping(iced::widget::text::Wrapping::Word),
+            value_text,
         ]
-        .spacing(style::spacing::XS)
+        .spacing(style::spacing::XXS),
+    )
+    .width(Length::FillPortion(1))
+    .into()
+}
+
+fn summary_strip<'a>(
+    chart: &gex::GexChart,
+    snapshot: &data::chart::gex::GexSnapshot,
+    visible: &[GexStrike],
+) -> Element<'a, gex::Message> {
+    if !chart.config().show_summary {
+        return space::vertical().height(0).into();
+    }
+    let totals = summary_totals(snapshot, visible);
+    let net_semantic = if totals.net > 0.0 {
+        Some(Semantic::Success)
+    } else if totals.net < 0.0 {
+        Some(Semantic::Danger)
+    } else {
+        None
+    };
+    let spot = snapshot.source_spot;
+    let spot_value = if spot.is_finite() && spot > 0.0 {
+        format!("${spot:.2}")
+    } else {
+        "—".into()
+    };
+    container(
+        row![
+            summary_cell(
+                "Calls Γ",
+                format_exposure(totals.calls),
+                Some(Semantic::Success),
+            ),
+            summary_cell(
+                "Puts Γ",
+                format_exposure(totals.puts),
+                Some(Semantic::Danger),
+            ),
+            summary_cell("Net Γ", format_exposure(totals.net), net_semantic),
+            summary_cell("Spot", spot_value, None),
+        ]
+        .spacing(style::spacing::SM)
+        .width(Length::Fill)
         .align_y(Alignment::Center),
     )
-    .padding([style::spacing::XXS, style::spacing::XS])
-    .style(meta_badge_style)
+    .width(Length::Fill)
+    .padding([style::spacing::XS, style::spacing::SM])
+    .style(summary_strip_style)
+    .into()
+}
+
+fn legend_swatch<'a>(label: &'static str, semantic: Semantic) -> Element<'a, gex::Message> {
+    row![
+        container(space::horizontal())
+            .width(8)
+            .height(8)
+            .style(move |theme: &Theme| {
+                let tokens = style::UiTokens::from_theme(theme);
+                container::Style {
+                    background: Some(Background::Color(semantic.color(&tokens))),
+                    border: Border {
+                        radius: style::radius::XS.into(),
+                        ..Border::default()
+                    },
+                    ..container::Style::default()
+                }
+            }),
+        text(label)
+            .size(9)
+            .wrapping(iced::widget::text::Wrapping::None)
+            .style(style::muted_text),
+    ]
+    .spacing(style::spacing::XXS)
+    .align_y(Alignment::Center)
     .into()
 }
 
@@ -1307,6 +1387,7 @@ fn derive_flow_card<'a>(flow: Option<&DeriveMakerGammaFlow>) -> Element<'a, gex:
         ]
         .spacing(style::spacing::XXS),
     )
+    .width(Length::FillPortion(1))
     .padding([style::spacing::XS, style::spacing::SM])
     .style(observed_flow_style)
     .into()
@@ -1315,10 +1396,6 @@ fn derive_flow_card<'a>(flow: Option<&DeriveMakerGammaFlow>) -> Element<'a, gex:
 fn header_view<'a>(
     chart: &gex::GexChart,
     snapshot: &data::chart::gex::GexSnapshot,
-    density: GexLayoutDensity,
-    compact_header: bool,
-    show_analytics: bool,
-    width: f32,
 ) -> Element<'a, gex::Message> {
     let cfg = chart.config();
     let zoom_controls = || {
@@ -1343,154 +1420,90 @@ fn header_view<'a>(
             .align_y(Alignment::Center)
             .into();
     }
-    let (freshness_symbol, freshness_text) = freshness_label(chart.freshness());
-    let freshness_tone = freshness_semantic(chart.freshness());
-    let abnormal = chart.freshness() != GexFreshness::Fresh;
-
-    let compact_kpi_strip = !show_analytics && width >= 360.0;
-    let mut kpis: Vec<Element<'a, gex::Message>> = Vec::new();
-    if cfg.show_header_net_gex {
-        let net_semantic = snapshot
-            .net_gex_1pct
-            .filter(|value| value.is_finite())
-            .and_then(|value| {
-                if value > 0.0 {
-                    Some(Semantic::Success)
-                } else if value < 0.0 {
-                    Some(Semantic::Danger)
-                } else {
-                    None
-                }
-            });
-        kpis.push(kpi_pill(
+    let net_semantic = snapshot
+        .net_gex_1pct
+        .filter(|value| value.is_finite())
+        .and_then(|value| {
+            if value > 0.0 {
+                Some(Semantic::Success)
+            } else if value < 0.0 {
+                Some(Semantic::Danger)
+            } else {
+                None
+            }
+        });
+    let kpi_strip = row![
+        kpi_pill(
             "Net GEX",
             format_net_gex(snapshot.net_gex_1pct),
             net_semantic,
-            density,
-        ));
-    }
-    if cfg.show_header_absolute_gex {
-        kpis.push(kpi_pill(
-            "Abs GEX",
-            format_absolute_gex(snapshot.absolute_gex_1pct),
-            None,
-            density,
-        ));
-    }
-    if cfg.show_header_gamma_flip {
-        kpis.push(kpi_pill(
+        ),
+        kpi_pill(
             "Gamma Flip",
             format_level(snapshot.gamma_flip),
             Some(Semantic::Warning),
-            density,
-        ));
-    }
-    if cfg.show_header_call_wall || (compact_kpi_strip && cfg.show_call_wall) {
-        kpis.push(kpi_pill(
+        ),
+        kpi_pill(
             "Call Wall",
             format_level(snapshot.call_wall),
             Some(Semantic::Success),
-            density,
-        ));
-    }
-    if cfg.show_header_put_wall || (compact_kpi_strip && cfg.show_put_wall) {
-        kpis.push(kpi_pill(
+        ),
+        kpi_pill(
             "Put Wall",
             format_level(snapshot.put_wall),
             Some(Semantic::Danger),
-            density,
-        ));
-    }
+        ),
+    ]
+    .spacing(style::spacing::XS)
+    .width(Length::Fill)
+    .align_y(Alignment::Center);
 
-    if compact_header {
-        return row![
-            row(kpis)
-                .spacing(style::spacing::XS)
-                .align_y(Alignment::Center),
-            space::horizontal(),
-            zoom_controls(),
-        ]
-        .spacing(style::spacing::XS)
-        .align_y(Alignment::Center)
-        .into();
-    }
-
-    let mut badges: Vec<Element<'a, gex::Message>> = Vec::new();
-    if cfg.show_header_freshness {
-        badges.push(status_badge(
-            format!("{freshness_symbol} {freshness_text}"),
+    let (freshness_symbol, freshness_text) = freshness_label(chart.freshness());
+    let freshness_tone = freshness_semantic(chart.freshness());
+    let model_label = if snapshot.model == GexSignModel::CallPutOiProxy {
+        "OI Proxy"
+    } else {
+        "Abs Gamma"
+    };
+    let caption = row![
+        text("Gamma by Strike (Γ, $)")
+            .size(style::text_size::SMALL)
+            .wrapping(iced::widget::text::Wrapping::None)
+            .style(style::secondary_text),
+        space::horizontal(),
+        status_badge(
+            format!("{freshness_symbol} {freshness_text} · {model_label}"),
             freshness_tone,
-        ));
-    }
-    if cfg.show_header_model {
-        badges.push(meta_badge(
-            "Model",
-            if snapshot.model == GexSignModel::CallPutOiProxy {
-                "Estimated · OI Proxy".into()
-            } else {
-                "Absolute Gamma".into()
-            },
-        ));
-    }
-    if cfg.show_header_expiry {
-        badges.push(meta_badge("Expiry", cfg.expiry_filter.to_string()));
-    }
-    badges.push(meta_badge("Provider", snapshot.provider.to_string()));
-    badges.push(meta_badge(
-        "Provenance",
-        snapshot.gamma_provenance.to_string(),
-    ));
-    if let Some(proxy) = &snapshot.proxy {
-        badges.push(meta_badge(
-            "Source",
-            format!("{} QuantWheel proxy", proxy.source_symbol),
-        ));
-        badges.push(meta_badge("Target", proxy.target_symbol.clone()));
-    }
-    if cfg.show_header_snapshot || abnormal {
-        badges.push(meta_badge(
-            "At",
-            snapshot
-                .observed_at
-                .format_utc("%H:%M:%S")
-                .unwrap_or_else(|| "unknown".into()),
-        ));
-    }
-    if abnormal && let Some(error) = chart.error() {
-        badges.push(status_badge(error.to_string(), Semantic::Danger));
-    }
-
-    let kpi_row = row(kpis)
-        .spacing(style::spacing::XS)
-        .align_y(Alignment::Start)
-        .wrap()
-        .vertical_spacing(style::spacing::XS);
-    let badge_row = row(badges)
-        .spacing(style::spacing::XS)
-        .align_y(Alignment::Start)
-        .wrap()
-        .vertical_spacing(style::spacing::XS);
-    let mut content = column![kpi_row, badge_row]
-        .spacing(style::spacing::XS)
-        .width(Length::Fill);
-    if cfg.show_header_derive_flow && snapshot.proxy.is_none() {
-        content = content.push(derive_flow_card(chart.derive_flow()));
-    }
-    row![content.width(Length::Fill), zoom_controls()]
+        ),
+        row![
+            legend_swatch("Calls", Semantic::Success),
+            legend_swatch("Puts", Semantic::Danger),
+        ]
         .spacing(style::spacing::SM)
-        .align_y(Alignment::Start)
+        .align_y(Alignment::Center),
+        zoom_controls(),
+    ]
+    .spacing(style::spacing::SM)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    column![kpi_strip, caption]
+        .spacing(style::spacing::XS)
+        .width(Length::Fill)
         .into()
 }
 
+const STRIKE_AXIS_WIDTH: f32 = 68.0;
+const TABLE_AXIS_HEIGHT: f32 = 18.0;
+const STRIKE_LABEL_SIZE: f32 = 10.5;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct GexTableColumns {
+    strike_bounds: Rectangle,
+    plot_bounds: Rectangle,
     put_bounds: Rectangle,
     zero_x: f32,
     call_bounds: Rectangle,
-    strike_bounds: Rectangle,
-    net_bounds: Option<Rectangle>,
-    abs_bounds: Option<Rectangle>,
-    level_bounds: Rectangle,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1504,19 +1517,23 @@ struct GexTableMetrics {
 
 fn table_metrics(height: f32, visible_count: usize) -> GexTableMetrics {
     let height = height.max(1.0);
-    let header_height = 22.0_f32.min(height * 0.25);
-    let available_height = (height - header_height).max(0.0);
+    let axis_height = if height > TABLE_AXIS_HEIGHT * 2.0 {
+        TABLE_AXIS_HEIGHT
+    } else {
+        0.0
+    };
+    let table_bottom = (height - axis_height).max(0.0);
     let row_height = if visible_count == 0 {
         0.0
     } else {
-        (available_height / visible_count as f32).max(1.0)
+        (table_bottom / visible_count as f32).max(1.0)
     };
     GexTableMetrics {
-        header_height,
+        header_height: 0.0,
         row_height,
-        bar_height: (row_height * 0.38).clamp(2.0, 16.0),
-        text_size: (7.0 + row_height * 0.08).clamp(7.0, 11.0),
-        table_bottom: height,
+        bar_height: (row_height * 0.42).clamp(2.0, 14.0),
+        text_size: STRIKE_LABEL_SIZE,
+        table_bottom,
     }
 }
 
@@ -1547,41 +1564,18 @@ fn strike_row_draws_text(
     !(row_height < 12.0 && is_near_key_row)
 }
 
-fn table_columns(width: f32, density: GexLayoutDensity) -> GexTableColumns {
-    let usable = (width - 10.0).max(120.0);
-    let (bars, strike, net, abs) = match density {
-        GexLayoutDensity::Full => (0.42, 0.13, 0.13, 0.13),
-        GexLayoutDensity::Compact => (0.50, 0.16, 0.15, 0.0),
-        GexLayoutDensity::Minimal => (0.60, 0.20, 0.0, 0.0),
-    };
-    let bar_width = usable * bars;
-    let half = bar_width * 0.5;
-    let strike_x = bar_width;
-    let strike_width = usable * strike;
-    let net_width = usable * net;
-    let abs_width = usable * abs;
-    let level_x = strike_x + strike_width + net_width + abs_width;
+fn table_columns(width: f32, _density: GexLayoutDensity) -> GexTableColumns {
+    let width = width.max(STRIKE_AXIS_WIDTH + 64.0);
+    let plot_x = STRIKE_AXIS_WIDTH;
+    let plot_width = (width - plot_x - 4.0).max(48.0);
+    let half = plot_width * 0.5;
+    let zero_x = plot_x + half;
     GexTableColumns {
-        put_bounds: Rectangle::new(Point::ORIGIN, Size::new(half, 0.0)),
-        zero_x: half,
-        call_bounds: Rectangle::new(Point::new(half, 0.0), Size::new(half, 0.0)),
-        strike_bounds: Rectangle::new(Point::new(strike_x, 0.0), Size::new(strike_width, 0.0)),
-        net_bounds: (net > 0.0).then(|| {
-            Rectangle::new(
-                Point::new(strike_x + strike_width, 0.0),
-                Size::new(net_width, 0.0),
-            )
-        }),
-        abs_bounds: (abs > 0.0).then(|| {
-            Rectangle::new(
-                Point::new(strike_x + strike_width + net_width, 0.0),
-                Size::new(abs_width, 0.0),
-            )
-        }),
-        level_bounds: Rectangle::new(
-            Point::new(level_x, 0.0),
-            Size::new((usable - level_x).max(30.0), 0.0),
-        ),
+        strike_bounds: Rectangle::new(Point::ORIGIN, Size::new(STRIKE_AXIS_WIDTH, 0.0)),
+        plot_bounds: Rectangle::new(Point::new(plot_x, 0.0), Size::new(plot_width, 0.0)),
+        put_bounds: Rectangle::new(Point::new(plot_x, 0.0), Size::new(half, 0.0)),
+        zero_x,
+        call_bounds: Rectangle::new(Point::new(zero_x, 0.0), Size::new(half, 0.0)),
     }
 }
 
@@ -1641,11 +1635,6 @@ impl canvas::Program<gex::Message> for GexProfileTable<'_> {
                 .filter(|index| *index < self.strikes.len())
                 .map(|visual| self.strikes.len() - 1 - visual)
         });
-        let spot_y = self
-            .config
-            .show_current_price
-            .then(|| reference_y_for_price(self.snapshot.source_spot, self.strikes, &row_centers))
-            .flatten();
         let spot_row = self
             .config
             .show_current_price
@@ -1656,13 +1645,13 @@ impl canvas::Program<gex::Message> for GexProfileTable<'_> {
             .iter()
             .enumerate()
             .map(|(index, strike)| {
-                self.snapshot.call_wall == Some(strike.strike)
-                    || self.snapshot.put_wall == Some(strike.strike)
+                (self.config.show_call_wall && self.snapshot.call_wall == Some(strike.strike))
+                    || (self.config.show_put_wall && self.snapshot.put_wall == Some(strike.strike))
                     || spot_row == Some(index)
             })
             .collect::<Vec<_>>();
         let label_stride = strike_label_stride(&metrics);
-        let table_width = columns.level_bounds.x + columns.level_bounds.width;
+        let table_width = bounds.width;
         let hairline_color =
             tokens
                 .border_subtle
@@ -1671,8 +1660,9 @@ impl canvas::Program<gex::Message> for GexProfileTable<'_> {
         for (index, strike) in self.strikes.iter().enumerate() {
             let y = row_centers[index];
             let top = y - metrics.row_height * 0.5;
-            let is_call = self.snapshot.call_wall == Some(strike.strike);
-            let is_put = self.snapshot.put_wall == Some(strike.strike);
+            let is_call =
+                self.config.show_call_wall && self.snapshot.call_wall == Some(strike.strike);
+            let is_put = self.config.show_put_wall && self.snapshot.put_wall == Some(strike.strike);
             let is_spot = spot_row == Some(index);
             let fill = if is_spot {
                 Some(tokens.accent_subtle.scale_alpha(0.7))
@@ -1721,27 +1711,8 @@ impl canvas::Program<gex::Message> for GexProfileTable<'_> {
             }
         }
 
-        if let Some(y) = spot_y {
-            let dash = canvas::Stroke {
-                line_dash: canvas::LineDash {
-                    segments: &[4.0, 4.0],
-                    offset: 0,
-                },
-                ..canvas::Stroke::default()
-                    .with_color(tokens.accent)
-                    .with_width(1.0)
-            };
-            frame.stroke(
-                &canvas::Path::line(Point::new(0.0, y), Point::new(table_width, y)),
-                dash,
-            );
-        }
-
-        draw_table_header(&mut frame, &columns, max_gex, &tokens);
-        for (index, strike) in self.strikes.iter().enumerate().rev() {
+        for (index, strike) in self.strikes.iter().enumerate() {
             let y = row_centers[index];
-            let is_call = self.snapshot.call_wall == Some(strike.strike);
-            let is_put = self.snapshot.put_wall == Some(strike.strike);
             let is_near_key_row = (index > 0 && key_rows[index - 1])
                 || (index + 1 < key_rows.len() && key_rows[index + 1]);
             let draw_text = strike_row_draws_text(
@@ -1758,19 +1729,32 @@ impl canvas::Program<gex::Message> for GexProfileTable<'_> {
                 y,
                 &metrics,
                 max_gex,
-                self.density,
-                is_call,
-                is_put,
+                key_rows[index],
                 draw_text,
                 self.snapshot.model == GexSignModel::AbsoluteGamma,
                 &tokens,
             );
         }
+        let (zero_start, zero_end) = zero_line_points(&columns, &metrics);
+        frame.stroke(
+            &canvas::Path::line(zero_start, zero_end),
+            canvas::Stroke::default()
+                .with_color(tokens.border_default)
+                .with_width(1.0),
+        );
         draw_references(
             &mut frame,
             &columns,
             self.strikes,
             &row_centers,
+            self.config
+                .show_call_wall
+                .then_some(self.snapshot.call_wall)
+                .flatten(),
+            self.config
+                .show_put_wall
+                .then_some(self.snapshot.put_wall)
+                .flatten(),
             self.config
                 .show_current_price
                 .then_some(self.snapshot.source_spot),
@@ -1778,21 +1762,24 @@ impl canvas::Program<gex::Message> for GexProfileTable<'_> {
                 .show_gamma_flip
                 .then_some(self.snapshot.gamma_flip)
                 .flatten(),
-            self.density,
-            metrics.bar_height.clamp(2.0, 4.0),
+            metrics.table_bottom,
             &tokens,
         );
-        frame.fill_rectangle(
-            Point::new(0.0, metrics.header_height),
-            Size::new(bounds.width, 1.0),
-            tokens.border_default,
-        );
-        let (zero_start, zero_end) = zero_line_points(&columns, &metrics);
-        frame.stroke(
-            &canvas::Path::line(zero_start, zero_end),
-            canvas::Stroke::default()
-                .with_color(tokens.border_default)
-                .with_width(1.0),
+        let axis_height = (bounds.height - metrics.table_bottom).max(0.0);
+        if axis_height >= 8.0 {
+            frame.fill_rectangle(
+                Point::new(0.0, metrics.table_bottom),
+                Size::new(bounds.width, 1.0),
+                tokens.border_subtle,
+            );
+        }
+        draw_axis_scale(
+            &mut frame,
+            &columns,
+            metrics.table_bottom,
+            bounds.height,
+            max_gex,
+            &tokens,
         );
         let table = frame.into_geometry();
         if let (Some(index), Some(point)) = (hovered, cursor.position_in(bounds)) {
@@ -1821,20 +1808,27 @@ fn zero_line_points(columns: &GexTableColumns, metrics: &GexTableMetrics) -> (Po
     )
 }
 
-fn draw_table_header(
+fn draw_axis_scale(
     frame: &mut canvas::Frame,
     columns: &GexTableColumns,
+    table_bottom: f32,
+    height: f32,
     max_gex: f64,
     tokens: &style::UiTokens,
 ) {
-    let header_color = style::readable_text_on(tokens.panel_bg, tokens.text_secondary, 4.5);
+    let axis_height = (height - table_bottom).max(0.0);
+    if axis_height < 8.0 {
+        return;
+    }
+    let y = table_bottom + axis_height * 0.5;
+    let center_color = style::readable_text_on(tokens.panel_bg, tokens.text_secondary, 4.5);
     let muted_color = style::readable_text_on(tokens.panel_bg, tokens.text_muted, 4.5);
     let (negative_x, zero_x, positive_x) = scale_label_positions(columns);
     draw_text_at(
         frame,
         &format!("-{}", compact_abs(max_gex)),
         negative_x,
-        11.0,
+        y,
         9.0,
         muted_color,
         iced::alignment::Horizontal::Left,
@@ -1843,28 +1837,20 @@ fn draw_table_header(
         frame,
         "0",
         zero_x,
-        11.0,
-        11.0,
-        header_color,
+        y,
+        9.0,
+        center_color,
         iced::alignment::Horizontal::Center,
     );
     draw_text_at(
         frame,
         &format!("+{}", compact_abs(max_gex)),
         positive_x,
-        11.0,
+        y,
         9.0,
         muted_color,
         iced::alignment::Horizontal::Right,
     );
-    draw_cell_text(frame, "Strike", columns.strike_bounds, 11.0, muted_color);
-    if let Some(bounds) = columns.net_bounds {
-        draw_cell_text(frame, "Net", bounds, 11.0, muted_color);
-    }
-    if let Some(bounds) = columns.abs_bounds {
-        draw_cell_text(frame, "Abs", bounds, 11.0, muted_color);
-    }
-    draw_cell_text(frame, "Level", columns.level_bounds, 11.0, muted_color);
 }
 
 fn scale_label_positions(columns: &GexTableColumns) -> (f32, f32, f32) {
@@ -1890,17 +1876,6 @@ fn nearest_strike_row(price: f64, strikes: &[GexStrike]) -> Option<usize> {
         .map(|(index, _)| index)
 }
 
-fn signed_exposure_color(value: f64, tokens: &style::UiTokens) -> Color {
-    let preferred = if value > 0.0 {
-        tokens.positive
-    } else if value < 0.0 {
-        tokens.negative
-    } else {
-        tokens.text_secondary
-    };
-    style::readable_text_on(tokens.panel_bg, preferred, 4.5)
-}
-
 fn draw_strike_row(
     frame: &mut canvas::Frame,
     columns: &GexTableColumns,
@@ -1908,9 +1883,7 @@ fn draw_strike_row(
     y: f32,
     metrics: &GexTableMetrics,
     max_gex: f64,
-    density: GexLayoutDensity,
-    call_wall: bool,
-    put_wall: bool,
+    is_key_row: bool,
     draw_text: bool,
     absolute_mode: bool,
     tokens: &style::UiTokens,
@@ -1975,57 +1948,15 @@ fn draw_strike_row(
     }
     let text_color = style::readable_text_on(tokens.panel_bg, tokens.text_primary, 4.5);
     let muted_color = style::readable_text_on(tokens.panel_bg, tokens.text_secondary, 4.5);
-    draw_cell_text_sized(
+    draw_text_at(
         frame,
         &format!("{:.2}", strike.strike),
-        columns.strike_bounds,
+        columns.strike_bounds.x + columns.strike_bounds.width - 6.0,
         y,
         metrics.text_size,
-        text_color,
+        if is_key_row { text_color } else { muted_color },
+        iced::alignment::Horizontal::Right,
     );
-    if let Some(bounds) = columns.net_bounds {
-        draw_cell_text_sized(
-            frame,
-            &format_exposure(strike.net_gex_1pct),
-            bounds,
-            y,
-            metrics.text_size,
-            signed_exposure_color(strike.net_gex_1pct, tokens),
-        );
-    }
-    if let Some(bounds) = columns.abs_bounds {
-        draw_cell_text_sized(
-            frame,
-            &format_exposure(strike.absolute_gamma_1pct),
-            bounds,
-            y,
-            metrics.text_size,
-            muted_color,
-        );
-    }
-    if call_wall || put_wall {
-        let (level, color) = match (call_wall, put_wall) {
-            (true, true) => (
-                if density == GexLayoutDensity::Minimal {
-                    "CW/PW"
-                } else {
-                    "CW / PW"
-                },
-                text_color,
-            ),
-            (true, false) => ("CW", signed_exposure_color(1.0, tokens)),
-            (false, true) => ("PW", signed_exposure_color(-1.0, tokens)),
-            (false, false) => ("", text_color),
-        };
-        draw_cell_text_sized(
-            frame,
-            level,
-            columns.level_bounds,
-            y,
-            metrics.text_size,
-            color,
-        );
-    }
 }
 
 fn reference_y_for_price(
@@ -2052,124 +1983,191 @@ fn reference_y_for_price(
     }
 }
 
+#[derive(Debug, Clone)]
+struct ReferenceLabel {
+    anchor_y: f32,
+    y: f32,
+    label: String,
+    color: Color,
+    background: Color,
+}
+
+const REFERENCE_LABEL_GAP: f32 = 12.0;
+
+fn resolve_reference_labels(labels: &mut [ReferenceLabel], top: f32, bottom: f32) {
+    let count = labels.len();
+    if count == 0 {
+        return;
+    }
+    labels.sort_by(|left, right| left.anchor_y.total_cmp(&right.anchor_y));
+    let min_y = top + 8.0;
+    let max_y = (bottom - 8.0).max(min_y);
+    let gap = if count > 1 {
+        ((max_y - min_y) / (count - 1) as f32).min(REFERENCE_LABEL_GAP)
+    } else {
+        0.0
+    };
+    for label in labels.iter_mut() {
+        label.y = label.anchor_y;
+    }
+    for index in 1..count {
+        labels[index].y = labels[index].y.max(labels[index - 1].y + gap);
+    }
+    if labels[count - 1].y > max_y {
+        labels[count - 1].y = max_y;
+        for index in (0..count - 1).rev() {
+            labels[index].y = labels[index].y.min(labels[index + 1].y - gap);
+        }
+    }
+    if labels[0].y < min_y {
+        labels[0].y = min_y;
+        for index in 1..count {
+            labels[index].y = labels[index].y.max(labels[index - 1].y + gap);
+        }
+    }
+}
+
 fn draw_references(
     frame: &mut canvas::Frame,
     columns: &GexTableColumns,
     strikes: &[GexStrike],
     centers: &[f32],
+    call_wall: Option<f64>,
+    put_wall: Option<f64>,
     spot: Option<f64>,
     flip: Option<f64>,
-    density: GexLayoutDensity,
-    band_height: f32,
+    table_bottom: f32,
     tokens: &style::UiTokens,
 ) {
+    let plot_left = columns.plot_bounds.x;
+    let plot_right = columns.plot_bounds.x + columns.plot_bounds.width;
     let spot_y = spot.and_then(|price| reference_y_for_price(price, strikes, centers));
     let flip_y = flip.and_then(|price| reference_y_for_price(price, strikes, centers));
-    if let (Some(sy), Some(fy), Some(spot), Some(flip)) = (spot_y, flip_y, spot, flip)
-        && (sy - fy).abs() < 9.0
-    {
-        let label = if density == GexLayoutDensity::Minimal {
-            format!("S {spot:.2} / GF {flip:.2}")
-        } else {
-            format!("Spot {spot:.2} / GF {flip:.2}")
-        };
-        draw_reference_band(
-            frame,
-            columns,
-            fy,
-            &label,
-            tokens.highlight,
-            band_height,
-            tokens,
-        );
-        return;
-    }
-    if let (Some(y), Some(price)) = (spot_y, spot) {
-        let label = format!(
-            "{} {:.2}",
-            if density == GexLayoutDensity::Minimal {
-                "S"
-            } else {
-                "Spot"
+    let call_y = call_wall.and_then(|price| reference_y_for_price(price, strikes, centers));
+    let put_y = put_wall.and_then(|price| reference_y_for_price(price, strikes, centers));
+
+    if let Some(y) = spot_y {
+        frame.stroke(
+            &canvas::Path::line(Point::new(plot_left, y), Point::new(plot_right, y)),
+            canvas::Stroke {
+                line_dash: canvas::LineDash {
+                    segments: &[3.0, 3.0],
+                    offset: 0,
+                },
+                ..canvas::Stroke::default()
+                    .with_color(tokens.accent.scale_alpha(0.8))
+                    .with_width(1.0)
             },
-            price
         );
-        draw_reference_text(
-            frame,
-            columns,
+    }
+    if let Some(y) = flip_y {
+        frame.stroke(
+            &canvas::Path::line(Point::new(plot_left, y), Point::new(plot_right, y)),
+            canvas::Stroke {
+                line_dash: canvas::LineDash {
+                    segments: &[6.0, 4.0],
+                    offset: 0,
+                },
+                ..canvas::Stroke::default()
+                    .with_color(tokens.highlight)
+                    .with_width(1.2)
+            },
+        );
+    }
+
+    let mut labels = Vec::new();
+    if let Some(y) = call_y {
+        labels.push(ReferenceLabel {
+            anchor_y: y,
             y,
-            &label,
-            style::readable_text_on(tokens.panel_bg, tokens.accent, 4.5),
-            tokens,
-        );
+            label: "CW".to_owned(),
+            color: tokens.positive,
+            background: opaque_color(tokens.positive_subtle),
+        });
+    }
+    if let Some(y) = put_y {
+        labels.push(ReferenceLabel {
+            anchor_y: y,
+            y,
+            label: "PW".to_owned(),
+            color: tokens.negative,
+            background: opaque_color(tokens.negative_subtle),
+        });
+    }
+    if let Some(y) = spot_y {
+        labels.push(ReferenceLabel {
+            anchor_y: y,
+            y,
+            label: "Spot".to_owned(),
+            color: tokens.accent,
+            background: opaque_color(tokens.accent_subtle),
+        });
     }
     if let (Some(y), Some(price)) = (flip_y, flip) {
-        draw_reference_band(
-            frame,
-            columns,
+        labels.push(ReferenceLabel {
+            anchor_y: y,
             y,
-            &format!("GF {price:.2}"),
-            tokens.highlight,
-            band_height,
-            tokens,
-        );
+            label: format!("Flip {price:.2}"),
+            color: tokens.highlight,
+            background: opaque_color(tokens.highlight_subtle),
+        });
     }
+    resolve_reference_labels(&mut labels, 0.0, table_bottom);
+    draw_reference_labels(frame, columns, &labels);
 }
 
-fn draw_reference_band(
+fn draw_reference_labels(
     frame: &mut canvas::Frame,
     columns: &GexTableColumns,
-    y: f32,
-    label: &str,
-    color: Color,
-    band_height: f32,
-    tokens: &style::UiTokens,
-) {
-    let width = columns.call_bounds.x + columns.call_bounds.width;
-    frame.fill(
-        &canvas::Path::rectangle(
-            Point::new(0.0, y - band_height * 0.5),
-            Size::new(width, band_height),
-        ),
-        color.scale_alpha(0.22),
-    );
-    frame.stroke(
-        &canvas::Path::line(Point::new(0.0, y), Point::new(width, y)),
-        canvas::Stroke::default()
-            .with_color(color.scale_alpha(0.8))
-            .with_width(0.8),
-    );
-    draw_reference_text(
-        frame,
-        columns,
-        y,
-        label,
-        style::readable_text_on(tokens.panel_bg, color, 4.5),
-        tokens,
-    );
-}
-
-fn draw_reference_text(
-    frame: &mut canvas::Frame,
-    columns: &GexTableColumns,
-    y: f32,
-    label: &str,
-    text_color: Color,
-    tokens: &style::UiTokens,
+    labels: &[ReferenceLabel],
 ) {
     const TEXT_SIZE: f32 = 9.0;
     const CHAR_ADVANCE: f32 = 0.62;
-    let pill_height = TEXT_SIZE + 5.0;
-    let text_width = label.chars().count() as f32 * TEXT_SIZE * CHAR_ADVANCE + 8.0;
-    let pill_width = text_width.min(columns.level_bounds.width.max(1.0));
-    let center_x = columns.level_bounds.x + columns.level_bounds.width * 0.5;
-    let pill_size = Size::new(pill_width, pill_height);
-    let pill_position = Point::new(center_x - pill_width * 0.5, y - pill_height * 0.5);
-    frame.fill(
-        &canvas::Path::rounded_rectangle(pill_position, pill_size, (pill_height * 0.5).into()),
-        opaque_color(tokens.panel_bg),
-    );
-    draw_cell_text(frame, label, columns.level_bounds, y, text_color);
+    const PILL_PADDING: f32 = 6.0;
+    let plot_left = columns.plot_bounds.x;
+    let plot_right = columns.plot_bounds.x + columns.plot_bounds.width;
+    let right_x = plot_right - 4.0;
+    for label in labels {
+        let text_width = label.label.chars().count() as f32 * TEXT_SIZE * CHAR_ADVANCE;
+        let pill_width =
+            (text_width + PILL_PADDING * 2.0).min((right_x - plot_left - 2.0).max(1.0));
+        let pill_height = TEXT_SIZE + 5.0;
+        let x = (right_x - pill_width).max(plot_left + 2.0);
+        let position = Point::new(x, label.y - pill_height * 0.5);
+        let size = Size::new(pill_width, pill_height);
+        let background = opaque_color(label.background);
+        frame.fill(
+            &canvas::Path::rounded_rectangle(position, size, (pill_height * 0.5).into()),
+            background,
+        );
+        frame.stroke(
+            &canvas::Path::rounded_rectangle(position, size, (pill_height * 0.5).into()),
+            canvas::Stroke::default()
+                .with_color(label.color.scale_alpha(0.65))
+                .with_width(1.0),
+        );
+        let text_color = style::readable_text_on(background, label.color, 4.5);
+        draw_text_at(
+            frame,
+            &label.label,
+            (x + pill_width - PILL_PADDING).max(x + 2.0),
+            label.y,
+            TEXT_SIZE,
+            text_color,
+            iced::alignment::Horizontal::Right,
+        );
+        if (label.y - label.anchor_y).abs() > 1.0 {
+            frame.stroke(
+                &canvas::Path::line(
+                    Point::new(plot_right - 2.0, label.anchor_y),
+                    Point::new(plot_right - 2.0, label.y),
+                ),
+                canvas::Stroke::default()
+                    .with_color(label.color.scale_alpha(0.55))
+                    .with_width(1.0),
+            );
+        }
+    }
 }
 
 fn hover_bounds(cursor: Point, tooltip: Size, chart: Size) -> Rectangle {
@@ -2314,29 +2312,6 @@ fn opaque_color(color: Color) -> Color {
     Color { a: 1.0, ..color }
 }
 
-fn draw_cell_text(frame: &mut canvas::Frame, value: &str, bounds: Rectangle, y: f32, color: Color) {
-    draw_cell_text_sized(frame, value, bounds, y, 9.0, color);
-}
-
-fn draw_cell_text_sized(
-    frame: &mut canvas::Frame,
-    value: &str,
-    bounds: Rectangle,
-    y: f32,
-    size: f32,
-    color: Color,
-) {
-    draw_text_at(
-        frame,
-        value,
-        bounds.x + bounds.width * 0.5,
-        y,
-        size,
-        color,
-        iced::alignment::Horizontal::Center,
-    );
-}
-
 fn draw_text_at(
     frame: &mut canvas::Frame,
     value: &str,
@@ -2409,37 +2384,49 @@ mod tests {
     }
 
     #[test]
-    fn shared_columns_define_header_rows_and_zero() {
+    fn shared_columns_define_axis_and_zero() {
         for density in [
             GexLayoutDensity::Full,
             GexLayoutDensity::Compact,
             GexLayoutDensity::Minimal,
         ] {
             let columns = table_columns(800.0, density);
-            assert_eq!(columns.zero_x, columns.put_bounds.width);
+            assert_eq!(columns.strike_bounds.width, STRIKE_AXIS_WIDTH);
+            assert_eq!(columns.plot_bounds.x, STRIKE_AXIS_WIDTH);
+            assert_eq!(
+                columns.put_bounds.x + columns.put_bounds.width,
+                columns.zero_x
+            );
             assert_eq!(columns.zero_x, columns.call_bounds.x);
-            let (_, label_zero, _) = scale_label_positions(&columns);
+            assert_eq!(
+                columns.zero_x,
+                columns.plot_bounds.x + columns.plot_bounds.width * 0.5
+            );
+            let (negative_x, label_zero, positive_x) = scale_label_positions(&columns);
+            assert!(negative_x >= columns.plot_bounds.x);
             assert_eq!(label_zero, columns.zero_x);
+            assert!(positive_x <= columns.plot_bounds.x + columns.plot_bounds.width);
             let metrics = table_metrics(500.0, 20);
             let (start, end) = zero_line_points(&columns, &metrics);
             assert_eq!(start.x, columns.zero_x);
             assert_eq!(end.x, columns.zero_x);
             assert_eq!(start.y, metrics.header_height);
-            assert_eq!(end.y, 500.0);
+            assert_eq!(end.y, metrics.table_bottom);
+            assert_eq!(end.y, 500.0 - TABLE_AXIS_HEIGHT);
         }
     }
 
     #[test]
-    fn responsive_columns_are_explicit() {
+    fn responsive_columns_keep_strike_axis_and_plot() {
         let full = table_columns(800.0, GexLayoutDensity::Full);
-        assert!(full.net_bounds.is_some());
-        assert!(full.abs_bounds.is_some());
+        assert_eq!(full.strike_bounds.width, STRIKE_AXIS_WIDTH);
+        assert!(full.plot_bounds.width >= 48.0);
         let compact = table_columns(600.0, GexLayoutDensity::Compact);
-        assert!(compact.net_bounds.is_some());
-        assert!(compact.abs_bounds.is_none());
-        let minimal = table_columns(400.0, GexLayoutDensity::Minimal);
-        assert!(minimal.net_bounds.is_none());
-        assert!(minimal.abs_bounds.is_none());
+        assert_eq!(compact.put_bounds.width, compact.call_bounds.width);
+        let minimal = table_columns(40.0, GexLayoutDensity::Minimal);
+        assert_eq!(minimal.strike_bounds.x, 0.0);
+        assert_eq!(minimal.plot_bounds.x, STRIKE_AXIS_WIDTH);
+        assert!(minimal.plot_bounds.width >= 48.0);
     }
 
     #[test]
@@ -2474,13 +2461,17 @@ mod tests {
     fn metrics_fill_height_and_resize_rows() {
         let normal = table_metrics(500.0, 20);
         let fullscreen = table_metrics(1_000.0, 20);
-        assert_eq!(normal.table_bottom, 500.0);
-        assert_eq!(fullscreen.table_bottom, 1_000.0);
+        assert_eq!(normal.header_height, 0.0);
+        assert_eq!(normal.table_bottom, 500.0 - TABLE_AXIS_HEIGHT);
+        assert_eq!(fullscreen.table_bottom, 1_000.0 - TABLE_AXIS_HEIGHT);
         assert!(fullscreen.row_height > normal.row_height);
         assert!(
             (normal.header_height + normal.row_height * 20.0 - normal.table_bottom).abs()
                 < f32::EPSILON
         );
+        let tiny = table_metrics(24.0, 4);
+        assert_eq!(tiny.table_bottom, 24.0);
+        assert_eq!(tiny.row_height, 6.0);
     }
 
     #[test]
@@ -2512,31 +2503,43 @@ mod tests {
     }
 
     #[test]
-    fn height_aware_layout_collapses_analytics_and_header() {
+    fn height_aware_layout_collapses_analytics() {
         let compact = GexViewLayout::for_size(Size::new(800.0, 300.0));
         assert_eq!(compact.density, GexLayoutDensity::Full);
         assert!(!compact.show_analytics);
-        assert!(!compact.compact_header);
 
-        let regular = GexViewLayout::for_size(Size::new(800.0, 500.0));
+        let regular = GexViewLayout::for_size(Size::new(800.0, ANALYTICS_MIN_HEIGHT));
         assert_eq!(regular.density, GexLayoutDensity::Full);
         assert!(regular.show_analytics);
-        assert!(!regular.compact_header);
 
         let ultra = GexViewLayout::for_size(Size::new(300.0, 220.0));
         assert_eq!(ultra.density, GexLayoutDensity::Minimal);
         assert!(!ultra.show_analytics);
-        assert!(ultra.compact_header);
 
-        assert!(!GexViewLayout::for_size(Size::new(800.0, 399.9)).show_analytics);
-        assert!(GexViewLayout::for_size(Size::new(800.0, 400.0)).show_analytics);
-        assert!(!GexViewLayout::for_size(Size::new(600.0, 539.9)).show_analytics);
-        assert!(GexViewLayout::for_size(Size::new(600.0, 540.0)).show_analytics);
-        assert!(!GexViewLayout::for_size(Size::new(400.0, 679.9)).show_analytics);
-        assert!(GexViewLayout::for_size(Size::new(400.0, 680.0)).show_analytics);
-        assert!(!GexViewLayout::for_size(Size::new(500.0, 475.0)).show_analytics);
-        assert!(!GexViewLayout::for_size(Size::new(800.0, 260.0)).compact_header);
-        assert!(GexViewLayout::for_size(Size::new(800.0, 259.9)).compact_header);
+        let compact_width = GexViewLayout::for_size(Size::new(600.0, ANALYTICS_MIN_HEIGHT));
+        assert_eq!(compact_width.density, GexLayoutDensity::Compact);
+        assert!(compact_width.show_analytics);
+
+        assert!(
+            !GexViewLayout::for_size(Size::new(800.0, ANALYTICS_MIN_HEIGHT - 0.1)).show_analytics
+        );
+        assert!(GexViewLayout::for_size(Size::new(800.0, ANALYTICS_MIN_HEIGHT)).show_analytics);
+        assert_eq!(
+            GexViewLayout::for_size(Size::new(720.0, 300.0)).density,
+            GexLayoutDensity::Full
+        );
+        assert_eq!(
+            GexViewLayout::for_size(Size::new(719.9, 300.0)).density,
+            GexLayoutDensity::Compact
+        );
+        assert_eq!(
+            GexViewLayout::for_size(Size::new(520.0, 300.0)).density,
+            GexLayoutDensity::Compact
+        );
+        assert_eq!(
+            GexViewLayout::for_size(Size::new(519.9, 300.0)).density,
+            GexLayoutDensity::Minimal
+        );
     }
 
     #[test]
@@ -2584,5 +2587,33 @@ mod tests {
             None,
             roomy.row_height
         ));
+    }
+
+    fn reference_label(anchor_y: f32, label: &str) -> ReferenceLabel {
+        ReferenceLabel {
+            anchor_y,
+            y: anchor_y,
+            label: label.to_owned(),
+            color: Color::WHITE,
+            background: Color::BLACK,
+        }
+    }
+
+    #[test]
+    fn reference_labels_do_not_overlap() {
+        let mut labels = vec![
+            reference_label(20.0, "CW"),
+            reference_label(20.0, "PW"),
+            reference_label(22.0, "Spot"),
+            reference_label(60.0, "Flip 100.00"),
+        ];
+        resolve_reference_labels(&mut labels, 0.0, 120.0);
+        let mut ys = labels.iter().map(|label| label.y).collect::<Vec<_>>();
+        ys.sort_by(f32::total_cmp);
+        for pair in ys.windows(2) {
+            assert!(pair[1] - pair[0] >= REFERENCE_LABEL_GAP - 0.01);
+        }
+        assert!(ys.first().is_some_and(|y| *y >= 0.0));
+        assert!(ys.last().is_some_and(|y| *y <= 120.0));
     }
 }

@@ -1,4 +1,5 @@
 mod reaction;
+#[allow(dead_code)]
 mod visual;
 use visual::Icon as NewsIcon;
 
@@ -790,12 +791,12 @@ impl NewsTracker {
             body = body.push(self.detail(article).height(Length::Fill));
         } else {
             let search = row![
-                container(visual::icon(NewsIcon::Search, 16))
-                    .height(if compact { 28.0 } else { 32.0 })
+                container(visual::icon(NewsIcon::Search, 14))
+                    .height(26)
                     .align_y(iced::Alignment::Center),
                 text_input("Search headlines or topics", &self.config.search)
                     .on_input(Message::Search)
-                    .padding([style::spacing::XS, style::spacing::SM])
+                    .padding([2.0, style::spacing::SM])
                     .style(text_input_style),
                 visual::action(
                     NewsIcon::Filter,
@@ -934,19 +935,15 @@ impl NewsTracker {
             if self.config.sort_by_impact {
                 visible.sort_by(|a, b| b.impact.cmp(&a.impact).then(b.published.cmp(&a.published)));
             }
-            let mut event_sources: HashMap<String, HashSet<&str>> = HashMap::new();
-            for article in &self.articles {
-                event_sources
-                    .entry(event_key(&article.title))
-                    .or_default()
-                    .insert(&article.source);
-            }
             let mut titles = HashSet::new();
             visible.retain(|a| titles.insert(event_key(&a.title)));
+            let show_source = width >= 420.0;
+            let show_time = width >= 340.0;
             let mut info = row![
                 text(format!(
-                    "{} events | Local time | Relevance 0-100",
-                    visible.len()
+                    "{} events | Local time | Relevance \u{2265} {}",
+                    visible.len(),
+                    self.config.min_impact
                 ))
                 .size(style::text_size::SMALL)
                 .style(style::muted_text)
@@ -962,12 +959,9 @@ impl NewsTracker {
                 ));
             }
             body = body.push(info);
-            let mut tape = column![].spacing(if compact {
-                style::spacing::XXS
-            } else {
-                style::spacing::XS
-            });
+            let mut tape = column![].spacing(0);
             let count = visible.len();
+            let row_padding_y = if self.config.comfortable { 9.0 } else { 5.0 };
             for article in visible {
                 let timestamp = chrono::DateTime::from_timestamp(article.published, 0)
                     .map(|t| {
@@ -976,30 +970,6 @@ impl NewsTracker {
                             .to_string()
                     })
                     .unwrap_or_default();
-                let related = event_sources
-                    .get(&event_key(&article.title))
-                    .map_or(1, HashSet::len);
-                let tag = if self.stale(article) {
-                    "STALE"
-                } else if evidence(&article.title) == "Unconfirmed" {
-                    "RUMOR"
-                } else {
-                    ""
-                };
-                let mut badges = row![
-                    badge(article.source.clone(), BadgeKind::Source),
-                    badge(article.category.clone(), BadgeKind::Category)
-                ]
-                .spacing(5);
-                for asset in &article.assets {
-                    badges = badges.push(badge(asset.clone(), BadgeKind::Asset));
-                }
-                if related > 1 {
-                    badges = badges.push(badge(format!("{related} sources"), BadgeKind::Neutral));
-                }
-                if !tag.is_empty() {
-                    badges = badges.push(badge(tag.to_string(), BadgeKind::Warning));
-                }
                 let request = Self::feed_request(article);
                 let snapshot = self
                     .feed_reactions
@@ -1007,90 +977,91 @@ impl NewsTracker {
                     .and_then(|result| result.as_ref().ok())
                     .map(Box::as_ref)
                     .or_else(|| self.reaction_history.get(&article.url));
-                if let Some(snapshot) = snapshot
-                    && let Some(summary) = reaction::summary(snapshot)
-                {
-                    let value = [1, 0, 2]
-                        .into_iter()
-                        .find_map(|index| match snapshot.response.readings[index] {
-                            data::news::reaction::Reading::Observed(value) => Some(value),
-                            _ => None,
-                        })
-                        .unwrap_or(0.0);
-                    badges = badges.push(badge(
-                        format!(
-                            "{summary}{}",
-                            if article.assets.contains(&snapshot.asset) {
-                                ""
-                            } else {
-                                " · market"
+                let (pill_label, pill_value) = match snapshot {
+                    Some(snapshot) => {
+                        let value = [1, 0, 2].into_iter().find_map(|index| {
+                            match snapshot.response.readings[index] {
+                                data::news::reaction::Reading::Observed(value) => Some(value),
+                                _ => None,
                             }
-                        ),
-                        BadgeKind::Response(value),
-                    ));
-                } else {
-                    let state = if self
-                        .feed_reactions
-                        .get(&request)
-                        .is_some_and(Result::is_err)
-                    {
-                        "unavailable"
-                    } else if snapshot.is_some() {
-                        "+5m pending"
-                    } else if self.paused {
-                        "paused"
-                    } else {
-                        "loading"
-                    };
-                    badges = badges.push(badge(
-                        format!("{} · price {state}", request.asset),
-                        BadgeKind::Neutral,
-                    ));
-                }
+                        });
+                        let label = reaction::summary(snapshot).map_or_else(
+                            || format!("{} \u{2014}", snapshot.asset),
+                            |summary| {
+                                let mut parts = summary.split_whitespace();
+                                match (parts.next(), parts.next(), parts.next()) {
+                                    (Some(asset), Some(_horizon), Some(change)) => {
+                                        format!("{asset} {change}")
+                                    }
+                                    _ => summary,
+                                }
+                            },
+                        );
+                        (label, value)
+                    }
+                    None => (format!("{} \u{2026}", request.asset), None),
+                };
                 let is_selected = self.selected.as_ref() == Some(&article.url);
-                let headline: Element<_> = row![
-                    relevance_chip(article.impact),
-                    column![
-                        text(&article.title)
-                            .size(if self.config.comfortable {
-                                style::text_size::SECTION
-                            } else {
-                                style::text_size::EMPHASIS
-                            })
-                            .style(style::title_text),
-                        badges.wrap(),
-                        row![
-                            visual::icon(NewsIcon::Clock, 11),
-                            style::mono_text(timestamp)
-                                .size(style::text_size::TINY)
-                                .style(style::muted_text)
-                        ]
-                        .spacing(style::spacing::XXS)
-                        .align_y(iced::Alignment::Center)
-                    ]
-                    .spacing(if self.config.comfortable {
-                        style::spacing::XS + 2.0
-                    } else if compact {
-                        style::spacing::XXS
-                    } else {
-                        style::spacing::XS
-                    })
-                    .width(Length::Fill)
+                let mut cells = row![
+                    container(
+                        style::mono_text(article.impact.to_string())
+                            .size(11.0)
+                            .style(|theme: &iced::Theme| {
+                                let tokens = style::UiTokens::from_theme(theme);
+                                iced::widget::text::Style {
+                                    color: Some(tokens.highlight),
+                                }
+                            }),
+                    )
+                    .width(Length::Fixed(32.0)),
+                    text(&article.title)
+                        .size(11.5)
+                        .line_height(1.25)
+                        .style(style::title_text)
+                        .width(Length::Fill),
                 ]
                 .spacing(style::spacing::SM)
-                .align_y(iced::Alignment::Start)
-                .into();
-                tape = tape.push(
-                    button(headline)
-                        .padding(if self.config.comfortable {
-                            [style::spacing::SM, style::spacing::SM]
-                        } else {
-                            [style::spacing::XS, style::spacing::SM]
-                        })
-                        .width(Length::Fill)
-                        .on_press(Message::Select(article.url.clone()))
-                        .style(move |theme, status| headline_style(theme, status, is_selected)),
+                .align_y(iced::Alignment::Start);
+                if show_source {
+                    cells = cells.push(
+                        container(
+                            text(&article.source)
+                                .size(10.5)
+                                .wrapping(iced::widget::text::Wrapping::None)
+                                .style(style::secondary_text),
+                        )
+                        .width(Length::Fixed(86.0))
+                        .clip(true),
+                    );
+                }
+                if show_time {
+                    cells = cells.push(
+                        container(
+                            style::mono_text(timestamp)
+                                .size(10.0)
+                                .wrapping(iced::widget::text::Wrapping::None)
+                                .style(style::muted_text),
+                        )
+                        .width(Length::Fixed(86.0))
+                        .clip(true),
+                    );
+                }
+                cells = cells.push(
+                    container(response_pill(pill_label, pill_value))
+                        .width(Length::Fixed(84.0))
+                        .align_x(iced::Alignment::End),
                 );
+                let row_button = button(
+                    container(cells)
+                        .padding([row_padding_y, style::spacing::SM])
+                        .width(Length::Fill),
+                )
+                .padding(0)
+                .width(Length::Fill)
+                .on_press(Message::Select(article.url.clone()))
+                .style(move |theme, status| table_row_style(theme, status, is_selected));
+                tape = tape.push(row_button);
+                tape = tape.push(divider_line(0.5));
             }
             if count == 0 {
                 let message = if self.loading && self.fetched.is_none() {
@@ -1123,23 +1094,24 @@ impl NewsTracker {
                     .style(card_style),
                 );
             }
-            let list: Element<_> = scrollable(tape)
-                .id(self.scroll_id.clone())
-                .on_scroll(|viewport| Message::Scrolled(viewport.relative_offset().y > 0.01))
-                .height(Length::Fill)
-                .style(style::scroll_bar)
-                .into();
+            let list: Element<_> = column![
+                table_header(show_source, show_time),
+                scrollable(tape)
+                    .id(self.scroll_id.clone())
+                    .on_scroll(|viewport| Message::Scrolled(viewport.relative_offset().y > 0.01))
+                    .height(Length::Fill)
+                    .style(style::scroll_bar),
+            ]
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
             if let Some(article) = selected {
                 body = body.push(
                     row![
                         container(list)
                             .width(Length::FillPortion(3))
                             .height(Length::Fill)
-                            .padding(if compact {
-                                [style::spacing::XS, style::spacing::SM]
-                            } else {
-                                [style::spacing::SM, style::spacing::SM]
-                            })
+                            .padding(0)
                             .style(elevated_panel_style),
                         self.detail(article).width(Length::FillPortion(2))
                     ]
@@ -1149,11 +1121,7 @@ impl NewsTracker {
             } else {
                 body = body.push(
                     container(list)
-                        .padding(if compact {
-                            [style::spacing::XS, style::spacing::SM]
-                        } else {
-                            [style::spacing::SM, style::spacing::SM]
-                        })
+                        .padding(0)
                         .width(Length::Fill)
                         .height(Length::Fill)
                         .style(elevated_panel_style),
@@ -1358,7 +1326,66 @@ fn card_style(theme: &iced::Theme) -> container::Style {
     }
 }
 
-fn headline_style(theme: &iced::Theme, status: button::Status, selected: bool) -> button::Style {
+fn divider_line<'a>(alpha: f32) -> Element<'a, Message> {
+    container(iced::widget::space::horizontal())
+        .height(Length::Fixed(1.0))
+        .width(Length::Fill)
+        .style(move |theme: &iced::Theme| {
+            let tokens = style::UiTokens::from_theme(theme);
+            container::Style {
+                background: Some(iced::Background::Color(tokens.divider.scale_alpha(alpha))),
+                ..Default::default()
+            }
+        })
+        .into()
+}
+
+fn table_header(show_source: bool, show_time: bool) -> Element<'static, Message> {
+    let header_text = |label: &'static str| {
+        text(label)
+            .size(10.5)
+            .font(style::UI_FONT_MEDIUM)
+            .style(style::muted_text)
+            .wrapping(iced::widget::text::Wrapping::None)
+    };
+    let mut cells = row![
+        container(header_text("REL")).width(Length::Fixed(32.0)),
+        container(header_text("Headline")).width(Length::Fill),
+    ]
+    .spacing(style::spacing::SM)
+    .align_y(iced::Alignment::Center);
+    if show_source {
+        cells = cells.push(container(header_text("Source")).width(Length::Fixed(86.0)));
+    }
+    if show_time {
+        cells = cells.push(container(header_text("Time")).width(Length::Fixed(86.0)));
+    }
+    cells = cells.push(
+        container(header_text("\u{0394} Asset"))
+            .width(Length::Fixed(84.0))
+            .align_x(iced::Alignment::End),
+    );
+    column![
+        container(cells)
+            .padding([0.0, style::spacing::SM])
+            .height(Length::Fixed(22.0))
+            .align_y(iced::Alignment::Center)
+            .width(Length::Fill)
+            .style(|theme: &iced::Theme| {
+                let tokens = style::UiTokens::from_theme(theme);
+                container::Style {
+                    background: Some(iced::Background::Color(tokens.header_bg)),
+                    ..Default::default()
+                }
+            }),
+        divider_line(1.0),
+    ]
+    .spacing(0)
+    .width(Length::Fill)
+    .into()
+}
+
+fn table_row_style(theme: &iced::Theme, status: button::Status, selected: bool) -> button::Style {
     use iced::widget::button::Status;
     let tokens = style::UiTokens::from_theme(theme);
     let disabled = matches!(status, Status::Disabled);
@@ -1372,25 +1399,59 @@ fn headline_style(theme: &iced::Theme, status: button::Status, selected: bool) -
         background: Some(iced::Background::Color(if selected {
             tokens.selection_bg
         } else if hovered {
-            tokens.accent_subtle
+            tokens.hover_surface
         } else {
             tokens.panel_bg
         })),
         border: iced::Border {
-            width: 1.0,
-            radius: style::radius::MD.into(),
-            color: if selected {
-                tokens.accent
-            } else if disabled {
-                tokens.border_subtle
-            } else if hovered {
-                tokens.border_strong
-            } else {
-                tokens.border_subtle
-            },
+            width: 0.0,
+            radius: 0.0.into(),
+            color: tokens.panel_bg,
         },
         ..Default::default()
     }
+}
+
+fn response_pill(label: String, value: Option<f64>) -> Element<'static, Message> {
+    container(
+        style::mono_text(label)
+            .size(10.0)
+            .wrapping(iced::widget::text::Wrapping::None)
+            .style(move |theme: &iced::Theme| {
+                let tokens = style::UiTokens::from_theme(theme);
+                iced::widget::text::Style {
+                    color: Some(match value {
+                        Some(value) if value > 0.0 => tokens.positive,
+                        Some(value) if value < 0.0 => tokens.negative,
+                        _ => tokens.text_secondary,
+                    }),
+                }
+            }),
+    )
+    .padding([2.0, 6.0])
+    .style(move |theme: &iced::Theme| {
+        let tokens = style::UiTokens::from_theme(theme);
+        let (background, border) = match value {
+            Some(value) if value > 0.0 => {
+                (tokens.positive_subtle, tokens.positive.scale_alpha(0.45))
+            }
+            Some(value) if value < 0.0 => {
+                (tokens.negative_subtle, tokens.negative.scale_alpha(0.45))
+            }
+            _ => (tokens.elevated_bg, tokens.border_subtle),
+        };
+        container::Style {
+            text_color: Some(tokens.text_primary),
+            background: Some(iced::Background::Color(background)),
+            border: iced::Border {
+                width: 1.0,
+                radius: style::radius::MD.into(),
+                color: border,
+            },
+            ..Default::default()
+        }
+    })
+    .into()
 }
 
 fn filter_chip_style(theme: &iced::Theme, status: button::Status, active: bool) -> button::Style {
@@ -1514,96 +1575,6 @@ fn relevance_chip(score: u8) -> Element<'static, Message> {
                 } else {
                     tokens.border_subtle
                 },
-            },
-            ..Default::default()
-        }
-    })
-    .into()
-}
-
-#[derive(Clone, Copy)]
-enum BadgeKind {
-    Source,
-    Category,
-    Asset,
-    Warning,
-    Neutral,
-    Response(f64),
-}
-
-fn badge_color(theme: &iced::Theme, kind: BadgeKind) -> iced::Color {
-    let tokens = style::UiTokens::from_theme(theme);
-    match kind {
-        BadgeKind::Warning => tokens.highlight,
-        BadgeKind::Response(value) if value > 0.0 => tokens.positive,
-        BadgeKind::Response(value) if value < 0.0 => tokens.negative,
-        BadgeKind::Response(_) => tokens.text_secondary,
-        BadgeKind::Asset => tokens.accent,
-        BadgeKind::Source => tokens.text_primary,
-        BadgeKind::Category | BadgeKind::Neutral => tokens.text_secondary,
-    }
-}
-
-fn badge(label: String, kind: BadgeKind) -> Element<'static, Message> {
-    let picture = match kind {
-        BadgeKind::Asset => visual::asset(&label, 16),
-        _ => {
-            let symbol = match kind {
-                BadgeKind::Source => NewsIcon::News,
-                BadgeKind::Category => visual::category(&label),
-                BadgeKind::Warning => NewsIcon::Warning,
-                BadgeKind::Response(value) if value > 0.0 => NewsIcon::Up,
-                BadgeKind::Response(value) if value < 0.0 => NewsIcon::Down,
-                BadgeKind::Response(_) => NewsIcon::Flat,
-                _ => NewsIcon::Clock,
-            };
-            visual::icon(symbol, 14)
-                .style(move |theme: &iced::Theme, _| iced::widget::svg::Style {
-                    color: Some(badge_color(theme, kind)),
-                })
-                .into()
-        }
-    };
-    let label_widget = if matches!(kind, BadgeKind::Response(_)) {
-        style::mono_text(label).size(style::text_size::TINY)
-    } else {
-        text(label).size(style::text_size::TINY)
-    };
-    container(
-        row![
-            picture,
-            label_widget.style(move |theme: &iced::Theme| iced::widget::text::Style {
-                color: Some(badge_color(theme, kind)),
-            })
-        ]
-        .spacing(style::spacing::XXS)
-        .align_y(iced::Alignment::Center),
-    )
-    .padding([style::spacing::XXS, style::spacing::XS + 1.0])
-    .style(move |theme: &iced::Theme| {
-        let tokens = style::UiTokens::from_theme(theme);
-        let color = badge_color(theme, kind);
-        let (background, border) = match kind {
-            BadgeKind::Response(value) if value > 0.0 => {
-                (tokens.positive_subtle, tokens.positive.scale_alpha(0.55))
-            }
-            BadgeKind::Response(value) if value < 0.0 => {
-                (tokens.negative_subtle, tokens.negative.scale_alpha(0.55))
-            }
-            BadgeKind::Response(_) => (tokens.elevated_bg, tokens.border_subtle),
-            BadgeKind::Warning => (tokens.highlight_subtle, tokens.highlight.scale_alpha(0.55)),
-            BadgeKind::Asset => (tokens.accent_subtle, tokens.accent.scale_alpha(0.35)),
-            BadgeKind::Category | BadgeKind::Neutral | BadgeKind::Source => {
-                (tokens.elevated_bg, tokens.border_subtle)
-            }
-        };
-        container::Style {
-            text_color: Some(color),
-            background: Some(iced::Background::Color(background)),
-            border: iced::Border {
-                width: 1.0,
-                radius: style::radius::SM.into(),
-                color: border,
             },
             ..Default::default()
         }
