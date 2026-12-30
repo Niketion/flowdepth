@@ -296,6 +296,7 @@ pub struct Config {
     pub show_gamma_vega_panel: bool,
     pub show_gamma_liquidity_panel: bool,
     pub liquidity_depth_bps: f32,
+    // Legacy compatibility field kept for saved-layout deserialization; ignored at runtime after linked-pane removal.
     #[serde(default)]
     pub liquidity_reference_follow_link_group: bool,
 }
@@ -335,7 +336,7 @@ impl Default for Config {
             show_gamma_vega_panel: true,
             show_gamma_liquidity_panel: true,
             liquidity_depth_bps: 25.0,
-            liquidity_reference_follow_link_group: true,
+            liquidity_reference_follow_link_group: false,
         }
     }
 }

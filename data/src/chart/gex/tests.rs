@@ -350,7 +350,9 @@ fn incomplete_config_uses_defaults_and_unknown_fields_are_ignored() {
     assert!(cfg.show_gamma_vega_panel);
     assert!(cfg.show_gamma_liquidity_panel);
     assert_eq!(cfg.liquidity_depth_bps, 25.0);
-    assert!(cfg.liquidity_reference_follow_link_group);
+    assert!(!cfg.liquidity_reference_follow_link_group);
+    let _: Config = serde_json::from_str(r#"{"liquidity_reference_follow_link_group":true}"#)
+        .expect("legacy field deserializes cleanly");
 }
 
 #[test]
