@@ -8,7 +8,7 @@ use exchange::adapter::{Exchange, StreamKind};
 use exchange::Trade;
 use iced::widget::{button, column, container, row, text};
 use iced::widget::{checkbox, slider, space};
-use iced::{Element, padding};
+use iced::{Alignment, Element, Length, padding};
 use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 
@@ -182,9 +182,22 @@ impl AudioStream {
                     text(err.to_string())
                         .size(crate::style::text_size::BODY)
                         .style(style::secondary_text),
-                    button(text("Retry"))
-                        .on_press(Message::RetryInit)
-                        .style(style::controls::standard_button),
+                    button(
+                        container(
+                            text("Retry")
+                                .size(crate::style::text_size::BODY)
+                                .font(style::UI_FONT_MEDIUM)
+                                .align_y(Alignment::Center)
+                                .line_height(1.2),
+                        )
+                        .height(Length::Fill)
+                        .align_x(Alignment::Center)
+                        .align_y(Alignment::Center),
+                    )
+                    .on_press(Message::RetryInit)
+                    .height(Length::Fixed(30.0))
+                    .padding([0.0, 10.0])
+                    .style(style::controls::standard_button),
                 ]
                 .spacing(8),
             )
@@ -264,11 +277,18 @@ impl AudioStream {
 
                     if is_audio_enabled {
                         stream_row = stream_row.push(tooltip(
-                            button(icon_text(style::Icon::Cog, 12))
-                                .on_press(Message::ToggleCard(exchange, ticker))
-                                .style(move |theme, status| {
-                                    style::controls::icon_button(theme, status, is_expanded)
-                                }),
+                            button(
+                                container(icon_text(style::Icon::Cog, 12))
+                                    .height(Length::Fill)
+                                    .align_x(Alignment::Center)
+                                    .align_y(Alignment::Center),
+                            )
+                            .on_press(Message::ToggleCard(exchange, ticker))
+                            .height(Length::Fixed(28.0))
+                            .padding([0.0, 8.0])
+                            .style(move |theme, status| {
+                                style::controls::icon_button(theme, status, is_expanded)
+                            }),
                             Some("Toggle filters for triggering a sound"),
                             TooltipPosition::Top,
                         ));

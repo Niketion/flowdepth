@@ -6,7 +6,7 @@ use crate::{
 use iced::{
     Alignment::{self, Center},
     Color,
-    Length::Fill,
+    Length::{self, Fill},
     Theme, padding,
     widget::{
         button, column, container, image, row, scrollable, slider, space, text, tooltip::Position,
@@ -204,14 +204,38 @@ pub fn confirm_dialog_container<'a, Message: 'a + Clone>(
                 .font(style::UI_FONT_SEMIBOLD)
                 .style(style::title_text),
             row![
-                button(text("Cancel"))
-                    .style(style::controls::standard_button)
-                    .padding([6.0, 14.0])
-                    .on_press(on_cancel),
-                button(text(confirm_label))
-                    .style(confirm_style)
-                    .padding([6.0, 14.0])
-                    .on_press(on_confirm),
+                button(
+                    container(
+                        text("Cancel")
+                            .size(crate::style::text_size::BODY)
+                            .font(style::UI_FONT_MEDIUM)
+                            .align_y(Alignment::Center)
+                            .line_height(1.2),
+                    )
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center),
+                )
+                .style(style::controls::standard_button)
+                .height(Length::Fixed(30.0))
+                .padding([0.0, 14.0])
+                .on_press(on_cancel),
+                button(
+                    container(
+                        text(confirm_label)
+                            .size(crate::style::text_size::BODY)
+                            .font(style::UI_FONT_MEDIUM)
+                            .align_y(Alignment::Center)
+                            .line_height(1.2),
+                    )
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center),
+                )
+                .style(confirm_style)
+                .height(Length::Fixed(30.0))
+                .padding([0.0, 14.0])
+                .on_press(on_confirm),
             ]
             .spacing(8)
             .align_y(Alignment::Center),

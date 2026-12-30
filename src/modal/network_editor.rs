@@ -100,11 +100,21 @@ impl NetworkEditor {
         restart_required: bool,
     ) -> Element<'a, Message> {
         let modal_header = row![
-            button(style::icon_text(style::Icon::Return, 11))
-                .on_press(Message::GoBack)
-                .style(style::controls::standard_button),
+            button(
+                container(
+                    style::icon_text(style::Icon::Return, 11).align_y(iced::Alignment::Center)
+                )
+                .height(iced::Length::Fill)
+                .align_x(iced::Alignment::Center)
+                .align_y(iced::Alignment::Center),
+            )
+            .on_press(Message::GoBack)
+            .height(28)
+            .padding([0.0, 10.0])
+            .style(style::controls::standard_button),
             iced::widget::space::horizontal(),
-        ];
+        ]
+        .align_y(iced::Alignment::Center);
 
         let content =
             column![modal_header, self.view_embedded(network, restart_required)].spacing(12);
@@ -282,8 +292,10 @@ impl QuantWheelForm {
         .spacing(6);
         if self.authenticated {
             form = form.push(
-                button("Sign out")
+                button(centered_button_label("Sign out"))
                     .on_press(QuantWheelMsg::Logout)
+                    .height(30)
+                    .padding([0.0, 10.0])
                     .style(style::controls::standard_button),
             );
         } else {
@@ -300,24 +312,29 @@ impl QuantWheelForm {
                             .on_input(QuantWheelMsg::CodeChanged)
                             .on_submit(QuantWheelMsg::VerifyCode)
                             .style(style::controls::text_input),
-                        button(if self.busy {
+                        button(centered_button_label(if self.busy {
                             "Signing in…"
                         } else {
                             "Sign in"
-                        })
+                        }))
                         .on_press_maybe((!self.busy).then_some(QuantWheelMsg::VerifyCode))
+                        .height(30)
+                        .padding([0.0, 10.0])
                         .style(style::controls::primary_button),
                     ]
-                    .spacing(6),
+                    .spacing(6)
+                    .align_y(iced::Alignment::Center),
                 );
             } else {
                 form = form.push(
-                    button(if self.busy {
+                    button(centered_button_label(if self.busy {
                         "Sending…"
                     } else {
                         "Send login code"
-                    })
+                    }))
                     .on_press_maybe((!self.busy).then_some(QuantWheelMsg::RequestCode))
+                    .height(30)
+                    .padding([0.0, 10.0])
                     .style(style::controls::primary_button),
                 );
             }
@@ -1008,15 +1025,13 @@ fn confirm_row<'a, M: Clone + 'a>(label: &'a str, confirm_msg: M, cancel_msg: M)
                     12,
                     |theme, status| style::controls::primary_button(theme, *status),
                     Some(confirm_msg),
-                )
-                .height(28),
+                ),
                 create_icon_button(
                     style::Icon::Close,
                     12,
                     |theme, status| style::controls::danger_button(theme, *status),
                     Some(cancel_msg),
-                )
-                .height(28),
+                ),
             ]
             .padding(iced::padding::left(8))
             .align_y(iced::Alignment::Center)
@@ -1041,23 +1056,33 @@ fn apply_action_row<'a, M: Clone + 'a + 'static>(
         iced::widget::space::horizontal(),
         pending_info::<M>(pending),
     ]
-    .spacing(8);
+    .spacing(8)
+    .align_y(iced::Alignment::Center);
 
     if draft_differs {
         row_buttons = row_buttons.push(
-            button("Apply")
+            button(centered_button_label("Apply"))
                 .on_press(apply_msg)
                 .height(28)
+                .padding([0.0, 10.0])
                 .style(style::controls::primary_button),
         );
     }
 
     if has_config {
         row_buttons = row_buttons.push(tooltip(
-            button(style::icon_text(style::Icon::TrashBin, 11))
-                .on_press(clear_msg)
-                .height(28)
-                .style(|theme, status| style::controls::icon_button(theme, status, false)),
+            button(
+                container(
+                    style::icon_text(style::Icon::TrashBin, 11).align_y(iced::Alignment::Center),
+                )
+                .height(iced::Length::Fill)
+                .align_x(iced::Alignment::Center)
+                .align_y(iced::Alignment::Center),
+            )
+            .on_press(clear_msg)
+            .height(28)
+            .padding([0.0, 10.0])
+            .style(|theme, status| style::controls::icon_button(theme, status, false)),
             Some(clear_tooltip),
             iced::widget::tooltip::Position::Top,
         ));
@@ -1070,9 +1095,10 @@ fn apply_action_row<'a, M: Clone + 'a + 'static>(
 fn pending_info<M: Clone + 'static>(is_pending: bool) -> Option<Element<'static, M>> {
     if is_pending {
         Some(tooltip(
-            button("i")
+            button(centered_button_label("i"))
                 .style(style::controls::standard_button)
-                .height(28),
+                .height(28)
+                .padding([0.0, 10.0]),
             Some("Pending changes require a full restart"),
             iced::widget::tooltip::Position::Top,
         ))
@@ -1081,14 +1107,35 @@ fn pending_info<M: Clone + 'static>(is_pending: bool) -> Option<Element<'static,
     }
 }
 
+fn centered_button_label<'a, M: 'a>(label: impl Into<String>) -> Element<'a, M> {
+    container(
+        text(label.into())
+            .size(crate::style::text_size::BODY)
+            .font(style::UI_FONT_MEDIUM)
+            .align_y(iced::Alignment::Center)
+            .line_height(1.2),
+    )
+    .height(iced::Length::Fill)
+    .align_x(iced::Alignment::Center)
+    .align_y(iced::Alignment::Center)
+    .into()
+}
+
 fn create_icon_button<'a, M: Clone + 'a>(
     icon: style::Icon,
     size: u16,
     style_fn: impl Fn(&Theme, &button::Status) -> button::Style + 'static,
     on_press: Option<M>,
 ) -> button::Button<'a, M> {
-    let mut btn = button(icon_text(icon, size).align_y(iced::Alignment::Center))
-        .style(move |theme, status| style_fn(theme, &status));
+    let mut btn = button(
+        container(icon_text(icon, size).align_y(iced::Alignment::Center))
+            .height(iced::Length::Fill)
+            .align_x(iced::Alignment::Center)
+            .align_y(iced::Alignment::Center),
+    )
+    .height(28)
+    .padding([0.0, 10.0])
+    .style(move |theme, status| style_fn(theme, &status));
 
     if let Some(msg) = on_press {
         btn = btn.on_press(msg);

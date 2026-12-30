@@ -524,13 +524,20 @@ fn navigation_column<'a>(ctx: &SettingsPageContext<'a>) -> Element<'a, AppMessag
         UiTokens::from_theme(theme).text_primary
     });
     let back_button = button(
-        row![
-            back_icon,
-            text("Back to Workspace")
-                .size(text_size::BODY)
-                .font(style::UI_FONT_MEDIUM)
-        ]
-        .spacing(8)
+        container(
+            row![
+                back_icon,
+                text("Back to Workspace")
+                    .size(text_size::BODY)
+                    .font(style::UI_FONT_MEDIUM)
+                    .align_y(Alignment::Center)
+                    .line_height(1.2),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
         .align_y(Alignment::Center),
     )
     .width(Length::Fill)
@@ -759,43 +766,72 @@ fn value_text<'a>(value: impl Into<String>) -> Element<'a, AppMessage> {
         .into()
 }
 
-fn standard_button<'a>(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActionButtonTone {
+    Standard,
+    Danger,
+}
+
+fn action_button<'a>(
     label: impl Into<String>,
     icon: Option<style::icons::UiIcon>,
+    tone: ActionButtonTone,
     on_press: Option<AppMessage>,
 ) -> Element<'a, AppMessage> {
+    let enabled = on_press.is_some();
     let mut content = row![].spacing(6).align_y(Alignment::Center);
     if let Some(icon) = icon {
-        content = content.push(style::icons::ui_icon_styled(icon, 14, |theme| {
-            UiTokens::from_theme(theme).text_primary
+        content = content.push(style::icons::ui_icon_styled(icon, 14, move |theme| {
+            let tokens = UiTokens::from_theme(theme);
+            if !enabled {
+                tokens.text_disabled
+            } else if tone == ActionButtonTone::Danger {
+                tokens.destructive
+            } else {
+                tokens.text_primary
+            }
         }));
     }
     content = content.push(
         text(label.into())
             .size(text_size::BODY)
-            .font(style::UI_FONT_MEDIUM),
+            .font(style::UI_FONT_MEDIUM)
+            .align_y(Alignment::Center)
+            .line_height(1.2),
     );
-    let mut control = button(content)
-        .height(Length::Fixed(CONTROL_HEIGHT))
-        .padding(padding::left(10.0).right(10.0))
-        .style(style::controls::standard_button);
+    let style: fn(&Theme, button::Status) -> button::Style = match tone {
+        ActionButtonTone::Standard => style::controls::standard_button,
+        ActionButtonTone::Danger => style::controls::danger_button,
+    };
+    let mut control = button(
+        container(content)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
+    )
+    .height(Length::Fixed(CONTROL_HEIGHT))
+    .padding([0.0, 12.0])
+    .style(style);
     if let Some(message) = on_press {
         control = control.on_press(message);
     }
     control.into()
 }
 
-fn danger_button<'a>(label: impl Into<String>, message: AppMessage) -> Element<'a, AppMessage> {
-    button(
-        text(label.into())
-            .size(text_size::BODY)
-            .font(style::UI_FONT_MEDIUM),
-    )
-    .height(Length::Fixed(CONTROL_HEIGHT))
-    .padding(padding::left(10.0).right(10.0))
-    .style(style::controls::danger_button)
-    .on_press(message)
-    .into()
+fn standard_button<'a>(
+    label: impl Into<String>,
+    icon: Option<style::icons::UiIcon>,
+    on_press: Option<AppMessage>,
+) -> Element<'a, AppMessage> {
+    action_button(label, icon, ActionButtonTone::Standard, on_press)
+}
+
+fn danger_button<'a>(
+    label: impl Into<String>,
+    icon: Option<style::icons::UiIcon>,
+    message: AppMessage,
+) -> Element<'a, AppMessage> {
+    action_button(label, icon, ActionButtonTone::Danger, Some(message))
 }
 
 fn badge<'a>(
@@ -805,8 +841,11 @@ fn badge<'a>(
     container(
         text(label.into())
             .size(text_size::META)
-            .font(style::UI_FONT_MEDIUM),
+            .font(style::UI_FONT_MEDIUM)
+            .align_y(Alignment::Center),
     )
+    .height(Length::Fixed(24.0))
+    .align_y(Alignment::Center)
     .padding(padding::top(2.0).bottom(2.0).left(8.0).right(8.0))
     .style(move |theme: &Theme| style::controls::badge(theme, tone))
     .into()
@@ -867,19 +906,29 @@ fn general_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMes
         .align_x(Alignment::Center)
         .align_y(Alignment::Center)
     };
-    let mut decrease = button(stepper_label("-"))
-        .width(Length::Fixed(CONTROL_HEIGHT))
-        .height(Length::Fixed(CONTROL_HEIGHT))
-        .padding(0)
-        .style(style::controls::standard_button);
+    let mut decrease = button(
+        container(stepper_label("-"))
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
+    )
+    .width(Length::Fixed(CONTROL_HEIGHT))
+    .height(Length::Fixed(CONTROL_HEIGHT))
+    .padding(0)
+    .style(style::controls::standard_button);
     if decrease_enabled {
         decrease = decrease.on_press(AppMessage::ScaleFactorChanged((scale_value - 0.1).into()));
     }
-    let mut increase = button(stepper_label("+"))
-        .width(Length::Fixed(CONTROL_HEIGHT))
-        .height(Length::Fixed(CONTROL_HEIGHT))
-        .padding(0)
-        .style(style::controls::standard_button);
+    let mut increase = button(
+        container(stepper_label("+"))
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
+    )
+    .width(Length::Fixed(CONTROL_HEIGHT))
+    .height(Length::Fixed(CONTROL_HEIGHT))
+    .padding(0)
+    .style(style::controls::standard_button);
     if increase_enabled {
         increase = increase.on_press(AppMessage::ScaleFactorChanged((scale_value + 0.1).into()));
     }
@@ -1155,6 +1204,7 @@ fn workspaces_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, App
             .with_confirm_btn_text("Delete layout".to_string());
             actions = actions.push(danger_button(
                 "Delete",
+                Some(style::icons::UiIcon::Trash),
                 AppMessage::ToggleDialogModal(Some(delete_dialog)),
             ));
         }
@@ -1413,6 +1463,7 @@ fn storage_sections<'a>() -> Vec<Element<'a, AppMessage>> {
     );
     let invalidate = danger_button(
         "Invalidate Market-Data Cache",
+        Some(style::icons::UiIcon::Trash),
         AppMessage::ToggleDialogModal(Some(
             crate::screen::ConfirmDialog::new(
                 "This deletes all cached market data and restarts indicator analysis. Continue?"
@@ -1451,14 +1502,7 @@ fn diagnostics_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, Ap
         ConnectivityPhase::Connecting => ("Connecting", style::controls::BadgeTone::Highlight),
         ConnectivityPhase::Offline => ("Offline", style::controls::BadgeTone::Negative),
     };
-    let phase_badge: Element<'a, AppMessage> = container(
-        text(phase_label)
-            .size(text_size::SMALL)
-            .font(style::UI_FONT_MEDIUM),
-    )
-    .padding(padding::top(2.0).bottom(2.0).left(8.0).right(8.0))
-    .style(move |theme: &Theme| style::controls::badge(theme, phase_tone))
-    .into();
+    let phase_badge: Element<'a, AppMessage> = badge(phase_label, phase_tone);
     let streams = value_text(format!(
         "{}/{} connected",
         ctx.connected_streams, ctx.expected_streams
@@ -1920,5 +1964,86 @@ mod tests {
 
         assert_eq!(workspace.theme.0, theme);
         assert_eq!(snapshot(&workspace), before);
+    }
+
+    #[test]
+    fn action_button_styles_share_geometry_across_themes_and_statuses() {
+        use iced::widget::button;
+
+        let themes = [
+            (
+                "FlowDepth Obsidian",
+                Theme::Custom(data::config::theme::default_theme().into()),
+            ),
+            ("Light", Theme::Light),
+        ];
+        let statuses = [
+            button::Status::Active,
+            button::Status::Hovered,
+            button::Status::Pressed,
+            button::Status::Disabled,
+        ];
+        for (label, theme) in &themes {
+            for status in statuses {
+                let standard = style::controls::standard_button(theme, status);
+                let primary = style::controls::primary_button(theme, status);
+                let danger = style::controls::danger_button(theme, status);
+                assert_eq!(standard.border.width, 1.0, "{label} {status:?} standard");
+                assert_eq!(
+                    standard.border.radius,
+                    style::radius::MD.into(),
+                    "{label} {status:?} standard"
+                );
+                for (tone, style) in [("primary", primary), ("danger", danger)] {
+                    assert_eq!(
+                        style.border.width, standard.border.width,
+                        "{label} {status:?} {tone}"
+                    );
+                    assert_eq!(
+                        style.border.radius, standard.border.radius,
+                        "{label} {status:?} {tone}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn settings_page_view_constructs_for_every_category() {
+        let mut state = SettingsPageState::default();
+        let theme = Theme::Custom(data::config::theme::default_theme().into());
+        let network = data::Network::default();
+        let network_editor = NetworkEditor::new(&network);
+        let (audio_stream, _) = AudioStream::new(data::AudioStream::default());
+        let layout_manager = LayoutManager::new();
+        for category in SettingsCategory::ALL {
+            state.update(Message::SelectCategory(category));
+            assert_eq!(state.category, category);
+            let _element: Element<'_, AppMessage> = view(SettingsPageContext {
+                state: &state,
+                current_theme: &theme,
+                network_editor: &network_editor,
+                network_config: &network,
+                audio_stream: &audio_stream,
+                layout_manager: &layout_manager,
+                timezone: data::UserTimezone::default(),
+                ui_scale_factor: data::ScaleFactor::default(),
+                sidebar_position: sidebar_config::Position::Left,
+                volume_size_unit: SizeUnit::Base,
+                cache_enabled: false,
+                metadata_loading: false,
+                metadata_last_update: None,
+                debug_terminal_enabled: false,
+                connectivity_phase: ConnectivityPhase::Online,
+                connected_streams: 0,
+                expected_streams: 0,
+                offline_reason: None,
+                active_layout_name: "Default",
+                layout_count: 1,
+                pane_count: 1,
+                network_restart_pending: false,
+                active_streams: Vec::new(),
+            });
+        }
     }
 }
