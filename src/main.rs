@@ -311,6 +311,10 @@ enum Message {
     DebugTerminal(debug_terminal::Message),
     SetMetadataCaching(bool),
     RefreshMetadata,
+    CheckForUpdatesManual,
+    UpdateCheckCompleted(Result<update::CheckResponse, update::UpdateCheckError>),
+    SetAutomaticUpdateChecks(bool),
+    DismissUpdateNotification(String),
     ApplyVolumeSizeUnit(exchange::SizeUnit),
     RemoveNotification(usize),
     StartupContinueWithDefault,
@@ -578,9 +582,35 @@ impl Flowsurface {
                 },
                 network_config: saved_state.network.clone(),
                 running_network_config: saved_state.network.clone(),
+                update: update::UpdateState::new(
+                    saved_state.automatic_update_checks,
+                    saved_state.dismissed_update_version,
+                ),
             },
             notifications: Notifications::new(),
         };
+
+        let startup_update_task =
+            if state
+                .settings
+                .update
+                .begin_check(false, Instant::now(), chrono::Utc::now())
+            {
+                let installed = state.settings.update.installed.clone();
+                let snapshot = state.settings.update.cached_snapshot.clone();
+                let proxy = state.settings.network_config.proxy.clone();
+                Task::perform(
+                    update::check_for_updates(
+                        installed,
+                        update::TargetPlatform::current(),
+                        proxy,
+                        snapshot,
+                    ),
+                    Message::UpdateCheckCompleted,
+                )
+            } else {
+                Task::none()
+            };
 
         if let Some(err) = audio_init_err {
             state
@@ -651,10 +681,12 @@ impl Flowsurface {
 
         (
             state,
-            open_main_window
-                .discard()
-                .chain(load_layout)
-                .chain(launch_sidebar.map(Message::Sidebar)),
+            Task::batch([
+                open_main_window.discard(),
+                load_layout,
+                launch_sidebar.map(Message::Sidebar),
+                startup_update_task,
+            ]),
         )
     }
 
@@ -674,6 +706,7 @@ impl Flowsurface {
                 &mut self.gex,
                 &mut self.workspace,
                 &mut self.modals,
+                &mut self.settings,
                 now,
             ),
             Message::GexFetchCompleted(completion) => {
@@ -768,6 +801,7 @@ impl Flowsurface {
                     audio_stream: &self.market.audio_stream,
                     settings: &self.settings.settings,
                     network_config: &self.settings.network_config,
+                    update: &self.settings.update,
                     debug_terminal: &self.modals.debug_terminal,
                     gex_coordinator: &mut self.gex.gex_coordinator,
                 },
@@ -781,6 +815,7 @@ impl Flowsurface {
                         audio_stream: &self.market.audio_stream,
                         settings: &self.settings.settings,
                         network_config: &self.settings.network_config,
+                        update: &self.settings.update,
                         debug_terminal: &self.modals.debug_terminal,
                         gex_coordinator: &mut self.gex.gex_coordinator,
                     },
@@ -795,6 +830,7 @@ impl Flowsurface {
                         audio_stream: &self.market.audio_stream,
                         settings: &self.settings.settings,
                         network_config: &self.settings.network_config,
+                        update: &self.settings.update,
                         debug_terminal: &self.modals.debug_terminal,
                         gex_coordinator: &mut self.gex.gex_coordinator,
                     },
@@ -898,6 +934,42 @@ impl Flowsurface {
             }
             Message::SetMetadataCaching(enabled) => {
                 self.workspace.sidebar.set_cache_enabled(enabled);
+                Task::none()
+            }
+            Message::CheckForUpdatesManual => {
+                if self
+                    .settings
+                    .update
+                    .begin_check(true, Instant::now(), chrono::Utc::now())
+                {
+                    let installed = self.settings.update.installed.clone();
+                    let snapshot = self.settings.update.cached_snapshot.clone();
+                    let proxy = self.settings.network_config.proxy.clone();
+                    Task::perform(
+                        update::check_for_updates(
+                            installed,
+                            update::TargetPlatform::current(),
+                            proxy,
+                            snapshot,
+                        ),
+                        Message::UpdateCheckCompleted,
+                    )
+                } else {
+                    Task::none()
+                }
+            }
+            Message::UpdateCheckCompleted(result) => {
+                self.settings.update.apply_result(result, Instant::now());
+                Task::none()
+            }
+            Message::SetAutomaticUpdateChecks(enabled) => {
+                self.settings
+                    .update
+                    .set_automatic_checks(enabled, Instant::now());
+                Task::none()
+            }
+            Message::DismissUpdateNotification(tag_name) => {
+                self.settings.update.dismiss_notification(tag_name);
                 Task::none()
             }
             Message::RefreshMetadata => {
@@ -1266,6 +1338,7 @@ impl Flowsurface {
                         .network_config
                         .requires_restart_from(&self.settings.running_network_config),
                     active_streams,
+                    update_state: &self.settings.update,
                 })
             } else {
                 dashboard_view
@@ -1350,10 +1423,27 @@ impl Flowsurface {
                 now_utc: None,
             });
 
-            let base: Element<'_, Message> = column![header, workspace_area, status_bar]
+            let base: Element<'_, Message> = if let Some(available) = self
+                .settings
+                .update
+                .visible_notification()
+                .filter(|_| !self.window.startup_loading.is_active())
+            {
+                column![
+                    header,
+                    screen::shell::update_banner_view(available),
+                    workspace_area,
+                    status_bar
+                ]
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .into();
+                .into()
+            } else {
+                column![header, workspace_area, status_bar]
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into()
+            };
 
             if settings_page_open {
                 if let Some(dialog) = &self.modals.confirm_dialog {

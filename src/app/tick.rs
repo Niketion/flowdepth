@@ -11,11 +11,13 @@ use crate::{
         market_events::{
             apply_connectivity_transition, schedule_persistent_save, sync_gex_dashboard,
         },
-        state::{GexServices, MarketServices, ModalState, WindowState, WorkspaceState},
+        state::{
+            GexServices, MarketServices, ModalState, SettingsState, WindowState, WorkspaceState,
+        },
     },
     connector, market_service,
     screen::dashboard::Dashboard,
-    window,
+    update, window,
 };
 use iced::Task;
 
@@ -25,9 +27,11 @@ pub(crate) fn handle(
     gex: &mut GexServices,
     workspace: &mut WorkspaceState,
     modals: &mut ModalState,
+    settings: &mut SettingsState,
     now: Instant,
 ) -> Task<Message> {
     run_maintenance(market, window_state, workspace, modals, now);
+    let update_task = update_check_task(settings, now);
 
     let expected_streams = expected_streams(workspace);
     let connectivity_task = connectivity_task(
@@ -60,10 +64,15 @@ pub(crate) fn handle(
     if market.market_connectivity.overlay_visible() {
         let cache_tasks = cache_load_tasks(gex, gex_now);
         return Task::batch(
-            [connectivity_task, startup_task, gex_persist_task]
-                .into_iter()
-                .chain(cache_tasks)
-                .collect::<Vec<_>>(),
+            [
+                connectivity_task,
+                startup_task,
+                gex_persist_task,
+                update_task,
+            ]
+            .into_iter()
+            .chain(cache_tasks)
+            .collect::<Vec<_>>(),
         );
     }
 
@@ -77,6 +86,7 @@ pub(crate) fn handle(
             chart_tick,
             startup_task,
             gex_persist_task,
+            update_task,
         ]
         .into_iter()
         .chain(gex_tasks)
@@ -378,6 +388,28 @@ fn gex_fetch_tasks(gex: &mut GexServices, now: exchange::UnixMs) -> Vec<Task<Mes
     .into_iter()
     .flatten()
     .collect()
+}
+
+fn update_check_task(settings: &mut SettingsState, now: Instant) -> Task<Message> {
+    let utc_now = chrono::Utc::now();
+    if settings.update.should_run_periodic_check(now, utc_now)
+        && settings.update.begin_check(false, now, utc_now)
+    {
+        let installed = settings.update.installed.clone();
+        let snapshot = settings.update.cached_snapshot.clone();
+        let proxy = settings.network_config.proxy.clone();
+        Task::perform(
+            update::check_for_updates(
+                installed,
+                update::TargetPlatform::current(),
+                proxy,
+                snapshot,
+            ),
+            Message::UpdateCheckCompleted,
+        )
+    } else {
+        Task::none()
+    }
 }
 
 fn chart_tick(

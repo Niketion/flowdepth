@@ -25,6 +25,7 @@ pub(crate) struct SaveStateContext<'a> {
     pub(crate) audio_stream: &'a modal::audio::AudioStream,
     pub(crate) settings: &'a modal::settings::Settings,
     pub(crate) network_config: &'a data::Network,
+    pub(crate) update: &'a crate::update::UpdateState,
     pub(crate) debug_terminal: &'a debug_terminal::State,
     pub(crate) gex_coordinator: &'a mut connector::gex::GexDataCoordinator,
 }
@@ -84,7 +85,11 @@ impl SaveStateContext<'_> {
             self.debug_terminal.enabled(),
             self.workspace.sidebar.cache_enabled(),
         )
-        .with_favorite_drawing_tools(self.workspace.favorite_drawing_tools.clone());
+        .with_favorite_drawing_tools(self.workspace.favorite_drawing_tools.clone())
+        .with_update_preferences(
+            self.update.automatic_checks,
+            self.update.dismissed_version.clone(),
+        );
 
         match data::save_saved_state_atomic(&state) {
             Ok(()) => {

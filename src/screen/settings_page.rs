@@ -9,6 +9,7 @@ use crate::{
     modal::{self, LayoutManager, audio::AudioStream, network_editor::NetworkEditor},
     screen::dashboard::sidebar,
     style::{self, UiTokens, text_size},
+    update::{ReleaseAvailability, UpdateCheckStatus, UpdateOutcome},
     version,
     widget::pick_list,
 };
@@ -252,6 +253,11 @@ impl SettingsCategory {
                 "github",
                 "license",
                 "attribution",
+                "update",
+                "updates",
+                "check for updates",
+                "release channel",
+                "automatic updates",
             ],
         }
     }
@@ -469,6 +475,7 @@ pub struct SettingsPageContext<'a> {
     pub pane_count: usize,
     pub network_restart_pending: bool,
     pub active_streams: Vec<exchange::TickerInfo>,
+    pub update_state: &'a crate::update::UpdateState,
 }
 
 pub fn view<'a>(ctx: SettingsPageContext<'a>) -> Element<'a, AppMessage> {
@@ -498,6 +505,7 @@ pub fn view<'a>(ctx: SettingsPageContext<'a>) -> Element<'a, AppMessage> {
             pane_count: ctx.pane_count,
             network_restart_pending: ctx.network_restart_pending,
             active_streams: ctx.active_streams.clone(),
+            update_state: ctx.update_state,
         };
         content_column(&ctx, size.width)
     })
@@ -879,7 +887,7 @@ fn category_sections<'a>(
         SettingsCategory::AudioNotifications => audio_sections(ctx),
         SettingsCategory::StorageCache => storage_sections(),
         SettingsCategory::Diagnostics => diagnostics_sections(ctx),
-        SettingsCategory::About => about_sections(),
+        SettingsCategory::About => about_sections(ctx),
     }
 }
 
@@ -1552,8 +1560,22 @@ fn diagnostics_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, Ap
     )]
 }
 
-fn about_sections<'a>() -> Vec<Element<'a, AppMessage>> {
-    let (version_label, commit_label) = version::app_build_version_parts();
+fn build_commit_element<'a>() -> Element<'a, AppMessage> {
+    let (_, commit_label) = version::app_build_version_parts();
+    match (commit_label, version::build_commit_url()) {
+        (Some(label), Some(url)) => {
+            button(text(label).size(text_size::SMALL).font(style::AZERET_MONO))
+                .padding(0)
+                .style(style::button::text_link_secondary)
+                .on_press(AppMessage::OpenUrlRequested(Cow::Owned(url)))
+                .into()
+        }
+        _ => value_text("Release build"),
+    }
+}
+
+fn about_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMessage>> {
+    let (version_label, _) = version::app_build_version_parts();
     let github: Element<'a, AppMessage> = button(
         text("GitHub repository")
             .size(text_size::BODY)
@@ -1565,16 +1587,132 @@ fn about_sections<'a>() -> Vec<Element<'a, AppMessage>> {
         version::GITHUB_REPOSITORY_URL,
     )))
     .into();
-    let commit: Element<'a, AppMessage> = match (commit_label, version::build_commit_url()) {
-        (Some(label), Some(url)) => {
-            button(text(label).size(text_size::SMALL).font(style::AZERET_MONO))
-                .padding(0)
-                .style(style::button::text_link_secondary)
-                .on_press(AppMessage::OpenUrlRequested(Cow::Owned(url)))
-                .into()
-        }
-        _ => value_text("Release build"),
+    let commit: Element<'a, AppMessage> = build_commit_element();
+
+    let update_state = ctx.update_state;
+    let checking = matches!(update_state.status, UpdateCheckStatus::Checking);
+    let automatic_toggle: Element<'a, AppMessage> = toggler(update_state.automatic_checks)
+        .on_toggle(AppMessage::SetAutomaticUpdateChecks)
+        .style(style::controls::toggler)
+        .into();
+    let check_button = standard_button(
+        if checking {
+            "Checking…"
+        } else {
+            "Check for updates"
+        },
+        Some(style::icons::UiIcon::Refresh),
+        (!checking).then_some(AppMessage::CheckForUpdatesManual),
+    );
+    let last_checked = match update_state.last_checked_at {
+        Some(at) => format!(
+            "{} UTC · {}",
+            at.format("%Y-%m-%d %H:%M"),
+            data::util::relative_time_label(at)
+        ),
+        None => "Never".to_string(),
     };
+    let latest_known = update_state
+        .latest_known_version()
+        .unwrap_or("—")
+        .to_string();
+    let channel = update_state.installed.channel().label();
+    let installed_version = update_state.installed.display_version();
+    let mut update_rows: Vec<Element<'a, AppMessage>> = vec![
+        setting_row(
+            "Installed version",
+            "Version and build channel of this installation.",
+            value_text(installed_version),
+        ),
+        setting_row(
+            "Build commit",
+            "Source commit for this build.",
+            build_commit_element(),
+        ),
+        setting_row(
+            "Release channel",
+            "Release channel used to compare versions.",
+            value_text(channel),
+        ),
+        setting_row(
+            "Latest available version",
+            "Newest version reported by the last update check.",
+            value_text(latest_known),
+        ),
+        setting_row(
+            "Last update check",
+            "Time of the most recent update check in UTC.",
+            value_text(last_checked),
+        ),
+        setting_row(
+            "Update status",
+            "Result of the most recent update check.",
+            value_text(update_state.status_summary()),
+        ),
+        setting_row(
+            "Automatic update checks",
+            "Check for new releases in the background at startup and periodically.",
+            automatic_toggle,
+        ),
+        setting_row(
+            "Manual check",
+            "Check GitHub for updates now without waiting for the next scheduled check.",
+            check_button,
+        ),
+    ];
+
+    if let UpdateCheckStatus::Checked(UpdateOutcome::UpdateAvailable(info)) = &update_state.status {
+        let view_release = standard_button(
+            "View release",
+            Some(style::icons::UiIcon::ExternalLink),
+            Some(AppMessage::OpenUrlRequested(Cow::Owned(
+                info.release_url.clone(),
+            ))),
+        );
+        let mut actions = row![view_release].spacing(8).align_y(Alignment::Center);
+        if info.availability == ReleaseAvailability::DownloadableRelease
+            && let Some(url) = info.download_url.as_ref()
+        {
+            actions = actions.push(standard_button(
+                "Download",
+                Some(style::icons::UiIcon::Download),
+                Some(AppMessage::OpenUrlRequested(Cow::Owned(url.clone()))),
+            ));
+        }
+        let availability_detail = match info.availability {
+            ReleaseAvailability::DownloadableRelease => {
+                "A binary release for this platform is available."
+            }
+            ReleaseAvailability::ReleaseWithoutBinary => {
+                "The release has no binary for this platform."
+            }
+            ReleaseAvailability::SourceTagOnly => "Source tag only · no binary release.",
+        };
+        update_rows.push(
+            container(
+                row![
+                    column![
+                        text(format!("Update available: {}", info.available_version))
+                            .size(text_size::BODY)
+                            .font(style::UI_FONT_MEDIUM)
+                            .style(style::title_text),
+                        text(availability_detail)
+                            .size(text_size::SMALL)
+                            .style(style::secondary_text)
+                            .wrapping(iced::widget::text::Wrapping::Word),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                    actions,
+                ]
+                .spacing(16)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .into(),
+        );
+    }
 
     vec![
         section_card(
@@ -1593,6 +1731,11 @@ fn about_sections<'a>() -> Vec<Element<'a, AppMessage>> {
                     github,
                 ),
             ],
+        ),
+        section_card(
+            "Updates",
+            "Installed version, release channel, and background update checks.",
+            update_rows,
         ),
         section_card(
             "License & attribution",
@@ -1625,6 +1768,7 @@ mod tests {
         assert!(filtered_categories("debug terminal").contains(&SettingsCategory::Diagnostics));
         assert!(filtered_categories("theme").contains(&SettingsCategory::Appearance));
         assert!(filtered_categories("github").contains(&SettingsCategory::About));
+        assert!(filtered_categories("updates").contains(&SettingsCategory::About));
         assert!(filtered_categories("sidebar position").contains(&SettingsCategory::General));
         assert!(filtered_categories("impossible-keyword-xyz").is_empty());
 
@@ -2009,6 +2153,109 @@ mod tests {
         }
     }
 
+    fn assert_settings_page_renders_for_update_state(update_state: &crate::update::UpdateState) {
+        let mut state = SettingsPageState::default();
+        state.update(Message::SelectCategory(SettingsCategory::About));
+        let theme = Theme::Custom(data::config::theme::default_theme().into());
+        let network = data::Network::default();
+        let network_editor = NetworkEditor::new(&network);
+        let (audio_stream, _) = AudioStream::new(data::AudioStream::default());
+        let layout_manager = LayoutManager::new();
+        let _element: Element<'_, AppMessage> = view(SettingsPageContext {
+            state: &state,
+            current_theme: &theme,
+            network_editor: &network_editor,
+            network_config: &network,
+            audio_stream: &audio_stream,
+            layout_manager: &layout_manager,
+            timezone: data::UserTimezone::default(),
+            ui_scale_factor: data::ScaleFactor::default(),
+            sidebar_position: sidebar_config::Position::Left,
+            volume_size_unit: SizeUnit::Base,
+            cache_enabled: false,
+            metadata_loading: false,
+            metadata_last_update: None,
+            debug_terminal_enabled: false,
+            connectivity_phase: ConnectivityPhase::Online,
+            connected_streams: 0,
+            expected_streams: 0,
+            offline_reason: None,
+            active_layout_name: "Default",
+            layout_count: 1,
+            pane_count: 1,
+            network_restart_pending: false,
+            active_streams: Vec::new(),
+            update_state,
+        });
+    }
+
+    #[test]
+    fn settings_page_view_constructs_for_multiple_update_states() {
+        assert_settings_page_renders_for_update_state(&crate::update::UpdateState::new(true, None));
+
+        let installed = crate::update::InstalledBuild {
+            app_version: "0.8.10".to_string(),
+            git_sha: Some("abcdef1234567890".to_string()),
+            git_branch: Some("develop".to_string()),
+            is_release_tag: false,
+            is_official_release: false,
+        };
+        let downloadable = crate::update::AvailableUpdate {
+            installed_version: "v0.8.10-dev".to_string(),
+            available_version: "v0.9.0".to_string(),
+            tag_name: "v0.9.0".to_string(),
+            channel: crate::update::ReleaseChannel::Stable,
+            release_url: "https://github.com/Niketion/flowdepth/releases/tag/v0.9.0".to_string(),
+            download_url: Some(
+                "https://github.com/Niketion/flowdepth/releases/download/v0.9.0/app.zip"
+                    .to_string(),
+            ),
+            asset_name: Some("app.zip".to_string()),
+            availability: crate::update::ReleaseAvailability::DownloadableRelease,
+            published_at: None,
+        };
+        let source_only = crate::update::AvailableUpdate {
+            download_url: None,
+            asset_name: None,
+            availability: crate::update::ReleaseAvailability::SourceTagOnly,
+            ..downloadable.clone()
+        };
+        let statuses = [
+            crate::update::UpdateCheckStatus::Idle,
+            crate::update::UpdateCheckStatus::Checking,
+            crate::update::UpdateCheckStatus::Checked(crate::update::UpdateOutcome::UpToDate {
+                latest_version: "v0.8.10".to_string(),
+                channel: crate::update::ReleaseChannel::Stable,
+                release_url: None,
+            }),
+            crate::update::UpdateCheckStatus::Checked(
+                crate::update::UpdateOutcome::UpdateAvailable(downloadable),
+            ),
+            crate::update::UpdateCheckStatus::Checked(
+                crate::update::UpdateOutcome::UpdateAvailable(source_only),
+            ),
+            crate::update::UpdateCheckStatus::Checked(
+                crate::update::UpdateOutcome::CannotCompare {
+                    installed_version: "v0.8.10-dev".to_string(),
+                    latest_version: Some("v0.9.0".to_string()),
+                    channel: crate::update::ReleaseChannel::Stable,
+                    release_url: None,
+                    reason: "Test reason".to_string(),
+                },
+            ),
+            crate::update::UpdateCheckStatus::Error(crate::update::UpdateCheckError::Offline(
+                "offline".to_string(),
+            )),
+        ];
+        for status in statuses {
+            let mut update_state =
+                crate::update::UpdateState::with_installed(installed.clone(), true, None);
+            update_state.status = status;
+            update_state.last_checked_at = chrono::DateTime::from_timestamp(1_735_689_600, 0);
+            assert_settings_page_renders_for_update_state(&update_state);
+        }
+    }
+
     #[test]
     fn settings_page_view_constructs_for_every_category() {
         let mut state = SettingsPageState::default();
@@ -2017,6 +2264,7 @@ mod tests {
         let network_editor = NetworkEditor::new(&network);
         let (audio_stream, _) = AudioStream::new(data::AudioStream::default());
         let layout_manager = LayoutManager::new();
+        let update_state = crate::update::UpdateState::new(true, None);
         for category in SettingsCategory::ALL {
             state.update(Message::SelectCategory(category));
             assert_eq!(state.category, category);
@@ -2044,6 +2292,7 @@ mod tests {
                 pane_count: 1,
                 network_restart_pending: false,
                 active_streams: Vec::new(),
+                update_state: &update_state,
             });
         }
     }

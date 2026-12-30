@@ -5,7 +5,7 @@ use crate::version::{
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::fmt::Write as _;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const OFFICIAL_GITHUB_API_BASE: &str = "https://api.github.com/repos/Niketion/flowdepth";
 pub const PERIODIC_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
@@ -374,6 +374,192 @@ pub struct CheckResponse {
     pub outcome: UpdateOutcome,
     pub snapshot: CachedReleaseSnapshot,
     pub checked_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateCheckStatus {
+    Idle,
+    Checking,
+    Checked(UpdateOutcome),
+    Error(UpdateCheckError),
+}
+
+#[derive(Debug, Clone)]
+pub struct UpdateState {
+    pub installed: InstalledBuild,
+    pub automatic_checks: bool,
+    pub dismissed_version: Option<String>,
+    pub status: UpdateCheckStatus,
+    pub last_checked_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub next_auto_check_at: Option<Instant>,
+    pub rate_limit_reset_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub cached_snapshot: CachedReleaseSnapshot,
+    pub in_flight: bool,
+}
+
+impl UpdateState {
+    pub fn new(automatic_checks: bool, dismissed_version: Option<String>) -> Self {
+        Self::with_installed(
+            InstalledBuild::current(),
+            automatic_checks,
+            dismissed_version,
+        )
+    }
+
+    pub fn with_installed(
+        installed: InstalledBuild,
+        automatic_checks: bool,
+        dismissed_version: Option<String>,
+    ) -> Self {
+        Self {
+            installed,
+            automatic_checks,
+            dismissed_version,
+            status: UpdateCheckStatus::Idle,
+            last_checked_at: None,
+            next_auto_check_at: None,
+            rate_limit_reset_at: None,
+            cached_snapshot: CachedReleaseSnapshot::default(),
+            in_flight: false,
+        }
+    }
+
+    pub fn should_run_startup_check(&self) -> bool {
+        self.automatic_checks && !self.in_flight
+    }
+
+    fn rate_limited_at(&self, utc_now: chrono::DateTime<chrono::Utc>) -> bool {
+        self.rate_limit_reset_at
+            .is_some_and(|reset_at| utc_now < reset_at)
+    }
+
+    pub fn should_run_periodic_check(
+        &self,
+        now: Instant,
+        utc_now: chrono::DateTime<chrono::Utc>,
+    ) -> bool {
+        if !self.automatic_checks || self.in_flight || self.rate_limited_at(utc_now) {
+            return false;
+        }
+        self.next_auto_check_at.is_none_or(|next| now >= next)
+    }
+
+    pub fn begin_check(
+        &mut self,
+        manual: bool,
+        now: Instant,
+        utc_now: chrono::DateTime<chrono::Utc>,
+    ) -> bool {
+        let _ = now;
+        if self.in_flight {
+            return false;
+        }
+        if !manual && (!self.automatic_checks || self.rate_limited_at(utc_now)) {
+            return false;
+        }
+        self.in_flight = true;
+        self.status = UpdateCheckStatus::Checking;
+        true
+    }
+
+    pub fn apply_result(&mut self, result: Result<CheckResponse, UpdateCheckError>, now: Instant) {
+        self.in_flight = false;
+        match result {
+            Ok(response) => {
+                self.last_checked_at = Some(response.checked_at);
+                self.cached_snapshot = response.snapshot;
+                self.rate_limit_reset_at = None;
+                self.status = UpdateCheckStatus::Checked(response.outcome);
+            }
+            Err(error) => {
+                self.last_checked_at = Some(chrono::Utc::now());
+                if let UpdateCheckError::RateLimited {
+                    retry_after_epoch_secs,
+                    ..
+                } = &error
+                {
+                    let retry_after = *retry_after_epoch_secs;
+                    self.rate_limit_reset_at = Some(
+                        retry_after
+                            .and_then(|epoch| chrono::DateTime::from_timestamp(epoch, 0))
+                            .unwrap_or_else(|| chrono::Utc::now() + chrono::Duration::minutes(5)),
+                    );
+                }
+                self.status = UpdateCheckStatus::Error(error);
+            }
+        }
+        self.next_auto_check_at = self.automatic_checks.then(|| now + PERIODIC_CHECK_INTERVAL);
+    }
+
+    pub fn set_automatic_checks(&mut self, enabled: bool, now: Instant) {
+        self.automatic_checks = enabled;
+        self.next_auto_check_at = enabled.then(|| now + PERIODIC_CHECK_INTERVAL);
+    }
+
+    pub fn visible_notification(&self) -> Option<&AvailableUpdate> {
+        match &self.status {
+            UpdateCheckStatus::Checked(UpdateOutcome::UpdateAvailable(update))
+                if self.dismissed_version.as_deref() != Some(update.tag_name.as_str()) =>
+            {
+                Some(update)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn dismiss_notification(&mut self, tag_name: String) {
+        self.dismissed_version = Some(tag_name);
+    }
+
+    pub fn latest_known_version(&self) -> Option<&str> {
+        match &self.status {
+            UpdateCheckStatus::Checked(UpdateOutcome::UpdateAvailable(update)) => {
+                Some(update.available_version.as_str())
+            }
+            UpdateCheckStatus::Checked(UpdateOutcome::UpToDate { latest_version, .. }) => {
+                Some(latest_version.as_str())
+            }
+            UpdateCheckStatus::Checked(UpdateOutcome::CannotCompare { latest_version, .. }) => {
+                latest_version.as_deref()
+            }
+            UpdateCheckStatus::Idle | UpdateCheckStatus::Checking | UpdateCheckStatus::Error(_) => {
+                None
+            }
+        }
+    }
+
+    pub fn status_summary(&self) -> String {
+        match &self.status {
+            UpdateCheckStatus::Idle => "Not checked yet".to_string(),
+            UpdateCheckStatus::Checking => "Checking for updates…".to_string(),
+            UpdateCheckStatus::Checked(UpdateOutcome::UpToDate { latest_version, .. }) => {
+                format!("Up to date (latest: {latest_version})")
+            }
+            UpdateCheckStatus::Checked(UpdateOutcome::UpdateAvailable(update)) => {
+                match update.availability {
+                    ReleaseAvailability::DownloadableRelease => {
+                        format!("Update available: {}", update.available_version)
+                    }
+                    ReleaseAvailability::ReleaseWithoutBinary => {
+                        format!(
+                            "Update available: {} (no binary for this platform)",
+                            update.available_version
+                        )
+                    }
+                    ReleaseAvailability::SourceTagOnly => {
+                        format!(
+                            "Update available: {} (source tag only · no binary release)",
+                            update.available_version
+                        )
+                    }
+                }
+            }
+            UpdateCheckStatus::Checked(UpdateOutcome::CannotCompare { reason, .. }) => {
+                format!("Cannot compare versions: {reason}")
+            }
+            UpdateCheckStatus::Error(error) => format!("Update check failed: {error}"),
+        }
+    }
 }
 
 pub fn parse_develop_tag_sha(tag: &str) -> Option<&str> {
@@ -1612,6 +1798,168 @@ mod tests {
         };
         assert_eq!(retry_after_epoch_secs, Some(1_800_000_000));
         assert!(message.contains("rate limit"));
+    }
+
+    fn available_update(tag_name: &str, availability: ReleaseAvailability) -> AvailableUpdate {
+        let downloadable = availability == ReleaseAvailability::DownloadableRelease;
+        AvailableUpdate {
+            installed_version: "v0.8.10".to_string(),
+            available_version: tag_name.to_string(),
+            tag_name: tag_name.to_string(),
+            channel: ReleaseChannel::Stable,
+            release_url: format!("https://github.com/Niketion/flowdepth/releases/tag/{tag_name}"),
+            download_url: downloadable.then(|| {
+                format!(
+                    "https://github.com/Niketion/flowdepth/releases/download/{tag_name}/flowdepth.zip"
+                )
+            }),
+            asset_name: downloadable.then(|| "flowdepth.zip".to_string()),
+            availability,
+            published_at: None,
+        }
+    }
+
+    fn check_response(outcome: UpdateOutcome) -> CheckResponse {
+        CheckResponse {
+            outcome,
+            snapshot: CachedReleaseSnapshot::default(),
+            checked_at: chrono::DateTime::from_timestamp(1_800_000_000, 0)
+                .expect("valid timestamp"),
+        }
+    }
+
+    #[test]
+    fn automatic_update_checks_default_and_gate_startup_and_periodic_runs() {
+        let now = Instant::now();
+        let utc_now = chrono::DateTime::from_timestamp(1_800_000_000, 0).expect("valid timestamp");
+        let mut state = UpdateState::with_installed(stable_build("0.8.10"), true, None);
+        assert!(state.automatic_checks);
+        assert!(state.should_run_startup_check());
+        assert!(state.should_run_periodic_check(now, utc_now));
+
+        assert!(state.begin_check(false, now, utc_now));
+        assert!(state.in_flight);
+        assert_eq!(state.status, UpdateCheckStatus::Checking);
+        assert!(!state.begin_check(true, now, utc_now));
+        assert!(!state.should_run_startup_check());
+        assert!(!state.should_run_periodic_check(now, utc_now));
+
+        state.apply_result(
+            Ok(check_response(UpdateOutcome::UpToDate {
+                latest_version: "v0.8.10".to_string(),
+                channel: ReleaseChannel::Stable,
+                release_url: None,
+            })),
+            now,
+        );
+        assert!(!state.in_flight);
+        assert_eq!(
+            state.next_auto_check_at,
+            Some(now + PERIODIC_CHECK_INTERVAL)
+        );
+        assert!(!state.should_run_periodic_check(now, utc_now));
+        assert!(state.should_run_periodic_check(now + PERIODIC_CHECK_INTERVAL, utc_now));
+
+        state.set_automatic_checks(false, now + PERIODIC_CHECK_INTERVAL);
+        assert!(!state.automatic_checks);
+        assert_eq!(state.next_auto_check_at, None);
+        assert!(!state.should_run_startup_check());
+        assert!(!state.should_run_periodic_check(now + PERIODIC_CHECK_INTERVAL, utc_now));
+        assert!(!state.begin_check(false, now + PERIODIC_CHECK_INTERVAL, utc_now));
+        assert!(state.begin_check(true, now + PERIODIC_CHECK_INTERVAL, utc_now));
+        assert!(state.in_flight);
+        state.apply_result(
+            Ok(check_response(UpdateOutcome::UpToDate {
+                latest_version: "v0.8.10".to_string(),
+                channel: ReleaseChannel::Stable,
+                release_url: None,
+            })),
+            now + PERIODIC_CHECK_INTERVAL,
+        );
+        assert_eq!(state.next_auto_check_at, None);
+    }
+
+    #[test]
+    fn rate_limit_backoff_defers_periodic_checks_until_reset_while_manual_runs() {
+        let now = Instant::now();
+        let utc_now = chrono::DateTime::from_timestamp(1_800_000_000, 0).expect("valid timestamp");
+        let reset_epoch = 1_800_000_000 + 12 * 60 * 60;
+        let reset_at = chrono::DateTime::from_timestamp(reset_epoch, 0).expect("valid timestamp");
+        let mut state = UpdateState::with_installed(stable_build("0.8.10"), true, None);
+        assert!(state.begin_check(false, now, utc_now));
+        state.apply_result(
+            Err(UpdateCheckError::RateLimited {
+                retry_after_epoch_secs: Some(reset_epoch),
+                message: "API rate limit exceeded".to_string(),
+            }),
+            now,
+        );
+        assert_eq!(state.rate_limit_reset_at, Some(reset_at));
+        assert!(matches!(
+            state.status,
+            UpdateCheckStatus::Error(UpdateCheckError::RateLimited { .. })
+        ));
+
+        let due = now + PERIODIC_CHECK_INTERVAL;
+        let before_reset = reset_at - chrono::Duration::seconds(1);
+        let after_reset = reset_at + chrono::Duration::seconds(1);
+        assert!(!state.should_run_periodic_check(due, before_reset));
+        assert!(!state.begin_check(false, due, before_reset));
+        assert!(state.begin_check(true, due, before_reset));
+        state.apply_result(
+            Ok(check_response(UpdateOutcome::UpToDate {
+                latest_version: "v0.8.10".to_string(),
+                channel: ReleaseChannel::Stable,
+                release_url: None,
+            })),
+            due,
+        );
+        assert_eq!(state.rate_limit_reset_at, None);
+
+        let mut after_reset_state = UpdateState::with_installed(stable_build("0.8.10"), true, None);
+        assert!(after_reset_state.begin_check(false, now, utc_now));
+        after_reset_state.apply_result(
+            Err(UpdateCheckError::RateLimited {
+                retry_after_epoch_secs: Some(reset_epoch),
+                message: "API rate limit exceeded".to_string(),
+            }),
+            now,
+        );
+        assert!(after_reset_state.should_run_periodic_check(due, after_reset));
+        assert!(after_reset_state.begin_check(false, due, after_reset));
+    }
+
+    #[test]
+    fn dismissal_hides_matching_version_and_allows_newer_notification() {
+        let now = Instant::now();
+        let mut state = UpdateState::with_installed(stable_build("0.8.10"), true, None);
+        state.apply_result(
+            Ok(check_response(UpdateOutcome::UpdateAvailable(
+                available_update("v0.9.0", ReleaseAvailability::DownloadableRelease),
+            ))),
+            now,
+        );
+        assert_eq!(
+            state
+                .visible_notification()
+                .map(|update| update.tag_name.as_str()),
+            Some("v0.9.0")
+        );
+        state.dismiss_notification("v0.9.0".to_string());
+        assert!(state.visible_notification().is_none());
+
+        state.apply_result(
+            Ok(check_response(UpdateOutcome::UpdateAvailable(
+                available_update("v0.9.1", ReleaseAvailability::SourceTagOnly),
+            ))),
+            now,
+        );
+        assert_eq!(
+            state
+                .visible_notification()
+                .map(|update| update.tag_name.as_str()),
+            Some("v0.9.1")
+        );
     }
 
     #[test]

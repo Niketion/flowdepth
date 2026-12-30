@@ -971,6 +971,34 @@ fn legacy_saved_state_without_favorite_drawing_tools_loads_empty_favorites() {
 }
 
 #[test]
+fn update_preferences_default_for_legacy_state_and_round_trip() {
+    let path = temp_state_path("saved-state.json");
+    let mut value = serde_json::to_value(valid_state()).unwrap();
+    let object = value.as_object_mut().unwrap();
+    object.remove("automatic_update_checks");
+    object.remove("dismissed_update_version");
+    std::fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+
+    match load_saved_state_from_path(&path) {
+        StateLoadOutcome::Loaded(state) => {
+            assert!(state.automatic_update_checks);
+            assert_eq!(state.dismissed_update_version, None);
+        }
+        _ => panic!("unexpected outcome"),
+    }
+
+    let state = valid_state().with_update_preferences(false, Some("v0.9.0".to_string()));
+    std::fs::write(&path, serde_json::to_string(&state).unwrap()).unwrap();
+    match load_saved_state_from_path(&path) {
+        StateLoadOutcome::Loaded(loaded) => {
+            assert!(!loaded.automatic_update_checks);
+            assert_eq!(loaded.dismissed_update_version.as_deref(), Some("v0.9.0"));
+        }
+        _ => panic!("unexpected outcome"),
+    }
+}
+
+#[test]
 fn favorite_drawing_tools_round_trip_and_sanitize() {
     use crate::chart::kline::drawing::DrawingTool;
 

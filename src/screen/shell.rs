@@ -2,6 +2,8 @@
 //! pure formatting helpers. Every displayed metric comes from real runtime
 //! state supplied by the caller.
 
+use std::borrow::Cow;
+
 use crate::{
     Message,
     market_service::ConnectivityPhase,
@@ -772,6 +774,133 @@ pub fn status_bar_view<'a>(ctx: StatusBarContext<'a>) -> Element<'a, crate::Mess
         .width(Length::Fill)
         .height(Length::Fixed(sizing::STATUS_BAR_HEIGHT))
         .style(status_bar_surface)
+        .into()
+}
+
+const UPDATE_BANNER_HEIGHT: f32 = 32.0;
+
+fn update_banner_surface(theme: &Theme) -> ContainerStyle {
+    let tokens = UiTokens::from_theme(theme);
+    ContainerStyle {
+        text_color: Some(tokens.text_primary),
+        background: Some(
+            data::config::theme::mix_color(tokens.elevated_bg, tokens.accent_subtle, 0.35).into(),
+        ),
+        ..Default::default()
+    }
+}
+
+/// Renders the discreet update notification banner shown below the header
+/// when a newer release is available and has not been dismissed.
+pub fn update_banner_view<'a>(
+    update: &'a crate::update::AvailableUpdate,
+) -> Element<'a, crate::Message> {
+    let downloadable =
+        update.availability == crate::update::ReleaseAvailability::DownloadableRelease;
+    let icon = style::icons::ui_icon(
+        if downloadable {
+            style::icons::UiIcon::Download
+        } else {
+            style::icons::UiIcon::Info
+        },
+        sizing::ICON_XS,
+    );
+    let mut summary = format!(
+        "{} → {}",
+        update.installed_version, update.available_version
+    );
+    if update.availability == crate::update::ReleaseAvailability::SourceTagOnly {
+        summary.push_str(" · Source tag only · no binary release");
+    }
+
+    let mut banner_row = row![
+        icon,
+        text(summary)
+            .font(style::UI_FONT_MEDIUM)
+            .size(text_size::SMALL)
+            .style(style::title_text),
+        container(
+            text(update.channel.label())
+                .font(style::UI_FONT_MEDIUM)
+                .size(text_size::META)
+                .style(style::secondary_text),
+        )
+        .padding(padding::top(1.0).bottom(1.0).left(6.0).right(6.0))
+        .style(|theme: &Theme| style::controls::badge(theme, style::controls::BadgeTone::Neutral)),
+        space::horizontal(),
+        button(
+            container(
+                text("View release")
+                    .font(style::UI_FONT_MEDIUM)
+                    .size(text_size::SMALL)
+                    .align_y(Alignment::Center),
+            )
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
+        )
+        .height(Length::Fixed(sizing::CONTROL_SM))
+        .padding([0.0, 8.0])
+        .style(style::controls::standard_button)
+        .on_press(Message::OpenUrlRequested(Cow::Owned(
+            update.release_url.clone(),
+        ))),
+    ]
+    .spacing(spacing::SM)
+    .align_y(Alignment::Center);
+
+    if downloadable && let Some(url) = &update.download_url {
+        banner_row = banner_row.push(
+            button(
+                container(
+                    text("Download")
+                        .font(style::UI_FONT_MEDIUM)
+                        .size(text_size::SMALL)
+                        .align_y(Alignment::Center),
+                )
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+            )
+            .height(Length::Fixed(sizing::CONTROL_SM))
+            .padding([0.0, 8.0])
+            .style(style::controls::standard_button)
+            .on_press(Message::OpenUrlRequested(Cow::Owned(url.clone()))),
+        );
+    }
+
+    let dismiss = button(
+        container(style::icons::ui_icon(
+            style::icons::UiIcon::Close,
+            sizing::ICON_XS,
+        ))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center),
+    )
+    .width(Length::Fixed(sizing::CONTROL_SM))
+    .height(Length::Fixed(sizing::CONTROL_SM))
+    .padding(0)
+    .style(|theme, status| style::controls::icon_button(theme, status, false))
+    .on_press(Message::DismissUpdateNotification(update.tag_name.clone()));
+    banner_row = banner_row.push(dismiss);
+
+    let bar = column![
+        container(banner_row)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_y(Alignment::Center)
+            .padding(padding::left(spacing::MD).right(spacing::MD)),
+        rule::horizontal(1.0).style(divider_rule),
+    ]
+    .width(Length::Fill)
+    .height(Length::Fixed(UPDATE_BANNER_HEIGHT));
+
+    container(bar)
+        .width(Length::Fill)
+        .height(Length::Fixed(UPDATE_BANNER_HEIGHT))
+        .style(update_banner_surface)
         .into()
 }
 

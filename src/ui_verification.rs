@@ -2201,6 +2201,7 @@ fn visual_render_settings_page(
         focused_theme_index,
         ..Default::default()
     };
+    let update_state = crate::update::UpdateState::new(true, None);
     let network_restart_pending = matches!(
         category,
         crate::screen::settings_page::SettingsCategory::MarketDataConnections
@@ -2230,6 +2231,7 @@ fn visual_render_settings_page(
             pane_count,
             network_restart_pending,
             active_streams: Vec::new(),
+            update_state: &update_state,
         });
     let workspace_row = iced::widget::row![sidebar_view, settings_view]
         .spacing(crate::style::sizing::PANE_GAP)

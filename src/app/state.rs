@@ -77,6 +77,7 @@ pub(crate) struct SettingsState {
     pub(crate) settings: modal::settings::Settings,
     pub(crate) network_config: data::Network,
     pub(crate) running_network_config: data::Network,
+    pub(crate) update: crate::update::UpdateState,
 }
 
 impl WorkspaceState {

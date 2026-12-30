@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize};
 
 pub const CURRENT_SAVED_STATE_VERSION: u32 = 1;
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Layouts {
@@ -33,6 +37,10 @@ pub struct State {
     pub cache_market_metadata: bool,
     #[serde(default)]
     pub favorite_drawing_tools: Vec<crate::chart::kline::drawing::DrawingTool>,
+    #[serde(default = "default_true")]
+    pub automatic_update_checks: bool,
+    #[serde(default)]
+    pub dismissed_update_version: Option<String>,
 }
 
 impl Default for State {
@@ -50,6 +58,8 @@ impl Default for State {
             size_in_quote_ccy: exchange::SizeUnit::Base,
             debug_terminal_enabled: false,
             cache_market_metadata: false,
+            automatic_update_checks: true,
+            dismissed_update_version: None,
             favorite_drawing_tools: Vec::new(),
         }
     }
@@ -82,8 +92,20 @@ impl State {
             size_in_quote_ccy: volume_size_unit,
             debug_terminal_enabled,
             cache_market_metadata,
+            automatic_update_checks: true,
+            dismissed_update_version: None,
             favorite_drawing_tools: Vec::new(),
         }
+    }
+
+    pub fn with_update_preferences(
+        mut self,
+        automatic_update_checks: bool,
+        dismissed_update_version: Option<String>,
+    ) -> Self {
+        self.automatic_update_checks = automatic_update_checks;
+        self.dismissed_update_version = dismissed_update_version;
+        self
     }
 
     pub fn with_favorite_drawing_tools(
