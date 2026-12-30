@@ -359,6 +359,59 @@ fn command_palette_context<'a>(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThemeGalleryKey {
+    Navigate(screen::settings_page::GalleryNavAction),
+    Activate,
+    ClearFocus,
+}
+
+fn theme_gallery_key_event(
+    event: iced::Event,
+    status: iced::event::Status,
+    _window: window::Id,
+) -> Option<ThemeGalleryKey> {
+    use keyboard::key::Named;
+    use screen::settings_page::GalleryNavAction;
+
+    if status != iced::event::Status::Ignored {
+        return None;
+    }
+
+    let iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = event else {
+        return None;
+    };
+
+    match key {
+        keyboard::Key::Named(Named::ArrowLeft) => {
+            Some(ThemeGalleryKey::Navigate(GalleryNavAction::Left))
+        }
+        keyboard::Key::Named(Named::ArrowRight) => {
+            Some(ThemeGalleryKey::Navigate(GalleryNavAction::Right))
+        }
+        keyboard::Key::Named(Named::ArrowUp) => {
+            Some(ThemeGalleryKey::Navigate(GalleryNavAction::Up))
+        }
+        keyboard::Key::Named(Named::ArrowDown) => {
+            Some(ThemeGalleryKey::Navigate(GalleryNavAction::Down))
+        }
+        keyboard::Key::Named(Named::Tab) => Some(ThemeGalleryKey::Navigate(if modifiers.shift() {
+            GalleryNavAction::Prev
+        } else {
+            GalleryNavAction::Next
+        })),
+        keyboard::Key::Named(Named::Home) => {
+            Some(ThemeGalleryKey::Navigate(GalleryNavAction::First))
+        }
+        keyboard::Key::Named(Named::End) => Some(ThemeGalleryKey::Navigate(GalleryNavAction::Last)),
+        keyboard::Key::Named(Named::Enter) | keyboard::Key::Named(Named::Space) => {
+            Some(ThemeGalleryKey::Activate)
+        }
+        keyboard::Key::Named(Named::Escape) => Some(ThemeGalleryKey::ClearFocus),
+        _ => None,
+    }
+}
+
 impl Flowsurface {
     fn new() -> (Self, Task<Message>) {
         let load_outcome = layout::load_saved_state();
@@ -479,6 +532,7 @@ impl Flowsurface {
                 windowing_mode,
                 startup_loading: StartupLoading::new(),
                 startup_main_window_target,
+                main_window_width: startup_main_window_target.size.width,
                 closing_startup_window: None,
                 #[cfg(target_os = "windows")]
                 closing_main_window: false,
@@ -787,11 +841,19 @@ impl Flowsurface {
                 };
                 Task::batch([task, action_task])
             }
-            Message::ThemeSelected(theme) => app::layout_window::handle_theme_selected(
-                &mut self.workspace,
-                self.window.main_window.id,
-                theme,
-            ),
+            Message::ThemeSelected(theme) => {
+                if self.modals.settings_page.focused_theme_index.is_some() {
+                    self.modals.settings_page.focused_theme_index =
+                        data::config::theme::predefined_themes()
+                            .iter()
+                            .position(|candidate| candidate == &theme);
+                }
+                app::layout_window::handle_theme_selected(
+                    &mut self.workspace,
+                    self.window.main_window.id,
+                    theme,
+                )
+            }
             Message::Dashboard { layout_id, event } => {
                 app::layout_window::handle_dashboard_message(
                     &self.window,
@@ -1528,9 +1590,15 @@ impl Flowsurface {
         };
 
         let palette_open = self.modals.command_palette.is_open();
+        let theme_gallery_active = self.modals.settings_page.open
+            && self.modals.settings_page.category
+                == screen::settings_page::SettingsCategory::Appearance
+            && !palette_open;
+        let theme_gallery_focus_active =
+            theme_gallery_active && self.modals.settings_page.focused_theme_index.is_some();
         let hotkeys = keyboard::listen()
-            .with(palette_open)
-            .filter_map(|(palette_open, event)| {
+            .with((palette_open, theme_gallery_focus_active))
+            .filter_map(|((palette_open, theme_gallery_focus_active), event)| {
                 let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
                     return None;
                 };
@@ -1560,6 +1628,11 @@ impl Flowsurface {
                     };
                 }
                 match key {
+                    keyboard::Key::Named(keyboard::key::Named::Escape)
+                        if theme_gallery_focus_active =>
+                    {
+                        None
+                    }
                     keyboard::Key::Named(keyboard::key::Named::Escape) => Some(Message::GoBack),
                     keyboard::Key::Character(value)
                         if modifiers.command()
@@ -1585,6 +1658,42 @@ impl Flowsurface {
                 }
             });
 
+        let theme_gallery = if theme_gallery_active {
+            let active_index = data::config::theme::predefined_themes()
+                .iter()
+                .position(|theme| theme == &self.workspace.theme.0)
+                .unwrap_or(0);
+            let context = (
+                screen::settings_page::theme_gallery_columns_for_window(
+                    self.window.main_window_width,
+                ),
+                self.modals.settings_page.focused_theme_index,
+                active_index,
+            );
+            iced::event::listen_with(theme_gallery_key_event)
+                .with(context)
+                .filter_map(|((columns, focused_index, active_index), key)| match key {
+                    ThemeGalleryKey::Navigate(action) => Some(Message::SettingsPage(
+                        screen::settings_page::Message::NavigateThemes {
+                            action,
+                            columns,
+                            active_index,
+                        },
+                    )),
+                    ThemeGalleryKey::Activate => focused_index.and_then(|index| {
+                        data::config::theme::predefined_themes()
+                            .get(index)
+                            .cloned()
+                            .map(Message::ThemeSelected)
+                    }),
+                    ThemeGalleryKey::ClearFocus => focused_index.map(|_| {
+                        Message::SettingsPage(screen::settings_page::Message::ClearThemeFocus)
+                    }),
+                })
+        } else {
+            Subscription::none()
+        };
+
         Subscription::batch(vec![
             exchange_streams,
             news,
@@ -1593,6 +1702,7 @@ impl Flowsurface {
             tick,
             debug_terminal,
             hotkeys,
+            theme_gallery,
             #[cfg(target_os = "windows")]
             if self.window.windowing_mode.allows_native_popout() && !self.window.closing_main_window
             {

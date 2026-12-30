@@ -15,20 +15,33 @@ use crate::{
 use data::{
     config::{
         MAX_SCALE, MIN_SCALE,
-        theme::{default_theme, legacy_flowsurface_theme},
+        theme::{mix_color, predefined_themes},
     },
     sidebar as sidebar_config,
 };
 use exchange::SizeUnit;
 use iced::{
     Alignment, Element, Length, Theme, padding,
-    widget::{button, column, container, row, rule, scrollable, text, text_input, toggler},
+    widget::{
+        button, column, container, responsive, row, rule, scrollable, text, text_input, toggler,
+    },
 };
 
 const NAV_WIDTH: f32 = 240.0;
-const CONTENT_MAX_WIDTH: f32 = 820.0;
+const CONTENT_MAX_WIDTH: f32 = 860.0;
 const NAV_ITEM_HEIGHT: f32 = 34.0;
 const CONTROL_HEIGHT: f32 = 30.0;
+const THEME_GALLERY_GAP: f32 = 10.0;
+const THEME_GALLERY_CARD_HEIGHT: f32 = 90.0;
+const THEME_GALLERY_CARD_PADDING: f32 = 12.0;
+const THEME_GALLERY_SWATCH_HEIGHT: f32 = 26.0;
+const THEME_GALLERY_MIN_THREE_COLUMNS_WIDTH: f32 = 660.0;
+const THEME_GALLERY_MIN_TWO_COLUMNS_WIDTH: f32 = 420.0;
+const CHROME_NAV_RAIL_WIDTH: f32 = 44.0;
+const CHROME_NAV_GAP_PADDING: f32 = 24.0;
+const SETTINGS_NAV_WIDTH: f32 = 241.0;
+const CONTENT_OUTER_PADDING: f32 = 56.0;
+const SECTION_CARD_PADDING: f32 = 32.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsCategory {
@@ -277,11 +290,104 @@ pub fn filtered_categories(query: &str) -> Vec<SettingsCategory> {
         .collect()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GalleryNavAction {
+    Left,
+    Right,
+    Up,
+    Down,
+    Next,
+    Prev,
+    First,
+    Last,
+}
+
+pub fn theme_gallery_columns(available_width: f32) -> usize {
+    if available_width >= THEME_GALLERY_MIN_THREE_COLUMNS_WIDTH {
+        3
+    } else if available_width >= THEME_GALLERY_MIN_TWO_COLUMNS_WIDTH {
+        2
+    } else {
+        1
+    }
+}
+
+pub fn theme_gallery_columns_for_window(window_width: f32) -> usize {
+    let available_width = (window_width
+        - CHROME_NAV_RAIL_WIDTH
+        - CHROME_NAV_GAP_PADDING
+        - SETTINGS_NAV_WIDTH
+        - CONTENT_OUTER_PADDING
+        - SECTION_CARD_PADDING)
+        .clamp(0.0, CONTENT_MAX_WIDTH - SECTION_CARD_PADDING);
+    theme_gallery_columns(available_width)
+}
+
+pub fn move_gallery_focus(
+    current: Option<usize>,
+    active_index: usize,
+    count: usize,
+    columns: usize,
+    action: GalleryNavAction,
+) -> usize {
+    if count == 0 {
+        return 0;
+    }
+
+    let columns = columns.max(1);
+    let last = count - 1;
+    let active = active_index.min(last);
+
+    let Some(current) = current else {
+        return match action {
+            GalleryNavAction::Left
+            | GalleryNavAction::Right
+            | GalleryNavAction::Up
+            | GalleryNavAction::Down => active,
+            GalleryNavAction::Next | GalleryNavAction::First => 0,
+            GalleryNavAction::Prev | GalleryNavAction::Last => last,
+        };
+    };
+
+    let current = current.min(last);
+    match action {
+        GalleryNavAction::Left => current.saturating_sub(1),
+        GalleryNavAction::Right => (current + 1).min(last),
+        GalleryNavAction::Up => current.saturating_sub(columns),
+        GalleryNavAction::Down => (current + columns).min(last),
+        GalleryNavAction::Next => (current + 1) % count,
+        GalleryNavAction::Prev => {
+            if current == 0 {
+                last
+            } else {
+                current - 1
+            }
+        }
+        GalleryNavAction::First => 0,
+        GalleryNavAction::Last => last,
+    }
+}
+
+pub fn theme_preview_swatches(theme: &Theme) -> [iced::Color; 8] {
+    let tokens = UiTokens::from_theme(theme);
+    [
+        tokens.app_bg,
+        tokens.panel_bg,
+        tokens.elevated_bg,
+        tokens.text_primary,
+        tokens.accent,
+        tokens.positive,
+        tokens.negative,
+        tokens.highlight,
+    ]
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SettingsPageState {
     pub open: bool,
     pub category: SettingsCategory,
     pub search_query: String,
+    pub focused_theme_index: Option<usize>,
 }
 
 impl SettingsPageState {
@@ -293,13 +399,33 @@ impl SettingsPageState {
                     self.category = category;
                 }
                 self.search_query.clear();
+                self.focused_theme_index = None;
             }
-            Message::Close => self.open = false,
+            Message::Close => {
+                self.open = false;
+                self.focused_theme_index = None;
+            }
             Message::SelectCategory(category) => {
                 self.open = true;
                 self.category = category;
+                self.focused_theme_index = None;
             }
             Message::SearchChanged(query) => self.search_query = query,
+            Message::NavigateThemes {
+                action,
+                columns,
+                active_index,
+            } => {
+                let count = predefined_themes().len();
+                self.focused_theme_index = Some(move_gallery_focus(
+                    self.focused_theme_index,
+                    active_index,
+                    count,
+                    columns,
+                    action,
+                ));
+            }
+            Message::ClearThemeFocus => self.focused_theme_index = None,
         }
     }
 
@@ -314,6 +440,12 @@ pub enum Message {
     Close,
     SelectCategory(SettingsCategory),
     SearchChanged(String),
+    NavigateThemes {
+        action: GalleryNavAction,
+        columns: usize,
+        active_index: usize,
+    },
+    ClearThemeFocus,
 }
 
 pub struct SettingsPageContext<'a> {
@@ -346,7 +478,37 @@ pub struct SettingsPageContext<'a> {
 
 pub fn view<'a>(ctx: SettingsPageContext<'a>) -> Element<'a, AppMessage> {
     let nav = navigation_column(&ctx);
-    let content = content_column(&ctx);
+    let content: Element<'a, AppMessage> = responsive(move |size| {
+        let ctx = SettingsPageContext {
+            state: ctx.state,
+            current_theme: ctx.current_theme,
+            custom_theme: ctx.custom_theme,
+            theme_editor: ctx.theme_editor,
+            network_editor: ctx.network_editor,
+            network_config: ctx.network_config,
+            audio_stream: ctx.audio_stream,
+            layout_manager: ctx.layout_manager,
+            timezone: ctx.timezone,
+            ui_scale_factor: ctx.ui_scale_factor,
+            sidebar_position: ctx.sidebar_position,
+            volume_size_unit: ctx.volume_size_unit,
+            cache_enabled: ctx.cache_enabled,
+            metadata_loading: ctx.metadata_loading,
+            metadata_last_update: ctx.metadata_last_update,
+            debug_terminal_enabled: ctx.debug_terminal_enabled,
+            connectivity_phase: ctx.connectivity_phase,
+            connected_streams: ctx.connected_streams,
+            expected_streams: ctx.expected_streams,
+            offline_reason: ctx.offline_reason,
+            active_layout_name: ctx.active_layout_name,
+            layout_count: ctx.layout_count,
+            pane_count: ctx.pane_count,
+            network_restart_pending: ctx.network_restart_pending,
+            active_streams: ctx.active_streams.clone(),
+        };
+        content_column(&ctx, size.width)
+    })
+    .into();
     row![nav, rule::vertical(1.0).style(divider_rule), content]
         .width(Length::Fill)
         .height(Length::Fill)
@@ -492,7 +654,10 @@ fn navigation_column<'a>(ctx: &SettingsPageContext<'a>) -> Element<'a, AppMessag
     .into()
 }
 
-fn content_column<'a>(ctx: &SettingsPageContext<'a>) -> Element<'a, AppMessage> {
+fn content_column<'a>(
+    ctx: &SettingsPageContext<'a>,
+    available_width: f32,
+) -> Element<'a, AppMessage> {
     let category = ctx.state.category;
     let header = column![
         text(category.label())
@@ -507,8 +672,13 @@ fn content_column<'a>(ctx: &SettingsPageContext<'a>) -> Element<'a, AppMessage> 
     .width(Length::Fill);
     let divider = rule::horizontal(1.0).style(divider_rule);
 
+    let theme_columns = theme_gallery_columns(
+        ((available_width - CONTENT_OUTER_PADDING).min(CONTENT_MAX_WIDTH) - SECTION_CARD_PADDING)
+            .max(0.0),
+    );
+
     let mut content = column![header, divider].spacing(18).width(Length::Fill);
-    for section in category_sections(ctx) {
+    for section in category_sections(ctx, theme_columns) {
         content = content.push(section);
     }
 
@@ -663,10 +833,13 @@ fn item_card(theme: &Theme) -> container::Style {
     }
 }
 
-fn category_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMessage>> {
+fn category_sections<'a>(
+    ctx: &SettingsPageContext<'a>,
+    theme_columns: usize,
+) -> Vec<Element<'a, AppMessage>> {
     match ctx.state.category {
         SettingsCategory::General => general_sections(ctx),
-        SettingsCategory::Appearance => appearance_sections(ctx),
+        SettingsCategory::Appearance => appearance_sections(ctx, theme_columns),
         SettingsCategory::WorkspacesLayouts => workspaces_sections(ctx),
         SettingsCategory::MarketDataConnections => market_data_sections(ctx),
         SettingsCategory::ChartsOrderFlow => charts_sections(ctx),
@@ -761,26 +934,11 @@ fn general_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMes
     )]
 }
 
-fn appearance_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMessage>> {
-    let mut themes: Vec<Theme> = vec![
-        Theme::Custom(default_theme().into()),
-        Theme::Custom(legacy_flowsurface_theme().into()),
-    ];
-    for built_in in Theme::ALL.iter().cloned() {
-        if !themes.contains(&built_in) {
-            themes.push(built_in);
-        }
-    }
-    if let Some(custom_theme) = ctx.custom_theme
-        && !themes.contains(custom_theme)
-    {
-        themes.push(custom_theme.clone());
-    }
-    let theme_picker = pick_list(
-        themes,
-        Some(ctx.current_theme.clone()),
-        AppMessage::ThemeSelected,
-    );
+fn appearance_sections<'a>(
+    ctx: &SettingsPageContext<'a>,
+    columns: usize,
+) -> Vec<Element<'a, AppMessage>> {
+    let gallery = theme_gallery(ctx, columns);
     let palette_editor = ctx
         .theme_editor
         .view_embedded(ctx.current_theme)
@@ -788,13 +946,9 @@ fn appearance_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, App
 
     vec![
         section_card(
-            "Theme",
-            "Choose the application theme. FlowDepth Obsidian is the default.",
-            vec![setting_row(
-                "Active theme",
-                "Applies to every pane and shell surface.",
-                theme_picker,
-            )],
+            "Application theme",
+            "Select a theme to update the application shell, settings, and chart surfaces.",
+            vec![gallery],
         ),
         section_card(
             "Custom Palette Editor",
@@ -802,6 +956,100 @@ fn appearance_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, App
             vec![palette_editor],
         ),
     ]
+}
+
+fn theme_gallery<'a>(ctx: &SettingsPageContext<'a>, columns: usize) -> Element<'a, AppMessage> {
+    let columns = columns.max(1);
+    let themes = predefined_themes();
+    let focused_index = ctx.state.focused_theme_index;
+    let mut grid = column![].spacing(THEME_GALLERY_GAP).width(Length::Fill);
+
+    for (row_index, row_themes) in themes.chunks(columns).enumerate() {
+        let mut grid_row = row![]
+            .spacing(THEME_GALLERY_GAP)
+            .width(Length::Fill)
+            .align_y(Alignment::Start);
+        for (column_index, theme) in row_themes.iter().enumerate() {
+            let index = row_index * columns + column_index;
+            let is_selected = theme == ctx.current_theme;
+            let is_focused = focused_index == Some(index);
+            grid_row = grid_row.push(theme_gallery_card(theme.clone(), is_selected, is_focused));
+        }
+        for _ in row_themes.len()..columns {
+            grid_row = grid_row.push(iced::widget::Space::new().width(Length::Fill));
+        }
+        grid = grid.push(grid_row);
+    }
+
+    grid.into()
+}
+
+fn theme_gallery_card<'a>(
+    theme: Theme,
+    is_selected: bool,
+    is_focused: bool,
+) -> Element<'a, AppMessage> {
+    let preview_tokens = UiTokens::from_theme(&theme);
+    let swatches = theme_preview_swatches(&theme);
+
+    let mut top_row = row![
+        text(theme.to_string())
+            .size(text_size::BODY)
+            .font(style::UI_FONT_SEMIBOLD)
+            .wrapping(iced::widget::text::Wrapping::None)
+            .style(style::title_text),
+        iced::widget::space::horizontal(),
+    ]
+    .spacing(6.0)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    if is_selected {
+        top_row = top_row.push(
+            row![
+                badge("Active", style::controls::BadgeTone::Accent),
+                style::icons::ui_icon_styled(style::icons::UiIcon::CheckCircle, 16, |theme| {
+                    UiTokens::from_theme(theme).accent
+                }),
+            ]
+            .spacing(6.0)
+            .align_y(Alignment::Center),
+        );
+    }
+
+    let mut preview_row = row![].spacing(4.0).width(Length::Fill);
+    for swatch in swatches {
+        let border_color = mix_color(preview_tokens.text_primary, swatch, 0.14);
+        preview_row = preview_row.push(
+            container(iced::widget::Space::new())
+                .width(Length::Fill)
+                .height(Length::Fixed(THEME_GALLERY_SWATCH_HEIGHT))
+                .style(move |_: &Theme| container::Style {
+                    background: Some(swatch.into()),
+                    border: iced::Border {
+                        radius: style::radius::SM.into(),
+                        width: 1.0,
+                        color: border_color,
+                    },
+                    ..container::Style::default()
+                }),
+        );
+    }
+
+    let content = column![top_row, iced::widget::space::vertical(), preview_row,]
+        .spacing(8.0)
+        .width(Length::Fill)
+        .height(Length::Fill);
+
+    button(content)
+        .width(Length::Fill)
+        .height(Length::Fixed(THEME_GALLERY_CARD_HEIGHT))
+        .padding(THEME_GALLERY_CARD_PADDING)
+        .style(move |app_theme: &Theme, status| {
+            style::controls::theme_gallery_card(app_theme, status, is_selected, is_focused)
+        })
+        .on_press(AppMessage::ThemeSelected(theme))
+        .into()
 }
 
 fn workspaces_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMessage>> {
@@ -1428,5 +1676,234 @@ mod tests {
         assert_eq!(dashboard.panes.len(), pane_count);
         let saved_after = serde_json::to_value(&saved).expect("serialize saved state");
         assert_eq!(saved_before, saved_after);
+    }
+
+    #[test]
+    fn theme_gallery_columns_switch_at_expected_widths() {
+        assert_eq!(theme_gallery_columns(660.0), 3);
+        assert_eq!(theme_gallery_columns(659.9), 2);
+        assert_eq!(theme_gallery_columns(420.0), 2);
+        assert_eq!(theme_gallery_columns(419.9), 1);
+        assert_eq!(theme_gallery_columns(1200.0), 3);
+        assert_eq!(theme_gallery_columns(0.0), 1);
+    }
+
+    #[test]
+    fn theme_gallery_columns_for_window_account_for_settings_chrome() {
+        assert_eq!(theme_gallery_columns_for_window(1920.0), 3);
+        assert_eq!(theme_gallery_columns_for_window(1057.0), 3);
+        assert_eq!(theme_gallery_columns_for_window(1056.0), 2);
+        assert_eq!(theme_gallery_columns_for_window(817.0), 2);
+        assert_eq!(theme_gallery_columns_for_window(816.0), 1);
+        assert_eq!(theme_gallery_columns_for_window(4000.0), 3);
+    }
+
+    #[test]
+    fn theme_preview_swatches_match_semantic_tokens() {
+        let themes = [
+            (
+                "FlowDepth Obsidian",
+                Theme::Custom(data::config::theme::default_theme().into()),
+            ),
+            (
+                "Flowsurface Classic",
+                Theme::Custom(data::config::theme::legacy_flowsurface_theme().into()),
+            ),
+            ("Light", Theme::Light),
+        ];
+
+        for (label, theme) in themes {
+            let tokens = UiTokens::from_theme(&theme);
+            assert_eq!(
+                theme_preview_swatches(&theme),
+                [
+                    tokens.app_bg,
+                    tokens.panel_bg,
+                    tokens.elevated_bg,
+                    tokens.text_primary,
+                    tokens.accent,
+                    tokens.positive,
+                    tokens.negative,
+                    tokens.highlight,
+                ],
+                "{label}: preview swatches must follow UiTokens"
+            );
+        }
+    }
+
+    #[test]
+    fn move_gallery_focus_follows_grid_navigation_rules() {
+        assert_eq!(
+            move_gallery_focus(None, 4, 24, 3, GalleryNavAction::Right),
+            4
+        );
+        assert_eq!(
+            move_gallery_focus(None, 4, 24, 3, GalleryNavAction::Next),
+            0
+        );
+        assert_eq!(
+            move_gallery_focus(None, 4, 24, 3, GalleryNavAction::Prev),
+            23
+        );
+        assert_eq!(
+            move_gallery_focus(Some(0), 0, 24, 3, GalleryNavAction::Left),
+            0
+        );
+        assert_eq!(
+            move_gallery_focus(Some(23), 0, 24, 3, GalleryNavAction::Right),
+            23
+        );
+        assert_eq!(
+            move_gallery_focus(Some(4), 0, 24, 3, GalleryNavAction::Up),
+            1
+        );
+        assert_eq!(
+            move_gallery_focus(Some(22), 0, 24, 3, GalleryNavAction::Down),
+            23
+        );
+        assert_eq!(
+            move_gallery_focus(Some(23), 0, 24, 3, GalleryNavAction::Next),
+            0
+        );
+        assert_eq!(
+            move_gallery_focus(Some(0), 0, 24, 3, GalleryNavAction::Prev),
+            23
+        );
+        assert_eq!(
+            move_gallery_focus(Some(10), 0, 24, 3, GalleryNavAction::First),
+            0
+        );
+        assert_eq!(
+            move_gallery_focus(Some(10), 0, 24, 2, GalleryNavAction::Last),
+            23
+        );
+        assert_eq!(
+            move_gallery_focus(Some(10), 0, 24, 1, GalleryNavAction::Down),
+            11
+        );
+        assert_eq!(
+            move_gallery_focus(None, 0, 0, 3, GalleryNavAction::Right),
+            0
+        );
+    }
+
+    #[test]
+    fn theme_gallery_focus_state_navigates_and_clears() {
+        let mut state = SettingsPageState::default();
+        state.update(Message::SelectCategory(SettingsCategory::Appearance));
+        state.update(Message::NavigateThemes {
+            action: GalleryNavAction::Right,
+            columns: 3,
+            active_index: 2,
+        });
+        assert_eq!(state.focused_theme_index, Some(2));
+        state.update(Message::NavigateThemes {
+            action: GalleryNavAction::Down,
+            columns: 3,
+            active_index: 2,
+        });
+        assert_eq!(state.focused_theme_index, Some(5));
+        state.update(Message::ClearThemeFocus);
+        assert_eq!(state.focused_theme_index, None);
+        state.update(Message::NavigateThemes {
+            action: GalleryNavAction::Next,
+            columns: 3,
+            active_index: 2,
+        });
+        assert_eq!(state.focused_theme_index, Some(0));
+        state.update(Message::NavigateThemes {
+            action: GalleryNavAction::Last,
+            columns: 3,
+            active_index: 0,
+        });
+        assert_eq!(
+            state.focused_theme_index,
+            Some(predefined_themes().len() - 1)
+        );
+        state.update(Message::Close);
+        assert_eq!(state.focused_theme_index, None);
+        state.update(Message::Open(Some(SettingsCategory::Appearance)));
+        state.update(Message::NavigateThemes {
+            action: GalleryNavAction::Last,
+            columns: 3,
+            active_index: 0,
+        });
+        assert_eq!(
+            state.focused_theme_index,
+            Some(predefined_themes().len() - 1)
+        );
+        state.update(Message::SelectCategory(SettingsCategory::General));
+        assert_eq!(state.focused_theme_index, None);
+    }
+
+    #[test]
+    fn theme_selection_preserves_settings_page_panes_and_streams() {
+        let handles = exchange::adapter::AdapterHandles::spawn_venues(
+            &reqwest::Client::new(),
+            std::iter::empty::<exchange::adapter::Venue>(),
+            None,
+        );
+        let (tickers_table, _task) = crate::screen::dashboard::tickers_table::TickersTable::new(
+            handles,
+            data::MarketMetadata::default(),
+        );
+        let mut layout_manager = LayoutManager::new();
+        let second_id = uuid::Uuid::new_v4();
+        let data_dashboard = WorkspacePreset::FullWorkspace.build_dashboard(None);
+        layout_manager.insert_layout(
+            crate::layout::LayoutId {
+                unique: second_id,
+                name: "Second".to_string(),
+            },
+            crate::layout::dashboard_from_data(data_dashboard, second_id),
+        );
+
+        let mut workspace = crate::app::state::WorkspaceState {
+            layout_manager,
+            sidebar: crate::screen::dashboard::Sidebar {
+                state: data::Sidebar::default(),
+                tickers_table,
+            },
+            save_state_enabled: false,
+            theme: data::Theme::default(),
+        };
+
+        let snapshot = |workspace: &crate::app::state::WorkspaceState| {
+            workspace
+                .layout_manager
+                .layouts
+                .iter()
+                .map(|layout| {
+                    let dashboard = &layout.dashboard;
+                    (
+                        layout.id.unique,
+                        layout.id.name.clone(),
+                        dashboard.panes.iter().count(),
+                        dashboard.streams.depth_streams(None).len(),
+                        dashboard.streams.kline_streams(None).len(),
+                        dashboard.streams.combined_used().count(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let before = snapshot(&workspace);
+        assert!(before.iter().any(|(_, _, panes, depth, kline, streams)| {
+            *panes > 1 && (*depth > 0 || *kline > 0 || *streams > 0)
+        }));
+
+        let theme = predefined_themes()
+            .into_iter()
+            .find(|theme| theme.to_string() == "Light")
+            .expect("Light is a predefined theme");
+
+        let _ = crate::app::layout_window::handle_theme_selected(
+            &mut workspace,
+            crate::window::Id::unique(),
+            theme.clone(),
+        );
+
+        assert_eq!(workspace.theme.0, theme);
+        assert_eq!(snapshot(&workspace), before);
     }
 }

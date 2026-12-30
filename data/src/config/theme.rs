@@ -75,6 +75,33 @@ pub fn legacy_flowsurface_theme() -> Custom {
     )
 }
 
+/// Returns the authoritative catalog of predefined application themes.
+///
+/// FlowDepth Obsidian is first, Flowsurface Classic is second, and the
+/// remaining built-in iced themes follow without duplicates.
+pub fn predefined_themes() -> Vec<iced_core::Theme> {
+    let mut themes = Vec::with_capacity(2 + iced_core::Theme::ALL.len());
+    themes.push(iced_core::Theme::Custom(default_theme().into()));
+    themes.push(iced_core::Theme::Custom(legacy_flowsurface_theme().into()));
+    for built_in in iced_core::Theme::ALL.iter().cloned() {
+        if !themes.contains(&built_in) {
+            themes.push(built_in);
+        }
+    }
+    themes
+}
+
+/// Returns `true` for built-in themes and the named FlowDepth custom themes.
+pub fn is_predefined_theme(theme: &iced_core::Theme) -> bool {
+    match theme {
+        iced_core::Theme::Custom(custom) => {
+            let name = custom.to_string();
+            name == "FlowDepth Obsidian" || name == "Flowsurface Classic"
+        }
+        _ => true,
+    }
+}
+
 fn builtin_theme_from_name(name: &str) -> Option<iced_core::Theme> {
     Some(match name {
         "ferra" => iced_core::Theme::Ferra,
@@ -612,5 +639,44 @@ mod tests {
                 "{name} on panel surface must reach 4.5:1, got {ratio:.2}"
             );
         }
+    }
+
+    #[test]
+    fn predefined_themes_lists_named_themes_then_builtins_without_duplicates() {
+        let themes = predefined_themes();
+        assert_eq!(themes.len(), 24);
+        assert_eq!(themes[0].to_string(), "FlowDepth Obsidian");
+        assert_eq!(themes[1].to_string(), "Flowsurface Classic");
+        assert_eq!(&themes[2..], iced_core::Theme::ALL);
+
+        for (index, theme) in themes.iter().enumerate() {
+            assert!(
+                is_predefined_theme(theme),
+                "predefined theme at index {index} must be recognized"
+            );
+            for other in &themes[index + 1..] {
+                assert_ne!(theme, other, "predefined themes must be unique");
+            }
+        }
+    }
+
+    #[test]
+    fn is_predefined_theme_accepts_builtins_and_named_themes_only() {
+        let obsidian = iced_core::Theme::Custom(default_theme().into());
+        let classic = iced_core::Theme::Custom(legacy_flowsurface_theme().into());
+        assert!(is_predefined_theme(&obsidian));
+        assert!(is_predefined_theme(&classic));
+
+        for theme in iced_core::Theme::ALL {
+            assert!(is_predefined_theme(theme));
+        }
+
+        let mut seed = iced_core::Theme::Dark.seed();
+        seed.primary = Color::from_rgb8(92, 170, 255);
+        let custom = iced_core::Theme::custom("Custom".to_string(), seed);
+        assert!(!is_predefined_theme(&custom));
+
+        let other_named = iced_core::Theme::custom("FlowDepth Custom".to_string(), seed);
+        assert!(!is_predefined_theme(&other_named));
     }
 }

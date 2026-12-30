@@ -4,6 +4,7 @@
 //! coherent across FlowDepth Obsidian, Flowsurface Classic, and built-in themes.
 
 use crate::style::{UiTokens, radius};
+use data::config::theme::mix_color;
 use iced::{
     Background, Border, Color, Shadow, Theme, Vector,
     widget::{
@@ -324,6 +325,72 @@ pub fn segmented_button(theme: &Theme, status: button::Status, is_selected: bool
         text_color,
         background: Some(background.into()),
         border: outline(radius::SM, border_color),
+        ..Default::default()
+    }
+}
+
+pub fn theme_gallery_card(
+    theme: &Theme,
+    status: button::Status,
+    is_selected: bool,
+    is_focused: bool,
+) -> button::Style {
+    let tokens = UiTokens::from_theme(theme);
+
+    let (background, border_color) = if is_selected {
+        let (background, border_color) = match status {
+            button::Status::Active => (
+                mix_color(tokens.accent, tokens.control_bg, 0.10),
+                tokens.accent,
+            ),
+            button::Status::Hovered => (
+                mix_color(tokens.accent, tokens.control_bg, 0.14),
+                tokens.accent_hover,
+            ),
+            button::Status::Pressed => (tokens.accent_subtle, tokens.accent_pressed),
+            button::Status::Disabled => (
+                mix_color(tokens.accent, tokens.disabled_bg, 0.10),
+                tokens.accent.scale_alpha(0.45),
+            ),
+        };
+        (
+            background,
+            if is_focused {
+                tokens.focus_ring
+            } else {
+                border_color
+            },
+        )
+    } else {
+        let (background, border_color) = match status {
+            button::Status::Active => (tokens.control_bg, tokens.border_default),
+            button::Status::Hovered => (tokens.control_hover_bg, tokens.border_strong),
+            button::Status::Pressed => (tokens.control_active_bg, tokens.border_strong),
+            button::Status::Disabled => (tokens.disabled_bg, tokens.border_subtle),
+        };
+        (
+            background,
+            if is_focused {
+                tokens.focus_ring
+            } else {
+                border_color
+            },
+        )
+    };
+
+    let text_color = match status {
+        button::Status::Disabled => tokens.text_disabled,
+        _ => tokens.text_primary,
+    };
+
+    button::Style {
+        text_color,
+        background: Some(background.into()),
+        border: Border {
+            radius: radius::LG.into(),
+            width: if is_focused { 2.0 } else { 1.0 },
+            color: border_color,
+        },
         ..Default::default()
     }
 }
@@ -986,6 +1053,89 @@ mod tests {
                     .color,
                 tokens.focus_ring
             );
+        }
+    }
+
+    #[test]
+    fn theme_gallery_card_uses_neutral_and_accent_tinted_states() {
+        for (label, theme) in test_themes() {
+            let tokens = UiTokens::from_theme(&theme);
+            let saturated = [
+                tokens.accent,
+                tokens.accent_hover,
+                tokens.accent_pressed,
+                tokens.selection_bg,
+            ];
+
+            let active = theme_gallery_card(&theme, button::Status::Active, false, false);
+            assert_eq!(active.border.radius, radius::LG.into());
+            assert_eq!(active.border.width, 1.0);
+            assert_eq!(bg_color(active.background), Some(tokens.control_bg));
+            assert_eq!(active.border.color, tokens.border_default);
+            assert_eq!(active.text_color, tokens.text_primary);
+            assert_ne!(
+                bg_color(active.background),
+                Some(tokens.accent),
+                "{label}: unselected card must stay neutral"
+            );
+
+            let hovered = theme_gallery_card(&theme, button::Status::Hovered, false, false);
+            assert_eq!(bg_color(hovered.background), Some(tokens.control_hover_bg));
+            assert_eq!(hovered.border.color, tokens.border_strong);
+
+            let pressed = theme_gallery_card(&theme, button::Status::Pressed, false, false);
+            assert_eq!(bg_color(pressed.background), Some(tokens.control_active_bg));
+            assert_eq!(pressed.border.color, tokens.border_strong);
+
+            let disabled = theme_gallery_card(&theme, button::Status::Disabled, false, false);
+            assert_eq!(bg_color(disabled.background), Some(tokens.disabled_bg));
+            assert_eq!(disabled.text_color, tokens.text_disabled);
+
+            let selected = theme_gallery_card(&theme, button::Status::Active, true, false);
+            let selected_bg = bg_color(selected.background).unwrap();
+            assert_eq!(
+                selected_bg,
+                mix_color(tokens.accent, tokens.control_bg, 0.10),
+                "{label}: selected card fill must be a restrained accent tint"
+            );
+            assert_eq!(selected.border.color, tokens.accent);
+            assert_eq!(selected.border.radius, radius::LG.into());
+            assert_eq!(selected.border.width, 1.0);
+            assert_ne!(selected_bg, selected.border.color);
+            for forbidden in saturated {
+                assert_ne!(
+                    selected_bg, forbidden,
+                    "{label}: selected card must not use a saturated accent fill"
+                );
+            }
+
+            let selected_hovered = theme_gallery_card(&theme, button::Status::Hovered, true, false);
+            assert_eq!(
+                bg_color(selected_hovered.background),
+                Some(mix_color(tokens.accent, tokens.control_bg, 0.14))
+            );
+            assert_eq!(selected_hovered.border.color, tokens.accent_hover);
+
+            let selected_pressed = theme_gallery_card(&theme, button::Status::Pressed, true, false);
+            assert_eq!(
+                bg_color(selected_pressed.background),
+                Some(tokens.accent_subtle)
+            );
+            assert_eq!(selected_pressed.border.color, tokens.accent_pressed);
+
+            let unselected_focused =
+                theme_gallery_card(&theme, button::Status::Active, false, true);
+            assert_eq!(unselected_focused.border.color, tokens.focus_ring);
+            assert_eq!(unselected_focused.border.width, 2.0);
+            assert_eq!(
+                bg_color(unselected_focused.background),
+                Some(tokens.control_bg)
+            );
+
+            let selected_focused = theme_gallery_card(&theme, button::Status::Active, true, true);
+            assert_eq!(selected_focused.border.color, tokens.focus_ring);
+            assert_eq!(selected_focused.border.width, 2.0);
+            assert_eq!(bg_color(selected_focused.background), Some(selected_bg));
         }
     }
 

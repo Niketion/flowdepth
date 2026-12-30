@@ -211,6 +211,7 @@ pub enum Event {
     Opened(window::Id),
     Focused(window::Id),
     Unfocused(window::Id),
+    Resized(window::Id, Size),
 }
 
 pub fn events() -> Subscription<Event> {
@@ -230,6 +231,9 @@ fn filtered_events(
         }
         iced::Event::Window(iced::window::Event::Focused) => Some(Event::Focused(window)),
         iced::Event::Window(iced::window::Event::Unfocused) => Some(Event::Unfocused(window)),
+        iced::Event::Window(iced::window::Event::Resized(size)) => {
+            Some(Event::Resized(window, *size))
+        }
         _ => None,
     }
 }

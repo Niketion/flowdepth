@@ -186,6 +186,11 @@ pub(crate) fn handle_window_event(
 
             return window::collect_window_specs(active_windows, Message::ExitRequested);
         }
+        window::Event::Resized(id, size) => {
+            if id == window_state.main_window.id {
+                window_state.main_window_width = size.width;
+            }
+        }
         window::Event::Focused(id) => {
             if crate::DEBUG_WINDOW_DIAGNOSTICS {
                 log::debug!(
@@ -534,9 +539,9 @@ pub(crate) fn handle_theme_selected(
 ) -> Task<Message> {
     workspace.theme = data::Theme(theme.clone());
 
-    workspace
-        .active_dashboard_mut()
-        .theme_updated(main_window, &theme);
+    for dashboard in workspace.layout_manager.iter_dashboards_mut() {
+        dashboard.theme_updated(main_window, &theme);
+    }
     Task::none()
 }
 

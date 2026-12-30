@@ -26,6 +26,7 @@ pub(crate) struct WindowState {
     pub(crate) windowing_mode: WindowingMode,
     pub(crate) startup_loading: StartupLoading,
     pub(crate) startup_main_window_target: StartupMainWindowTarget,
+    pub(crate) main_window_width: f32,
     pub(crate) closing_startup_window: Option<window::Id>,
     #[cfg(target_os = "windows")]
     pub(crate) closing_main_window: bool,
