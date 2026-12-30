@@ -21,6 +21,7 @@ pub mod decorate;
 pub mod drag_handle;
 pub mod multi_split;
 pub mod toast;
+pub mod tooltip;
 
 pub const PANE_CONTROL_BTN_HEIGHT: f32 = 22.0;
 
@@ -125,12 +126,33 @@ pub fn tooltip_with_delay<'a, Message: 'a>(
     delay: std::time::Duration,
 ) -> Element<'a, Message> {
     match tooltip {
-        Some(tooltip) => iced::widget::tooltip(
+        Some(label) => tooltip::SmartTooltip::new(
             content,
-            container(text(tooltip)).style(style::tooltip).padding(8),
+            container(text(label)).style(style::tooltip).padding(8),
             position,
         )
         .delay(delay)
+        .gap(6.0)
+        .into(),
+        None => content.into(),
+    }
+}
+
+pub fn tooltip_suppressed<'a, Message: 'a>(
+    content: impl Into<Element<'a, Message>>,
+    tip: Option<&'a str>,
+    position: Position,
+    delay: std::time::Duration,
+    suppressed: bool,
+) -> Element<'a, Message> {
+    match tip {
+        Some(tip) => tooltip::SmartTooltip::new(
+            content,
+            container(text(tip)).style(style::tooltip).padding(8),
+            position,
+        )
+        .delay(delay)
+        .suppressed(suppressed)
         .into(),
         None => content.into(),
     }

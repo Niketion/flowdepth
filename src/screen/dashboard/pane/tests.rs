@@ -1113,3 +1113,33 @@ fn maximize_and_restore_clear_pane_controls_modal() {
         None
     );
 }
+
+#[test]
+fn controls_modal_toggles_and_closes_on_escape_or_outside_click() {
+    let mut state = State::default();
+    assert!(state.update(Event::ShowModal(Modal::Controls)).is_none());
+    assert_eq!(state.modal, Some(Modal::Controls));
+    assert!(state.update(Event::ShowModal(Modal::Controls)).is_none());
+    assert_eq!(state.modal, None);
+
+    state.update(Event::ShowModal(Modal::Controls));
+    assert!(state.update(Event::HideModal).is_none());
+    assert_eq!(state.modal, None);
+
+    use iced::widget::pane_grid::Configuration;
+
+    let main_window = Window::new(window::Id::unique());
+    let layout_id = uuid::Uuid::new_v4();
+    let pane_state = State {
+        modal: Some(Modal::Controls),
+        ..Default::default()
+    };
+    let mut dashboard = crate::screen::dashboard::Dashboard::from_config(
+        Configuration::Pane(pane_state),
+        Vec::new(),
+        layout_id,
+    );
+    dashboard.focus = None;
+    assert!(dashboard.go_back(main_window.id));
+    assert_eq!(dashboard.panes.iter().next().expect("pane").1.modal, None);
+}

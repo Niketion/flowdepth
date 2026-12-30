@@ -925,19 +925,26 @@ impl Dashboard {
     }
 
     pub fn go_back(&mut self, main_window: window::Id) -> bool {
-        let Some((window, pane)) = self.focus else {
-            return false;
-        };
-
-        let Some(state) = self.get_mut_pane(main_window, window, pane) else {
-            return false;
-        };
-
-        if state.modal.is_some() {
-            state.modal = None;
-            return true;
+        if let Some((window, pane)) = self.focus
+            && let Some(state) = self.get_mut_pane(main_window, window, pane)
+        {
+            if state.modal.is_some() {
+                state.modal = None;
+                return true;
+            }
+            if state.dismiss_drawing_interaction() {
+                return true;
+            }
         }
-        state.dismiss_drawing_interaction()
+
+        for (_, _, state) in self.iter_all_panes_mut(main_window) {
+            if state.modal == Some(crate::modal::pane::Modal::Controls) {
+                state.modal = None;
+                return true;
+            }
+        }
+
+        false
     }
 
     /// Borrow visual config, studies, and clusters from an existing pane of the same

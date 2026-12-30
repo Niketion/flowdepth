@@ -192,6 +192,7 @@ impl State {
         Some(
             container(self.view_controls(id, panes, maximized, is_popout, allow_native_popout))
                 .style(style::chart_modal)
+                .padding(style::spacing::XXS)
                 .into(),
         )
     }
@@ -977,9 +978,9 @@ impl State {
         &'a self,
         id: pane_grid::Pane,
     ) -> Element<'a, Message> {
-        let more_active =
-            self.modal == Some(Modal::Controls) || self.modal == Some(Modal::Settings);
-        container(compact_more_button(id, more_active))
+        let menu_open = self.modal == Some(Modal::Controls);
+        let more_active = menu_open || self.modal == Some(Modal::Settings);
+        container(compact_more_button(id, more_active, menu_open))
             .align_y(Alignment::Center)
             .padding([0.0, style::spacing::XS])
             .into()
@@ -1318,7 +1319,9 @@ impl State {
                     column![].into()
                 },
                 on_blur,
-                padding::left(12),
+                padding::top(style::spacing::XXS)
+                    .right(style::spacing::XS)
+                    .left(style::spacing::SM),
                 Alignment::End,
             ),
             None => base,
@@ -1534,10 +1537,9 @@ pub(super) fn status_badge_label(status: &Status) -> Option<&'static str> {
     }
 }
 
-fn pane_control_button<'a>(
+fn pane_control_button_element<'a>(
     icon: UiIcon,
     message: Message,
-    tooltip_label: &'static str,
     style_fn: impl Fn(&Theme, button::Status) -> button::Style + 'static,
 ) -> Element<'a, Message> {
     let content = container(style::icons::ui_icon(icon, 14))
@@ -1546,25 +1548,46 @@ fn pane_control_button<'a>(
         .align_x(Alignment::Center)
         .align_y(Alignment::Center);
 
-    let btn = button(content)
+    button(content)
         .on_press(message)
         .style(style_fn)
         .padding(0)
         .width(22.0)
-        .height(22.0);
+        .height(22.0)
+        .into()
+}
 
-    widget::tooltip(btn, Some(tooltip_label), tooltip::Position::Bottom)
+fn pane_control_button<'a>(
+    icon: UiIcon,
+    message: Message,
+    tooltip_label: &'static str,
+    style_fn: impl Fn(&Theme, button::Status) -> button::Style + 'static,
+) -> Element<'a, Message> {
+    let btn = pane_control_button_element(icon, message, style_fn);
+    widget::tooltip_with_delay(
+        btn,
+        Some(tooltip_label),
+        tooltip::Position::Bottom,
+        widget::DEFAULT_TOOLTIP_DELAY,
+    )
 }
 
 pub(super) fn compact_more_button<'a>(
     id: pane_grid::Pane,
     is_active: bool,
+    menu_open: bool,
 ) -> Element<'a, Message> {
-    pane_control_button(
+    let btn = pane_control_button_element(
         UiIcon::MoreHorizontal,
         Message::PaneEvent(id, Event::ShowModal(Modal::Controls)),
-        "Pane controls",
         move |theme, status| style::controls::icon_button(theme, status, is_active),
+    );
+    widget::tooltip_suppressed(
+        btn,
+        Some("Pane controls"),
+        tooltip::Position::Bottom,
+        widget::DEFAULT_TOOLTIP_DELAY,
+        menu_open,
     )
 }
 
