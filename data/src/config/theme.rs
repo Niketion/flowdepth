@@ -7,7 +7,7 @@ use iced_core::{
     theme::{Custom, palette::Seed},
 };
 use palette::{
-    FromColor, Hsva, RgbHue,
+    FromColor, Hsva,
     rgb::{Rgb, Rgba},
 };
 use serde::{Deserialize, Serialize};
@@ -27,8 +27,6 @@ pub struct Theme(pub iced_core::Theme);
 #[derive(Serialize, Deserialize)]
 struct SerTheme {
     name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    palette: Option<Seed>,
 }
 
 impl Default for Theme {
@@ -142,7 +140,6 @@ impl Serialize for Theme {
             };
             let ser_theme = SerTheme {
                 name: name.to_string(),
-                palette: None,
             };
             ser_theme.serialize(serializer)
         } else {
@@ -417,12 +414,6 @@ fn from_hsl(hsl: Hsl) -> Color {
     }
 }
 
-pub fn from_hsv_degrees(h_deg: f32, s: f32, v: f32) -> Color {
-    // Hue in degrees [0,360), s,v in [0,1]
-    let hue = RgbHue::from_degrees(h_deg);
-    from_hsva(Hsva::new(hue, s, v, 1.0))
-}
-
 /// Alpha-composite a foreground color over a background.
 pub fn composite_color(foreground: Color, background: Color) -> Color {
     let alpha = foreground.a.clamp(0.0, 1.0);
@@ -541,6 +532,7 @@ mod tests {
             serde_json::json!("custom"),
             serde_json::json!({ "name": "custom" }),
             serde_json::json!({ "name": "custom", "palette": legacy_palette }),
+            serde_json::json!({ "name": "custom", "palette": { "legacy_field": 123 } }),
         ] {
             let theme: Theme =
                 serde_json::from_value(source).expect("legacy custom theme loads cleanly");

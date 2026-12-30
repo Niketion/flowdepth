@@ -1713,6 +1713,40 @@ mod tests {
     }
 
     #[test]
+    fn theme_gallery_matches_each_active_theme_once_and_drops_legacy_search_terms() {
+        let themes = predefined_themes();
+        assert_eq!(themes.len(), 24);
+        for current_theme in &themes {
+            let card_count = themes
+                .iter()
+                .filter(|theme| *theme == current_theme)
+                .count();
+            assert_eq!(
+                card_count, 1,
+                "theme {current_theme} must match exactly one gallery card"
+            );
+        }
+
+        for query in ["theme editor", "custom palette"] {
+            assert!(
+                !SettingsCategory::Appearance.matches_query(query),
+                "query {query:?} must not match Appearance"
+            );
+            assert!(
+                !filtered_categories(query).contains(&SettingsCategory::Appearance),
+                "query {query:?} must not list Appearance"
+            );
+        }
+
+        let color = data::config::theme::hex_to_color(data::config::theme::OBSIDIAN_ACCENT)
+            .expect("accent color parses");
+        let hsva = data::config::theme::to_hsva(color);
+        let roundtrip = data::config::theme::from_hsva(hsva);
+        assert_eq!(roundtrip.a, color.a);
+        let _: iced::Element<'_, ()> = crate::widget::color_picker::color_picker(hsva, |_| ());
+    }
+
+    #[test]
     fn move_gallery_focus_follows_grid_navigation_rules() {
         assert_eq!(
             move_gallery_focus(None, 4, 24, 3, GalleryNavAction::Right),

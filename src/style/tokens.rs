@@ -449,6 +449,16 @@ mod tests {
     }
 
     #[test]
+    fn contrast_invariants_hold_for_all_predefined_themes() {
+        let themes = data::config::theme::predefined_themes();
+        assert_eq!(themes.len(), 24);
+        for theme in &themes {
+            let label = theme.to_string();
+            assert_readable(theme, &label);
+        }
+    }
+
+    #[test]
     fn contrast_invariants_hold_for_supported_themes() {
         let obsidian = Theme::Custom(default_theme().into());
         let classic = classic_theme();
