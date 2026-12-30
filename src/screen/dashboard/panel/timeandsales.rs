@@ -18,25 +18,25 @@ use std::collections::VecDeque;
 use std::time::Instant;
 
 const TEXT_SIZE: iced::Pixels = iced::Pixels(style::text_size::SMALL);
-const METRICS_HEIGHT_COMPACT: f32 = 8.0;
+const METRICS_HEIGHT_COMPACT: f32 = 4.0;
 const METRICS_HEIGHT_FULL: f32 = 18.0;
-const TRADE_ROW_HEIGHT: f32 = 14.0;
-const COLUMN_HEADER_HEIGHT: f32 = 18.0;
+const TRADE_ROW_HEIGHT: f32 = 16.0;
+const COLUMN_HEADER_HEIGHT: f32 = 22.0;
 const COLUMN_HEADER_MIN_BOUNDS_HEIGHT: f32 = 72.0;
-const COLUMN_HEADER_TEXT_SIZE: f32 = 9.5;
+const COLUMN_HEADER_TEXT_SIZE: f32 = style::text_size::SMALL;
 const COLUMN_PADDING: f32 = 8.0;
 const COLUMN_GAP: f32 = 8.0;
 const TICKER_LABEL_GAP: f32 = 4.0;
 const SIDE_BADGE_WIDTH: f32 = 18.0;
-const SIDE_BADGE_HEIGHT: f32 = 13.0;
+const SIDE_BADGE_HEIGHT: f32 = 14.0;
 const SIDE_BADGE_TEXT_SIZE: f32 = 9.5;
 const SIDE_HEADER_CHARS: f32 = 4.0;
 
 const CHAR_WIDTH: f32 = TEXT_SIZE.0 * 0.65;
 const COLUMN_HEADER_CHAR_WIDTH: f32 = COLUMN_HEADER_TEXT_SIZE * 0.6;
-const STACKED_BAR_ALPHA: f32 = 0.30;
-const SIZE_BAR_MIN_ALPHA: f32 = 0.06;
-const SIZE_BAR_MAX_ALPHA: f32 = 0.20;
+const STACKED_BAR_ALPHA: f32 = 0.24;
+const SIZE_BAR_MIN_ALPHA: f32 = 0.08;
+const SIZE_BAR_MAX_ALPHA: f32 = 0.14;
 const MIN_TEXT_CONTRAST: f32 = 4.5;
 const PAUSE_BANNER_TEXT_SIZE: f32 = 10.0;
 
@@ -605,7 +605,7 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
                 frame.fill_rectangle(
                     Point::new(0.0, header_top + header_h - 1.0),
                     Size::new(bounds.width, 1.0),
-                    tokens.border_subtle,
+                    tokens.divider,
                 );
                 let header_y = header_top + header_h * 0.5;
                 let mut draw_header_label =
@@ -625,8 +625,8 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
                                     content: content.to_string(),
                                     position: Point::new(x, header_y),
                                     size: COLUMN_HEADER_TEXT_SIZE.into(),
-                                    font: style::AZERET_MONO,
-                                    color: tokens.text_muted,
+                                    font: style::UI_FONT_MEDIUM,
+                                    color: tokens.text_secondary,
                                     align_x: align.into(),
                                     align_y: Alignment::Center.into(),
                                     ..Default::default()
@@ -698,6 +698,12 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
                 let price_color = fade(side_color);
                 let size_color = fade(tokens.text_primary);
 
+                frame.fill_rectangle(
+                    Point::new(0.0, y_position + row_height - 1.0),
+                    Size::new(bounds.width, 1.0),
+                    fade(tokens.divider.scale_alpha(0.45)),
+                );
+
                 if let (Some(icon_column), Some(ticker_column)) = (icon_column, ticker_column) {
                     draw_cell(
                         frame,
@@ -752,8 +758,8 @@ impl canvas::Program<Message> for TimeAndSalesView<'_> {
                             side_color.scale_alpha(bar_alpha)
                         };
                         frame.fill_rectangle(
-                            Point::new(size_column.1 - bar_width, y_position + 1.0),
-                            Size::new(bar_width, row_height - 2.0),
+                            Point::new(size_column.1 - bar_width, y_position + row_height - 3.0),
+                            Size::new(bar_width, 2.0),
                             bar_color,
                         );
                     }
@@ -1183,7 +1189,7 @@ mod column_tests {
             column_header_height(COLUMN_HEADER_MIN_BOUNDS_HEIGHT),
             COLUMN_HEADER_HEIGHT
         );
-        assert_eq!(COLUMN_HEADER_HEIGHT, 18.0);
+        assert_eq!(COLUMN_HEADER_HEIGHT, 22.0);
     }
 
     #[test]
@@ -1205,12 +1211,12 @@ mod column_tests {
                 "chosen text color must stay readable on the row background"
             );
         }
-        assert!((size_bar_alpha(0.0, 10.0) - 0.06).abs() < 1e-6);
-        assert!((size_bar_alpha(10.0, 10.0) - 0.20).abs() < 1e-6);
-        assert!((size_bar_alpha(5.0, 0.0) - 0.06).abs() < 1e-6);
+        assert!((size_bar_alpha(0.0, 10.0) - 0.08).abs() < 1e-6);
+        assert!((size_bar_alpha(10.0, 10.0) - 0.14).abs() < 1e-6);
+        assert!((size_bar_alpha(5.0, 0.0) - 0.08).abs() < 1e-6);
         for quantity in [0.0, 0.25, 1.0, 4.0, 10.0] {
             let alpha = size_bar_alpha(quantity, 10.0);
-            assert!((0.06..=0.20).contains(&alpha));
+            assert!((0.08..=0.14).contains(&alpha));
         }
     }
 }

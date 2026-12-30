@@ -14,21 +14,15 @@ use std::time::{Duration, Instant};
 
 const TEXT_SIZE: f32 = style::text_size::SMALL;
 const ROW_HEIGHT: f32 = 16.0;
-const HEADER_HEIGHT: f32 = 32.0;
+const HEADER_HEIGHT: f32 = 24.0;
 const HEADER_MIN_BOUNDS_HEIGHT: f32 = 96.0;
-const HEADER_TEXT_SIZE: f32 = 9.0;
-const HEADER_SUMMARY_Y: f32 = 8.5;
-const HEADER_DIVIDER_Y: f32 = 16.5;
-const HEADER_COLUMN_LABEL_Y: f32 = 24.5;
-const NARROW_COLUMN_OVERLAP_WIDTH: f32 = 275.0;
-const DEPTH_BAR_ALPHA: f32 = 0.24;
-const TRADE_BAR_ALPHA: f32 = 0.26;
-
-// Total width ratios must sum to 1.0
-/// Uses half of the width for each side of the order quantity columns
-const ORDER_QTY_COLS_WIDTH: f32 = 0.60;
-/// Uses half of the width for each side of the trade quantity columns
-const TRADE_QTY_COLS_WIDTH: f32 = 0.20;
+const HEADER_COLUMN_TEXT_SIZE: f32 = style::text_size::SMALL;
+const SPREAD_ROW_HEIGHT: f32 = 20.0;
+const FOOTER_HEIGHT: f32 = 26.0;
+const FOOTER_MIN_BOUNDS_HEIGHT: f32 = 120.0;
+const DEPTH_BAR_ALPHA: f32 = 0.38;
+const BEST_ROW_ALPHA: f32 = 0.14;
+const FOOTER_TEXT_SIZE: f32 = style::text_size::META;
 
 const COL_PADDING: f32 = 4.0;
 /// Used for calculating layout with texts inside the price column
@@ -184,10 +178,6 @@ impl Ladder {
         self.last_exchange_ts_ms = Some(update_t);
     }
 
-    fn trade_qty_at(&self, price: Price) -> (Qty, Qty) {
-        self.trades.trade_qty_at(price)
-    }
-
     pub fn last_update(&self) -> Instant {
         self.last_tick
     }
@@ -306,229 +296,184 @@ impl canvas::Program<Message> for Ladder {
                 return;
             };
             let header_height = Self::header_height(bounds.height);
+            let footer_height = Self::footer_height(bounds.height);
+            let footer_top = (bounds.height - footer_height).max(header_height);
             let layout = self.price_layout_for(bounds.width, &grid);
             let cols = self.column_ranges(bounds.width, layout.price_px);
             let (visible_rows, maxima) = self.visible_rows(bounds, &grid);
             let imbalance = Self::visible_imbalance(&visible_rows);
-            let spread_label = format_spread(self.raw_price_spread, self.ticker_info.min_ticksize);
             let best_ask_price = self.grouped_asks().first_key_value().map(|(p, _)| *p);
             let best_bid_price = self.grouped_bids().last_key_value().map(|(p, _)| *p);
+            let mid_price = match (best_bid_price, best_ask_price) {
+                (Some(bid), Some(ask)) => Some((bid.to_f64() + ask.to_f64()) * 0.5),
+                _ => None,
+            };
+            let spread_label = format_spread(
+                self.raw_price_spread,
+                self.ticker_info.min_ticksize,
+                mid_price,
+            );
 
-            let mut spread_row: Option<(f32, f32)> = None;
+            let mut spread_band: Option<(f32, String)> = None;
+            let mut spread_center_y: Option<f32> = None;
             let mut best_bid_y: Option<f32> = None;
             let mut best_ask_y: Option<f32> = None;
-            let body = Rectangle {
-                x: 0.0,
-                y: header_height,
-                width: bounds.width,
-                height: (bounds.height - header_height).max(0.0),
-            };
 
-            if body.height > 0.0 {
-                frame.with_clip(body, |frame| {
-                    for visible_row in visible_rows.iter() {
-                        let row_top = visible_row.y;
-                        match visible_row.row {
-                            DomRow::Ask { price, qty } => {
-                                if Some(price) == best_ask_price {
-                                    best_ask_y = Some(row_top);
-                                    frame.fill_rectangle(
-                                        Point::new(0.0, row_top),
-                                        Size::new(bounds.width, ROW_HEIGHT),
-                                        tokens.negative.scale_alpha(0.10),
-                                    );
-                                }
-                                self.draw_row(
-                                    frame,
-                                    row_top,
-                                    price,
-                                    qty,
-                                    false,
-                                    tokens.negative,
-                                    tokens.text_primary,
-                                    maxima.vis_max_order_qty,
-                                    visible_row.buy_t,
-                                    visible_row.sell_t,
-                                    maxima.vis_max_trade_qty,
-                                    tokens.positive,
-                                    tokens.negative,
-                                    &cols,
-                                );
-                            }
-                            DomRow::Bid { price, qty } => {
-                                if Some(price) == best_bid_price {
-                                    best_bid_y = Some(row_top);
-                                    frame.fill_rectangle(
-                                        Point::new(0.0, row_top),
-                                        Size::new(bounds.width, ROW_HEIGHT),
-                                        tokens.positive.scale_alpha(0.10),
-                                    );
-                                }
-                                self.draw_row(
-                                    frame,
-                                    row_top,
-                                    price,
-                                    qty,
-                                    true,
-                                    tokens.positive,
-                                    tokens.text_primary,
-                                    maxima.vis_max_order_qty,
-                                    visible_row.buy_t,
-                                    visible_row.sell_t,
-                                    maxima.vis_max_trade_qty,
-                                    tokens.positive,
-                                    tokens.negative,
-                                    &cols,
-                                );
-                            }
-                            DomRow::Spread => {
-                                if let Some(label) = spread_label.as_deref() {
-                                    spread_row = Some((row_top, row_top + ROW_HEIGHT));
-                                    frame.fill_rectangle(
-                                        Point::new(0.0, row_top),
-                                        Size::new(bounds.width, ROW_HEIGHT),
-                                        tokens.highlight.scale_alpha(0.08),
-                                    );
-                                    let text_clip = (cols.sell.1, cols.buy.0);
-                                    if text_clip.1 > text_clip.0 {
-                                        frame.with_clip(
-                                            Rectangle {
-                                                x: text_clip.0,
-                                                y: header_height,
-                                                width: text_clip.1 - text_clip.0,
-                                                height: body.height,
-                                            },
-                                            |frame| {
-                                                frame.fill_text(Text {
-                                                    content: label.to_string(),
-                                                    position: Point::new(
-                                                        (cols.price.0 + cols.price.1) * 0.5,
-                                                        row_top + ROW_HEIGHT / 2.0,
-                                                    ),
-                                                    color: tokens.highlight,
-                                                    size: style::text_size::TINY.into(),
-                                                    font: style::AZERET_MONO,
-                                                    align_x: Alignment::Center.into(),
-                                                    align_y: Alignment::Center.into(),
-                                                    ..Default::default()
-                                                });
-                                            },
-                                        );
-                                    }
-                                }
-                            }
-                            DomRow::CenterDivider => {
-                                let y_mid = row_top + ROW_HEIGHT / 2.0 - 0.5;
-                                frame.fill_rectangle(
-                                    Point::new(0.0, y_mid),
-                                    Size::new(bounds.width, 1.0),
-                                    tokens.border_subtle,
-                                );
-                            }
+            for visible_row in visible_rows.iter() {
+                let row_top = visible_row.y;
+                match visible_row.row {
+                    DomRow::Ask { price, qty } => {
+                        if row_top < header_height || row_top + ROW_HEIGHT > footer_top {
+                            continue;
                         }
-                    }
-
-                    if self.config.show_chase_tracker {
-                        let left_gap_mid_x =
-                            cols.sell.1 + (layout.inside_pad_px + COL_PADDING) * 0.5;
-                        let right_gap_mid_x =
-                            cols.buy.0 - (layout.inside_pad_px + COL_PADDING) * 0.5;
-
-                        self.draw_chase_trail(
+                        let is_best = Some(price) == best_ask_price;
+                        if is_best {
+                            best_ask_y = Some(row_top);
+                        }
+                        self.draw_row(
                             frame,
-                            &grid,
-                            bounds,
-                            self.chase_tracker(Side::Bid),
-                            right_gap_mid_x,
-                            best_ask_y.map(|y| y + ROW_HEIGHT / 2.0),
-                            tokens.positive.scale_alpha(0.75),
-                            true,
-                        );
-                        self.draw_chase_trail(
-                            frame,
-                            &grid,
-                            bounds,
-                            self.chase_tracker(Side::Ask),
-                            left_gap_mid_x,
-                            best_bid_y.map(|y| y + ROW_HEIGHT / 2.0),
-                            tokens.negative.scale_alpha(0.75),
+                            row_top,
+                            price,
+                            qty,
                             false,
+                            is_best,
+                            tokens.negative,
+                            tokens.text_primary,
+                            maxima.vis_max_order_qty,
+                            bounds.width,
+                            &cols,
                         );
                     }
-
-                    // Price column vertical dividers with a gap over the spread row
-                    let mut draw_vsplit = |x: f32, gap: Option<(f32, f32)>| {
-                        let x = x.floor() + 0.5;
-                        let top_limit = header_height;
-                        let bottom_limit = bounds.height;
-                        match gap {
-                            Some((raw_top, raw_bottom)) => {
-                                let gap_top = raw_top.clamp(top_limit, bottom_limit);
-                                let gap_bottom = raw_bottom.clamp(top_limit, bottom_limit);
-                                if gap_top > top_limit {
-                                    frame.fill_rectangle(
-                                        Point::new(x, top_limit),
-                                        Size::new(1.0, gap_top - top_limit),
-                                        tokens.border_subtle,
-                                    );
-                                }
-                                if gap_bottom < bottom_limit {
-                                    frame.fill_rectangle(
-                                        Point::new(x, gap_bottom),
-                                        Size::new(1.0, bottom_limit - gap_bottom),
-                                        tokens.border_subtle,
-                                    );
-                                }
-                            }
-                            None => {
-                                frame.fill_rectangle(
-                                    Point::new(x, top_limit),
-                                    Size::new(1.0, bottom_limit - top_limit),
-                                    tokens.border_subtle,
-                                );
+                    DomRow::Bid { price, qty } => {
+                        if row_top < header_height || row_top + ROW_HEIGHT > footer_top {
+                            continue;
+                        }
+                        let is_best = Some(price) == best_bid_price;
+                        if is_best {
+                            best_bid_y = Some(row_top);
+                        }
+                        self.draw_row(
+                            frame,
+                            row_top,
+                            price,
+                            qty,
+                            true,
+                            is_best,
+                            tokens.positive,
+                            tokens.text_primary,
+                            maxima.vis_max_order_qty,
+                            bounds.width,
+                            &cols,
+                        );
+                    }
+                    DomRow::Spread => {
+                        if let Some(label) = spread_label.as_deref() {
+                            let center_y = row_top + ROW_HEIGHT * 0.5;
+                            let band_top = center_y - SPREAD_ROW_HEIGHT * 0.5;
+                            if band_top >= header_height
+                                && band_top + SPREAD_ROW_HEIGHT <= footer_top
+                            {
+                                spread_band = Some((band_top, label.to_string()));
                             }
                         }
-                    };
-                    draw_vsplit(cols.sell.1, spread_row);
-                    draw_vsplit(cols.buy.0, spread_row);
-
-                    if let Some((top, bottom)) = spread_row {
-                        let y_top: f32 = top.floor() + 0.5;
-                        let y_bot = bottom.floor() + 0.5;
-                        let border = tokens.highlight.scale_alpha(0.55);
+                    }
+                    DomRow::CenterDivider => {
+                        if row_top < header_height || row_top + ROW_HEIGHT > footer_top {
+                            continue;
+                        }
+                        let y_mid = row_top + ROW_HEIGHT * 0.5;
                         frame.fill_rectangle(
-                            Point::new(0.0, y_top),
-                            Size::new(cols.sell.1, 1.0),
-                            border,
-                        );
-                        frame.fill_rectangle(
-                            Point::new(0.0, y_bot),
-                            Size::new(cols.sell.1, 1.0),
-                            border,
-                        );
-                        frame.fill_rectangle(
-                            Point::new(cols.buy.0, y_top),
-                            Size::new(bounds.width - cols.buy.0, 1.0),
-                            border,
-                        );
-                        frame.fill_rectangle(
-                            Point::new(cols.buy.0, y_bot),
-                            Size::new(bounds.width - cols.buy.0, 1.0),
-                            border,
+                            Point::new(0.0, y_mid),
+                            Size::new(bounds.width, 1.0),
+                            tokens.border_subtle,
                         );
                     }
-                });
+                }
             }
 
+            if let Some((band_top, label)) = spread_band.as_ref() {
+                Self::draw_spread_row(frame, &tokens, bounds.width, *band_top, label);
+                spread_center_y = Some(*band_top + SPREAD_ROW_HEIGHT * 0.5);
+            }
+
+            if self.config.show_chase_tracker {
+                let left_gap_mid_x = (cols.bid_order.1 + cols.price.0) * 0.5;
+                let right_gap_mid_x = (cols.price.1 + cols.ask_order.0) * 0.5;
+
+                self.draw_chase_trail(
+                    frame,
+                    &grid,
+                    bounds,
+                    self.chase_tracker(Side::Bid),
+                    right_gap_mid_x,
+                    best_ask_y.map(|y| y + ROW_HEIGHT / 2.0),
+                    tokens.positive.scale_alpha(0.75),
+                    true,
+                );
+                self.draw_chase_trail(
+                    frame,
+                    &grid,
+                    bounds,
+                    self.chase_tracker(Side::Ask),
+                    left_gap_mid_x,
+                    best_bid_y.map(|y| y + ROW_HEIGHT / 2.0),
+                    tokens.negative.scale_alpha(0.75),
+                    false,
+                );
+            }
+
+            // Price column vertical dividers with a gap over the spread row
+            let mut draw_vsplit = |x: f32| {
+                let x = x.floor() + 0.5;
+                let top_limit = header_height;
+                let bottom_limit = footer_top;
+                if bottom_limit <= top_limit {
+                    return;
+                }
+                match spread_center_y {
+                    Some(center_y) => {
+                        let gap_top =
+                            (center_y - SPREAD_ROW_HEIGHT * 0.5).clamp(top_limit, bottom_limit);
+                        let gap_bottom =
+                            (center_y + SPREAD_ROW_HEIGHT * 0.5).clamp(top_limit, bottom_limit);
+                        if gap_top > top_limit {
+                            frame.fill_rectangle(
+                                Point::new(x, top_limit),
+                                Size::new(1.0, gap_top - top_limit),
+                                tokens.divider,
+                            );
+                        }
+                        if gap_bottom < bottom_limit {
+                            frame.fill_rectangle(
+                                Point::new(x, gap_bottom),
+                                Size::new(1.0, bottom_limit - gap_bottom),
+                                tokens.divider,
+                            );
+                        }
+                    }
+                    None => {
+                        frame.fill_rectangle(
+                            Point::new(x, top_limit),
+                            Size::new(1.0, bottom_limit - top_limit),
+                            tokens.divider,
+                        );
+                    }
+                }
+            };
+            draw_vsplit(cols.price.0);
+            draw_vsplit(cols.price.1);
+
             if header_height > 0.0 {
-                self.draw_header(
+                self.draw_header(frame, &tokens, bounds.width, header_height, &cols);
+            }
+            if footer_height > 0.0 {
+                self.draw_footer(
                     frame,
                     &tokens,
                     bounds.width,
-                    header_height,
-                    &cols,
+                    bounds.height,
+                    footer_height,
                     imbalance,
-                    spread_label.as_deref(),
                 );
             }
         });
@@ -540,33 +485,28 @@ impl canvas::Program<Message> for Ladder {
 #[derive(Default)]
 struct Maxima {
     vis_max_order_qty: f32,
-    vis_max_trade_qty: f32,
 }
 
 struct VisibleRow {
     row: DomRow,
     y: f32,
-    buy_t: Qty,
-    sell_t: Qty,
 }
 
 struct ColumnRanges {
     bid_order: (f32, f32),
+    #[allow(dead_code)]
     sell: (f32, f32),
     price: (f32, f32),
+    #[allow(dead_code)]
     buy: (f32, f32),
     ask_order: (f32, f32),
 }
 
 struct PriceLayout {
     price_px: f32,
-    inside_pad_px: f32,
 }
 
 impl Ladder {
-    // [BidOrderQty][SellQty][ Price ][BuyQty][AskOrderQty]
-    const NUMBER_OF_COLUMN_GAPS: f32 = 4.0;
-
     fn price_sample_text(&self, grid: &PriceGrid) -> String {
         let a = self.format_price(grid.best_ask);
         let b = self.format_price(grid.best_bid);
@@ -588,87 +528,41 @@ impl Ladder {
 
         let price_px = (text_px + 2.0 * inside_pad_px).min(total_width.max(0.0));
 
-        PriceLayout {
-            price_px,
-            inside_pad_px,
-        }
+        PriceLayout { price_px }
     }
 
     fn column_ranges(&self, width: f32, price_px: f32) -> ColumnRanges {
-        let total_gutter_width = COL_PADDING * Self::NUMBER_OF_COLUMN_GAPS;
-        let usable_width = (width - total_gutter_width).max(0.0);
+        let gap = COL_PADDING;
+        let usable_width = (width - gap * 2.0).max(0.0);
+        let price_width = (width * 0.32).max(price_px).min(usable_width);
+        let side_width = ((usable_width - price_width) * 0.5).max(0.0);
 
-        let price_width = price_px.min(usable_width);
-
-        let rest = (usable_width - price_width).max(0.0);
-
-        if width < NARROW_COLUMN_OVERLAP_WIDTH {
-            let side_width = rest * 0.5;
-            let bid_order = (0.0, side_width);
-            let sell_x = bid_order.1 + COL_PADDING;
-            let price = (sell_x + COL_PADDING, sell_x + COL_PADDING + price_width);
-            let buy_x = price.1 + COL_PADDING;
-            let ask_order = (buy_x + COL_PADDING, buy_x + COL_PADDING + side_width);
-            return ColumnRanges {
-                bid_order,
-                sell: (sell_x, sell_x),
-                price,
-                buy: (buy_x, buy_x),
-                ask_order,
-            };
-        }
-
-        let rest_ratio = ORDER_QTY_COLS_WIDTH + TRADE_QTY_COLS_WIDTH; // 0.80
-
-        let order_share = if rest_ratio > 0.0 {
-            (ORDER_QTY_COLS_WIDTH / rest_ratio) * rest
-        } else {
-            0.0
-        };
-        let trade_share = if rest_ratio > 0.0 {
-            (TRADE_QTY_COLS_WIDTH / rest_ratio) * rest
-        } else {
-            0.0
-        };
-
-        let bid_order_width = order_share * 0.5;
-        let sell_trades_width = trade_share * 0.5;
-        let buy_trades_width = trade_share * 0.5;
-        let ask_order_width = order_share * 0.5;
-
-        let mut cursor_x = 0.0;
-
-        let bid_order_end = cursor_x + bid_order_width;
-        let bid_order_range = (cursor_x, bid_order_end);
-        cursor_x = bid_order_end + COL_PADDING;
-
-        let sell_trades_end = cursor_x + sell_trades_width;
-        let sell_trades_range = (cursor_x, sell_trades_end);
-        cursor_x = sell_trades_end + COL_PADDING;
-
-        let price_end = cursor_x + price_width;
-        let price_range = (cursor_x, price_end);
-        cursor_x = price_end + COL_PADDING;
-
-        let buy_trades_end = cursor_x + buy_trades_width;
-        let buy_trades_range = (cursor_x, buy_trades_end);
-        cursor_x = buy_trades_end + COL_PADDING;
-
-        let ask_order_end = cursor_x + ask_order_width;
-        let ask_order_range = (cursor_x, ask_order_end);
+        let bid_end = side_width.min(width);
+        let price_start = (bid_end + gap).min(width);
+        let price_end = (price_start + price_width).min(width);
+        let ask_start = (price_end + gap).min(width);
+        let ask_end = (ask_start + side_width).min(width);
 
         ColumnRanges {
-            bid_order: bid_order_range,
-            sell: sell_trades_range,
-            price: price_range,
-            buy: buy_trades_range,
-            ask_order: ask_order_range,
+            bid_order: (0.0, bid_end),
+            sell: (bid_end, bid_end),
+            price: (price_start, price_end),
+            buy: (price_end, price_end),
+            ask_order: (ask_start, ask_end),
         }
     }
 
     fn header_height(bounds_height: f32) -> f32 {
         if bounds_height >= HEADER_MIN_BOUNDS_HEIGHT {
             HEADER_HEIGHT
+        } else {
+            0.0
+        }
+    }
+
+    fn footer_height(bounds_height: f32) -> f32 {
+        if bounds_height >= FOOTER_MIN_BOUNDS_HEIGHT {
+            FOOTER_HEIGHT
         } else {
             0.0
         }
@@ -694,8 +588,6 @@ impl Ladder {
         width: f32,
         header_height: f32,
         cols: &ColumnRanges,
-        imbalance: Option<DepthImbalance>,
-        spread: Option<&str>,
     ) {
         frame.fill_rectangle(
             Point::new(0.0, 0.0),
@@ -703,124 +595,154 @@ impl Ladder {
             tokens.header_bg,
         );
         frame.fill_rectangle(
-            Point::new(0.0, 0.0),
-            Size::new(2.0, header_height),
-            tokens.accent,
-        );
-        frame.fill_rectangle(
-            Point::new(0.0, HEADER_DIVIDER_Y - 0.5),
-            Size::new(width, 1.0),
-            tokens.border_subtle,
-        );
-        frame.fill_rectangle(
             Point::new(0.0, header_height - 1.0),
             Size::new(width, 1.0),
-            tokens.border_subtle,
+            tokens.divider,
         );
-        let summary_y = HEADER_SUMMARY_Y;
-        let label_y = HEADER_COLUMN_LABEL_Y;
-        let half = width * 0.5;
-        if let Some(imbalance) = imbalance
-            && half > 0.0
-        {
-            let content = imbalance.summary();
-            frame.with_clip(
-                Rectangle {
-                    x: 0.0,
-                    y: 0.0,
-                    width: half,
-                    height: header_height,
-                },
-                |frame| {
-                    frame.fill_text(Text {
-                        content,
-                        position: Point::new(8.0, summary_y),
-                        color: tokens.text_secondary,
-                        size: HEADER_TEXT_SIZE.into(),
-                        font: style::AZERET_MONO,
-                        align_x: Alignment::Start.into(),
-                        align_y: Alignment::Center.into(),
-                        ..Default::default()
-                    });
-                },
-            );
-        }
-        if let Some(spread) = spread
-            && width > half
-        {
-            frame.with_clip(
-                Rectangle {
-                    x: half,
-                    y: 0.0,
-                    width: width - half,
-                    height: header_height,
-                },
-                |frame| {
-                    frame.fill_text(Text {
-                        content: spread.to_string(),
-                        position: Point::new(width - 8.0, summary_y),
-                        color: tokens.highlight,
-                        size: HEADER_TEXT_SIZE.into(),
-                        font: style::AZERET_MONO,
-                        align_x: Alignment::End.into(),
-                        align_y: Alignment::Center.into(),
-                        ..Default::default()
-                    });
-                },
-            );
-        }
-        let column_label = |frame: &mut iced::widget::canvas::Frame,
-                            content: &str,
-                            x: f32,
-                            align: Alignment,
-                            range: (f32, f32)| {
+
+        let label_y = header_height * 0.5;
+        let mut draw_label = |content: &str, x: f32, align: Alignment, range: (f32, f32)| {
             if range.1 <= range.0 {
                 return;
             }
-            frame.with_clip(
-                Rectangle {
-                    x: range.0,
-                    y: 0.0,
-                    width: range.1 - range.0,
-                    height: header_height,
-                },
-                |frame| {
-                    frame.fill_text(Text {
-                        content: content.to_string(),
-                        position: Point::new(x, label_y),
-                        color: tokens.text_muted,
-                        size: HEADER_TEXT_SIZE.into(),
-                        font: style::AZERET_MONO,
-                        align_x: align.into(),
-                        align_y: Alignment::Center.into(),
-                        ..Default::default()
-                    });
-                },
-            );
+            let estimated =
+                content.chars().count() as f32 * HEADER_COLUMN_TEXT_SIZE * MONO_CHAR_ADVANCE;
+            if range.1 - range.0 < estimated {
+                return;
+            }
+            frame.fill_text(Text {
+                content: content.to_string(),
+                position: Point::new(x, label_y),
+                color: tokens.text_secondary,
+                size: HEADER_COLUMN_TEXT_SIZE.into(),
+                font: style::UI_FONT_MEDIUM,
+                align_x: align.into(),
+                align_y: Alignment::Center.into(),
+                ..Default::default()
+            });
         };
-        column_label(
-            frame,
-            "BID",
-            cols.bid_order.0 + 6.0,
+        draw_label(
+            "Bid",
+            cols.bid_order.0 + 8.0,
             Alignment::Start,
             cols.bid_order,
         );
-        column_label(
-            frame,
-            "PRICE",
+        draw_label(
+            "Price",
             (cols.price.0 + cols.price.1) * 0.5,
             Alignment::Center,
             cols.price,
         );
-        column_label(
-            frame,
-            "ASK",
-            cols.ask_order.1 - 6.0,
+        draw_label(
+            "Ask",
+            cols.ask_order.1 - 8.0,
             Alignment::End,
             cols.ask_order,
         );
     }
 
+    fn draw_spread_row(
+        frame: &mut iced::widget::canvas::Frame,
+        tokens: &style::UiTokens,
+        width: f32,
+        band_top: f32,
+        label: &str,
+    ) {
+        frame.fill_rectangle(
+            Point::new(0.0, band_top),
+            Size::new(width, SPREAD_ROW_HEIGHT),
+            tokens.elevated_bg,
+        );
+        frame.fill_rectangle(
+            Point::new(0.0, band_top),
+            Size::new(width, 1.0),
+            tokens.border_default,
+        );
+        frame.fill_rectangle(
+            Point::new(0.0, band_top + SPREAD_ROW_HEIGHT - 1.0),
+            Size::new(width, 1.0),
+            tokens.border_default,
+        );
+        frame.fill_text(Text {
+            content: label.to_string(),
+            position: Point::new(width * 0.5, band_top + SPREAD_ROW_HEIGHT * 0.5),
+            color: tokens.highlight,
+            size: style::text_size::META.into(),
+            font: style::AZERET_MONO,
+            align_x: Alignment::Center.into(),
+            align_y: Alignment::Center.into(),
+            ..Default::default()
+        });
+    }
+
+    fn draw_footer(
+        &self,
+        frame: &mut iced::widget::canvas::Frame,
+        tokens: &style::UiTokens,
+        width: f32,
+        bounds_height: f32,
+        footer_height: f32,
+        imbalance: Option<DepthImbalance>,
+    ) {
+        let top = bounds_height - footer_height;
+        frame.fill_rectangle(
+            Point::new(0.0, top),
+            Size::new(width, footer_height),
+            tokens.header_bg,
+        );
+        frame.fill_rectangle(Point::new(0.0, top), Size::new(width, 1.0), tokens.divider);
+
+        let Some(imbalance) = imbalance else {
+            return;
+        };
+        let diff = imbalance.signed_percent();
+        let imb_text = format!("Imb: {:+}%", diff);
+        let bid_text = format!("Bid: {}%", imbalance.bid_percent);
+        let ask_text = format!("Ask: {}%", imbalance.ask_percent);
+        let sep = "|";
+        let text_width =
+            |content: &str| content.chars().count() as f32 * FOOTER_TEXT_SIZE * MONO_CHAR_ADVANCE;
+        let gap = 6.0;
+        let total = text_width(&imb_text)
+            + text_width(sep)
+            + text_width(&bid_text)
+            + text_width(sep)
+            + text_width(&ask_text)
+            + gap * 4.0;
+        let mut x = ((width - total) * 0.5).max(8.0);
+        let y = top + footer_height * 0.5;
+        let mut draw_text = |content: &str, x: f32, color: iced::Color| {
+            frame.fill_text(Text {
+                content: content.to_string(),
+                position: Point::new(x, y),
+                color,
+                size: FOOTER_TEXT_SIZE.into(),
+                font: style::AZERET_MONO,
+                align_x: Alignment::Start.into(),
+                align_y: Alignment::Center.into(),
+                ..Default::default()
+            });
+        };
+        draw_text(
+            &imb_text,
+            x,
+            if diff >= 0 {
+                tokens.positive
+            } else {
+                tokens.negative
+            },
+        );
+        x += text_width(&imb_text) + gap;
+        draw_text(sep, x, tokens.text_muted);
+        x += text_width(sep) + gap;
+        draw_text(&bid_text, x, tokens.positive);
+        x += text_width(&bid_text) + gap;
+        draw_text(sep, x, tokens.text_muted);
+        x += text_width(sep) + gap;
+        draw_text(&ask_text, x, tokens.negative);
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn draw_row(
         &self,
         frame: &mut iced::widget::canvas::Frame,
@@ -828,109 +750,60 @@ impl Ladder {
         price: Price,
         order_qty: Qty,
         is_bid: bool,
+        is_best: bool,
         side_color: iced::Color,
         text_color: iced::Color,
         max_order_qty: f32,
-        trade_buy_qty: Qty,
-        trade_sell_qty: Qty,
-        max_trade_qty: f32,
-        trade_buy_color: iced::Color,
-        trade_sell_color: iced::Color,
+        width: f32,
         cols: &ColumnRanges,
     ) {
-        let order_qty_f32 = order_qty.to_f32_lossy();
-        let trade_buy_qty_f32 = trade_buy_qty.to_f32_lossy();
-        let trade_sell_qty_f32 = trade_sell_qty.to_f32_lossy();
+        if is_best {
+            frame.fill_rectangle(
+                Point::new(0.0, y),
+                Size::new(width, ROW_HEIGHT),
+                side_color.scale_alpha(BEST_ROW_ALPHA),
+            );
+            let edge_x = if is_bid { 0.0 } else { width - 1.0 };
+            frame.fill_rectangle(
+                Point::new(edge_x, y),
+                Size::new(1.0, ROW_HEIGHT),
+                side_color.scale_alpha(0.85),
+            );
+        }
 
+        let order_qty_f32 = order_qty.to_f32_lossy();
         if is_bid {
-            Self::fill_bar(
+            Self::fill_depth_bar(
                 frame,
                 cols.bid_order,
                 y,
-                ROW_HEIGHT,
                 order_qty_f32,
                 max_order_qty,
                 side_color,
-                true,
-                DEPTH_BAR_ALPHA,
+                false,
             );
-            let qty_txt = self.format_quantity(order_qty);
-            let x_text = cols.bid_order.0 + 6.0;
-            Self::draw_cell_text(frame, &qty_txt, x_text, y, text_color, Alignment::Start);
+            if order_qty_f32 > 0.0 {
+                let qty_txt = self.format_quantity(order_qty);
+                let x_text = cols.bid_order.0 + 6.0;
+                Self::draw_cell_text(frame, &qty_txt, x_text, y, text_color, Alignment::Start);
+            }
         } else {
-            Self::fill_bar(
+            Self::fill_depth_bar(
                 frame,
                 cols.ask_order,
                 y,
-                ROW_HEIGHT,
                 order_qty_f32,
                 max_order_qty,
                 side_color,
-                false,
-                DEPTH_BAR_ALPHA,
-            );
-            let qty_txt = self.format_quantity(order_qty);
-            let x_text = cols.ask_order.1 - 6.0;
-            Self::draw_cell_text(frame, &qty_txt, x_text, y, text_color, Alignment::End);
-        }
-
-        if cols.sell.1 > cols.sell.0 {
-            // Sell trades (right-to-left)
-            Self::fill_bar(
-                frame,
-                cols.sell,
-                y,
-                ROW_HEIGHT,
-                trade_sell_qty_f32,
-                max_trade_qty,
-                trade_sell_color,
-                false,
-                TRADE_BAR_ALPHA,
-            );
-            let sell_txt = if trade_sell_qty_f32 > 0.0 {
-                self.format_quantity(trade_sell_qty)
-            } else {
-                "".into()
-            };
-            Self::draw_cell_text(
-                frame,
-                &sell_txt,
-                cols.sell.1 - 6.0,
-                y,
-                text_color,
-                Alignment::End,
-            );
-        }
-
-        if cols.buy.1 > cols.buy.0 {
-            // Buy trades (left-to-right)
-            Self::fill_bar(
-                frame,
-                cols.buy,
-                y,
-                ROW_HEIGHT,
-                trade_buy_qty_f32,
-                max_trade_qty,
-                trade_buy_color,
                 true,
-                TRADE_BAR_ALPHA,
             );
-            let buy_txt = if trade_buy_qty_f32 > 0.0 {
-                self.format_quantity(trade_buy_qty)
-            } else {
-                "".into()
-            };
-            Self::draw_cell_text(
-                frame,
-                &buy_txt,
-                cols.buy.0 + 6.0,
-                y,
-                text_color,
-                Alignment::Start,
-            );
+            if order_qty_f32 > 0.0 {
+                let qty_txt = self.format_quantity(order_qty);
+                let x_text = cols.ask_order.1 - 6.0;
+                Self::draw_cell_text(frame, &qty_txt, x_text, y, text_color, Alignment::End);
+            }
         }
 
-        // Price
         let price_text = self.format_price(price);
         let price_x_center = (cols.price.0 + cols.price.1) * 0.5;
         Self::draw_cell_text(
@@ -943,34 +816,49 @@ impl Ladder {
         );
     }
 
-    fn fill_bar(
+    fn fill_depth_bar(
         frame: &mut iced::widget::canvas::Frame,
         (x_start, x_end): (f32, f32),
         y: f32,
-        height: f32,
         value: f32,
         scale_value_max: f32,
         color: iced::Color,
         from_left: bool,
-        alpha: f32,
     ) {
         if scale_value_max <= 0.0 || value <= 0.0 {
             return;
         }
-        let col_width = x_end - x_start;
-
-        let mut bar_width = (value / scale_value_max) * col_width.max(1.0);
-        bar_width = bar_width.min(col_width);
+        let col_width = (x_end - x_start).max(0.0);
+        if col_width <= 0.0 {
+            return;
+        }
+        let bar_width = ((value / scale_value_max) * col_width).min(col_width);
+        if bar_width <= 0.0 {
+            return;
+        }
         let bar_x = if from_left {
             x_start
         } else {
             x_end - bar_width
         };
+        let inset_y = y + 1.0;
+        let bar_height = (ROW_HEIGHT - 2.0).max(0.0);
 
         frame.fill_rectangle(
-            Point::new(bar_x, y),
-            Size::new(bar_width, height),
-            iced::Color { a: alpha, ..color },
+            Point::new(bar_x, inset_y),
+            Size::new(bar_width, bar_height),
+            color.scale_alpha(DEPTH_BAR_ALPHA),
+        );
+        let edge_width = 2.0f32.min(bar_width);
+        let edge_x = if from_left {
+            bar_x + bar_width - edge_width
+        } else {
+            bar_x
+        };
+        frame.fill_rectangle(
+            Point::new(edge_x, inset_y),
+            Size::new(edge_width, bar_height),
+            color.scale_alpha(0.70),
         );
     }
 
@@ -1066,7 +954,9 @@ impl Ladder {
         let mut maxima = Maxima::default();
 
         let header_height = Self::header_height(bounds.height);
-        let plot_height = (bounds.height - header_height).max(0.0);
+        let footer_height = Self::footer_height(bounds.height);
+        let body_bottom = (bounds.height - footer_height).max(header_height);
+        let plot_height = (body_bottom - header_height).max(0.0);
         let mid_screen_y = header_height + plot_height * 0.5;
         let scroll = self.scroll_px;
 
@@ -1079,10 +969,8 @@ impl Ladder {
         for idx in idx_top..=idx_bottom {
             if idx == 0 {
                 let top_y_screen = mid_screen_y + PriceGrid::top_y(0) - scroll;
-                if top_y_screen < bounds.height && top_y_screen + ROW_HEIGHT > header_height {
-                    let row = if self.config.show_spread
-                        && self.ticker_info.exchange().is_depth_client_aggr()
-                    {
+                if top_y_screen < body_bottom && top_y_screen + ROW_HEIGHT > header_height {
+                    let row = if self.config.show_spread && self.raw_price_spread.is_some() {
                         DomRow::Spread
                     } else {
                         DomRow::CenterDivider
@@ -1091,8 +979,6 @@ impl Ladder {
                     visible.push(VisibleRow {
                         row,
                         y: top_y_screen,
-                        buy_t: Qty::default(),
-                        sell_t: Qty::default(),
                     });
                 }
                 continue;
@@ -1110,15 +996,11 @@ impl Ladder {
             };
 
             let top_y_screen = mid_screen_y + PriceGrid::top_y(idx) - scroll;
-            if top_y_screen >= bounds.height || top_y_screen + ROW_HEIGHT <= header_height {
+            if top_y_screen >= body_bottom || top_y_screen + ROW_HEIGHT <= header_height {
                 continue;
             }
 
             maxima.vis_max_order_qty = maxima.vis_max_order_qty.max(order_qty.to_f32_lossy());
-            let (buy_t, sell_t) = self.trade_qty_at(price);
-            maxima.vis_max_trade_qty = maxima
-                .vis_max_trade_qty
-                .max(buy_t.to_f32_lossy().max(sell_t.to_f32_lossy()));
 
             let row = if is_bid {
                 DomRow::Bid {
@@ -1135,8 +1017,6 @@ impl Ladder {
             visible.push(VisibleRow {
                 row,
                 y: top_y_screen,
-                buy_t,
-                sell_t,
             });
         }
 
@@ -1146,7 +1026,9 @@ impl Ladder {
 
     fn price_to_screen_y(&self, price: Price, grid: &PriceGrid, bounds_height: f32) -> Option<f32> {
         let header_height = Self::header_height(bounds_height);
-        let mid_screen_y = header_height + (bounds_height - header_height).max(0.0) * 0.5;
+        let footer_height = Self::footer_height(bounds_height);
+        let plot_height = (bounds_height - header_height - footer_height).max(0.0);
+        let mid_screen_y = header_height + plot_height * 0.5;
         let scroll = self.scroll_px;
 
         let idx = if price >= grid.best_ask {
@@ -1171,8 +1053,8 @@ struct DepthImbalance {
 }
 
 impl DepthImbalance {
-    fn summary(self) -> String {
-        format!("Bid {}% / Ask {}%", self.bid_percent, self.ask_percent)
+    fn signed_percent(self) -> i16 {
+        i16::from(self.bid_percent) - i16::from(self.ask_percent)
     }
 }
 
@@ -1194,9 +1076,24 @@ fn visible_depth_imbalance(bid_depth: f64, ask_depth: f64) -> Option<DepthImbala
     })
 }
 
-fn format_spread(raw_spread: Option<Price>, min_tick: MinTicksize) -> Option<String> {
-    let spread = raw_spread?.round_to_min_tick(min_tick);
-    Some(format!("Spread: {}", spread.to_string(min_tick)))
+fn format_spread(
+    raw_spread: Option<Price>,
+    min_tick: MinTicksize,
+    mid_price: Option<f64>,
+) -> Option<String> {
+    let raw_spread = raw_spread?;
+    let spread_text = raw_spread.round_to_min_tick(min_tick).to_string(min_tick);
+    match mid_price {
+        Some(mid) if mid > 0.0 && mid.is_finite() => {
+            let bps = raw_spread.to_f64() / mid * 10_000.0;
+            if bps.is_finite() && bps >= 0.0 {
+                Some(format!("Spread: {spread_text} ({bps:.2} bps)"))
+            } else {
+                Some(format!("Spread: {spread_text}"))
+            }
+        }
+        _ => Some(format!("Spread: {spread_text}")),
+    }
 }
 
 enum DomRow {
@@ -1373,15 +1270,16 @@ mod tests {
 
         let balanced = visible_depth_imbalance(50.0, 50.0).expect("balanced depth");
         assert_eq!((balanced.bid_percent, balanced.ask_percent), (50, 50));
-        assert_eq!(balanced.summary(), "Bid 50% / Ask 50%");
+        assert_eq!(balanced.signed_percent(), 0);
 
         let bid_heavy = visible_depth_imbalance(58.0, 42.0).expect("bid-heavy depth");
         assert_eq!((bid_heavy.bid_percent, bid_heavy.ask_percent), (58, 42));
         assert_eq!(bid_heavy.bid_percent + bid_heavy.ask_percent, 100);
+        assert_eq!(bid_heavy.signed_percent(), 16);
 
         let ask_heavy = visible_depth_imbalance(0.42, 0.58).expect("ask-heavy depth");
         assert_eq!((ask_heavy.bid_percent, ask_heavy.ask_percent), (42, 58));
-        assert_eq!(ask_heavy.summary(), "Bid 42% / Ask 58%");
+        assert_eq!(ask_heavy.signed_percent(), -16);
 
         let rounded = visible_depth_imbalance(1.0, 2.0).expect("rounded depth");
         assert_eq!(rounded.bid_percent + rounded.ask_percent, 100);
@@ -1412,13 +1310,17 @@ mod tests {
     #[test]
     fn spread_formatting_requires_a_real_price_difference() {
         let min_tick = ticker().min_ticksize;
-        assert_eq!(format_spread(None, min_tick), None);
+        assert_eq!(format_spread(None, min_tick, None), None);
         assert_eq!(
-            format_spread(Some(Price::from_f64(0.50)), min_tick),
+            format_spread(Some(Price::from_f64(0.50)), min_tick, None),
             Some("Spread: 0.50".to_string())
         );
         assert_eq!(
-            format_spread(Some(Price::from_f64(1.25)), min_tick),
+            format_spread(Some(Price::from_f64(0.50)), min_tick, Some(100.0)),
+            Some("Spread: 0.50 (50.00 bps)".to_string())
+        );
+        assert_eq!(
+            format_spread(Some(Price::from_f64(1.25)), min_tick, Some(0.0)),
             Some("Spread: 1.25".to_string())
         );
     }
