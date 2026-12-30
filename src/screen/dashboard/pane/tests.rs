@@ -1,5 +1,6 @@
 use super::view::{
-    maximized_mode_labels, pane_resize_control, should_show_popout_button, status_badge_label,
+    estimate_header_text_width, expanded_controls_width, maximized_mode_labels,
+    pane_resize_control, should_expand_pane_actions, should_show_popout_button, status_badge_label,
 };
 use super::*;
 use crate::{
@@ -899,4 +900,216 @@ fn footprint_basis_change_keeps_trade_stream() {
 
     assert!(has_kline_stream(&state, Timeframe::M1));
     assert!(has_trade_stream(&state));
+}
+
+#[test]
+fn pane_actions_expand_by_width_and_modal_state() {
+    assert!(should_expand_pane_actions(0.0, 500.0, 0, false));
+    assert!(should_expand_pane_actions(0.0, 500.0, 1, true));
+
+    let left = 220.0;
+    let actions = 4;
+    let threshold = left + 8.0 + expanded_controls_width(actions);
+    assert!(!should_expand_pane_actions(
+        threshold - 0.5,
+        left,
+        actions,
+        false
+    ));
+    assert!(should_expand_pane_actions(threshold, left, actions, false));
+    assert!(should_expand_pane_actions(
+        threshold + 60.0,
+        left,
+        actions,
+        false
+    ));
+    assert!(!should_expand_pane_actions(
+        threshold + 60.0,
+        left,
+        actions,
+        true
+    ));
+}
+
+#[test]
+fn pane_action_count_tracks_content_panes_and_popout_mode() {
+    let starter = State::default();
+    assert_eq!(starter.pane_action_count(1, false, false), 0);
+    assert_eq!(starter.pane_action_count(1, true, true), 1);
+    assert_eq!(starter.pane_action_count(2, false, false), 2);
+    assert_eq!(starter.pane_action_count(2, false, true), 3);
+    assert_eq!(starter.pane_action_count(2, true, true), 3);
+
+    let mut news = State::default();
+    news.set_content_and_streams(Vec::new(), ContentKind::NewsTracker);
+    assert!(matches!(news.content, Content::News(_)));
+    assert_eq!(news.pane_action_count(1, false, false), 0);
+    assert_eq!(news.pane_action_count(1, true, true), 1);
+    assert_eq!(news.pane_action_count(3, false, false), 2);
+    assert_eq!(news.pane_action_count(3, false, true), 3);
+
+    let mut candlestick = State::default();
+    candlestick.set_content_and_streams(vec![ticker()], ContentKind::CandlestickChart);
+    assert_eq!(candlestick.pane_action_count(1, false, false), 3);
+    assert_eq!(candlestick.pane_action_count(1, false, true), 3);
+    assert_eq!(candlestick.pane_action_count(1, true, false), 3);
+    assert_eq!(candlestick.pane_action_count(1, true, true), 4);
+    assert_eq!(candlestick.pane_action_count(2, false, false), 5);
+    assert_eq!(candlestick.pane_action_count(2, false, true), 6);
+    assert_eq!(candlestick.pane_action_count(2, true, true), 6);
+
+    let mut heatmap = State::default();
+    heatmap.set_content_and_streams(vec![ticker()], ContentKind::HeatmapChart);
+    assert_eq!(heatmap.pane_action_count(1, false, false), 3);
+    assert_eq!(heatmap.pane_action_count(2, false, true), 6);
+
+    let mut gex = State::default();
+    gex.set_content_and_streams(vec![ticker()], ContentKind::GexChart);
+    assert_eq!(gex.pane_action_count(1, false, false), 2);
+    assert_eq!(gex.pane_action_count(1, true, true), 3);
+    assert_eq!(gex.pane_action_count(2, false, false), 4);
+    assert_eq!(gex.pane_action_count(2, false, true), 5);
+}
+
+#[test]
+fn standard_header_width_grows_for_symbols_modifiers_status_and_maximized() {
+    let mut short = State::default();
+    short.set_content_and_streams(vec![ticker()], ContentKind::CandlestickChart);
+    let mut long = State::default();
+    long.set_content_and_streams(
+        vec![TickerInfo::new(
+            Ticker::new("ETHUSDTLONG", Exchange::BinanceLinear),
+            0.01,
+            0.001,
+            None,
+        )],
+        ContentKind::CandlestickChart,
+    );
+    let base = short.standard_header_left_width(false, &[]);
+    assert!(long.standard_header_left_width(false, &[]) > base);
+
+    let candlestick_labels = vec![Basis::Time(Timeframe::M15).to_string()];
+    let footprint_labels = vec![
+        Basis::Time(Timeframe::M5).to_string(),
+        exchange::TickMultiplier(10).to_string(),
+    ];
+    let candlestick_width = short.standard_header_left_width(false, &candlestick_labels);
+    let footprint_width = short.standard_header_left_width(false, &footprint_labels);
+    assert!(candlestick_width > base);
+    assert!(footprint_width > candlestick_width);
+
+    let mut heatmap = State::default();
+    heatmap.set_content_and_streams(vec![ticker()], ContentKind::HeatmapChart);
+    let heatmap_candlestick = heatmap.standard_header_left_width(false, &candlestick_labels);
+    let heatmap_full = heatmap.standard_header_left_width(false, &footprint_labels);
+    assert!(heatmap_full > heatmap_candlestick);
+
+    short.status = Status::Stale("feed stale".to_string());
+    let stale = short.standard_header_left_width(false, &[]);
+    let stale_badge = estimate_header_text_width("! Stale", crate::style::text_size::SMALL) + 16.0;
+    assert!(stale > base);
+    assert!(((stale - base) - (stale_badge + crate::style::spacing::XS)).abs() < 0.01);
+
+    short.status = Status::Loading {
+        info: crate::connector::fetcher::InfoKind::FetchingKlines,
+        source: LoadingSource::Reconnect,
+    };
+    let reconnect = short.standard_header_left_width(false, &[]);
+    let reconnect_badge =
+        estimate_header_text_width("Reconnecting", crate::style::text_size::SMALL) + 16.0;
+    let reconnect_delta =
+        24.0 + crate::style::spacing::XS + reconnect_badge + crate::style::spacing::XS;
+    assert!(reconnect > base);
+    assert!(((reconnect - base) - reconnect_delta).abs() < 0.01);
+
+    short.status = Status::Ready;
+    let normal = short.standard_header_left_width(false, &[]);
+    let maximized = short.standard_header_left_width(true, &[]);
+    assert!(maximized > normal);
+}
+
+#[test]
+fn gex_header_width_grows_for_longer_references_and_wider_asset_selector() {
+    let short = gex_state(data::chart::gex::Config::default());
+    let reference = TickerInfo::new(
+        Ticker::new("ETHUSDTLONG", Exchange::BinanceLinear),
+        0.01,
+        0.001,
+        None,
+    );
+    let long = State::from_config(
+        Content::Gex {
+            chart: Some(GexChart::new(
+                exchange::options::OptionsUnderlying::Btc,
+                Some(data::chart::gex::Config::default()),
+                Some(reference),
+            )),
+            underlying: exchange::options::OptionsUnderlying::Btc,
+            liquidity_reference: Some(reference),
+            liquidity_reference_source: Some(GexLiquidityReferenceSource::Persisted),
+            unsupported: false,
+        },
+        Vec::new(),
+        Settings::default(),
+        None,
+    );
+    assert!(long.gex_header_left_width(500.0) > short.gex_header_left_width(500.0));
+    assert!(short.gex_header_left_width(300.0) > short.gex_header_left_width(299.0));
+}
+
+#[test]
+fn maximize_and_restore_clear_pane_controls_modal() {
+    use crate::connector::client::DataSources;
+    use crate::windowing::WindowingMode;
+    use exchange::adapter::{AdapterHandles, Venue};
+    use iced::widget::pane_grid::Configuration;
+
+    let main_window = Window::new(window::Id::unique());
+    let layout_id = uuid::Uuid::new_v4();
+    let pane_state = State {
+        modal: Some(Modal::Controls),
+        ..Default::default()
+    };
+    let mut dashboard = crate::screen::dashboard::Dashboard::from_config(
+        Configuration::Pane(pane_state),
+        Vec::new(),
+        layout_id,
+    );
+    let pane = *dashboard.panes.iter().next().expect("pane").0;
+    let client = reqwest::Client::new();
+    let exchange = AdapterHandles::spawn_venues(&client, std::iter::empty::<Venue>(), None);
+    let data_sources = DataSources {
+        exchange,
+        server: None,
+    };
+
+    let _ = dashboard.update_pane_message(
+        main_window.id,
+        Message::MaximizePane(pane),
+        &main_window,
+        &layout_id,
+        &data_sources,
+        WindowingMode::SingleWindowEmbedded,
+    );
+    assert_eq!(dashboard.panes.iter().next().expect("pane").1.modal, None);
+
+    dashboard
+        .get_mut_pane(main_window.id, main_window.id, pane)
+        .expect("pane")
+        .modal = Some(Modal::Controls);
+    let _ = dashboard.update_pane_message(
+        main_window.id,
+        Message::Restore,
+        &main_window,
+        &layout_id,
+        &data_sources,
+        WindowingMode::SingleWindowEmbedded,
+    );
+    assert_eq!(
+        dashboard
+            .get_pane(main_window.id, main_window.id, pane)
+            .expect("pane")
+            .modal,
+        None
+    );
 }

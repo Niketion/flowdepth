@@ -475,9 +475,23 @@ impl Dashboard {
                 }
             }
             pane::Message::MaximizePane(pane) => {
+                for (pane_window, _, state) in self.iter_all_panes_mut(main_window.id) {
+                    if pane_window == window
+                        && state.modal == Some(crate::modal::pane::Modal::Controls)
+                    {
+                        state.modal = None;
+                    }
+                }
                 self.panes.maximize(pane);
             }
             pane::Message::Restore => {
+                for (pane_window, _, state) in self.iter_all_panes_mut(main_window.id) {
+                    if pane_window == window
+                        && state.modal == Some(crate::modal::pane::Modal::Controls)
+                    {
+                        state.modal = None;
+                    }
+                }
                 self.panes.restore();
             }
             pane::Message::VisualConfigChanged(pane, cfg, to_sync) => {
@@ -515,9 +529,23 @@ impl Dashboard {
                 return (link_task.chain(self.refresh_streams(main_window.id)), None);
             }
             pane::Message::Popout => {
+                for (pane_window, _, state) in self.iter_all_panes_mut(main_window.id) {
+                    if pane_window == window
+                        && state.modal == Some(crate::modal::pane::Modal::Controls)
+                    {
+                        state.modal = None;
+                    }
+                }
                 return (self.popout_pane(main_window, windowing_mode), None);
             }
             pane::Message::Merge(pane) => {
+                for (pane_window, _, state) in self.iter_all_panes_mut(main_window.id) {
+                    if (pane_window == window || pane_window == main_window.id)
+                        && state.modal == Some(crate::modal::pane::Modal::Controls)
+                    {
+                        state.modal = None;
+                    }
+                }
                 return (
                     self.return_popout(main_window.id, window, PopoutPlacement::Manual(pane)),
                     None,
@@ -550,6 +578,16 @@ impl Dashboard {
         pane: pane_grid::Pane,
         local: pane::Event,
     ) -> Task<Message> {
+        if matches!(&local, pane::Event::ShowModal(_)) {
+            self.focus = Some((window, pane));
+            for (other_window, other_pane, state) in self.iter_all_panes_mut(main_window.id) {
+                if (other_window != window || other_pane != pane)
+                    && state.modal == Some(crate::modal::pane::Modal::Controls)
+                {
+                    state.modal = None;
+                }
+            }
+        }
         if matches!(
             &local,
             pane::Event::ShowModal(crate::modal::pane::Modal::Indicators)

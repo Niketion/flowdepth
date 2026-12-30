@@ -2,7 +2,7 @@ use crate::{
     chart::gex::GexChart,
     modal::pane::{Modal, mini_tickers_list::MiniPanel},
     style,
-    widget::{self, link_group_button, pick_list},
+    widget::{self, pick_list},
 };
 use exchange::TickerInfo;
 use iced::{
@@ -10,7 +10,7 @@ use iced::{
     widget::{button, container, pane_grid, responsive, row, space, text, tooltip},
 };
 
-use super::view::{compact_more_button, pane_header_hairline};
+use super::view::{estimate_header_text_width, pane_header_hairline, should_expand_pane_actions};
 use super::{Content, Event, Message, State};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,6 +139,53 @@ impl State {
         self.gex_liquidity_missing_logged = true;
     }
 
+    pub(super) fn gex_header_left_width(&self, available_width: f32) -> f32 {
+        let Content::Gex {
+            underlying,
+            chart,
+            liquidity_reference,
+            ..
+        } = &self.content
+        else {
+            return 0.0;
+        };
+        let reference = chart
+            .as_ref()
+            .and_then(GexChart::liquidity_reference)
+            .or(*liquidity_reference);
+        let required = matches!(
+            underlying,
+            exchange::options::OptionsUnderlying::Gld | exchange::options::OptionsUnderlying::Ndx
+        ) && reference.is_none();
+        let target = if *underlying == exchange::options::OptionsUnderlying::Ndx {
+            "NQ/NAS100"
+        } else {
+            "XAU/XAUT"
+        };
+        let reference_labels = reference.map(|reference| {
+            let (symbol, _) = reference.ticker.display_symbol_and_type();
+            (reference.exchange().to_string(), symbol.to_string())
+        });
+        let label = liquidity_header_label(
+            available_width,
+            reference_labels
+                .as_ref()
+                .map(|(exchange, symbol)| (exchange.as_str(), symbol.as_str())),
+            required,
+            target,
+        );
+        let title_width = estimate_header_text_width("GEX Options", style::text_size::PANE_TITLE);
+        let asset_width = if available_width >= 300.0 { 82.0 } else { 64.0 };
+        let reference_width =
+            estimate_header_text_width(&label, style::text_size::TABLE_LABEL).min(260.0) + 14.0;
+
+        title_width
+            + asset_width
+            + reference_width
+            + style::spacing::XS * 2.0
+            + style::spacing::XS * 2.0
+    }
+
     pub(super) fn view_gex_title(
         &self,
         id: pane_grid::Pane,
@@ -148,24 +195,19 @@ impl State {
         allow_native_popout: bool,
     ) -> Element<'_, Message> {
         container(responsive(move |size| -> Element<'_, Message> {
-            let compact_more_active =
-                self.modal == Some(Modal::Controls) || self.modal == Some(Modal::Settings);
-            let compact_controls: Element<'_, Message> = row![
-                link_group_button(id, self.link_group, |id| {
-                    Message::PaneEvent(id, Event::ShowModal(Modal::LinkGroup))
-                }),
-                compact_more_button(id, compact_more_active),
-            ]
-            .spacing(style::spacing::XXS)
-            .align_y(Alignment::Center)
-            .into();
-
-            let controls: Element<'_, Message> = if panes > 1 && !maximized {
-                compact_controls
-            } else if size.width >= 900.0 && self.modal != Some(Modal::Controls) {
+            let left_width = self.gex_header_left_width(size.width);
+            let action_count = self.pane_action_count(panes, is_popout, allow_native_popout);
+            let controls_modal_open = self.modal == Some(Modal::Controls);
+            let expanded = should_expand_pane_actions(
+                size.width,
+                left_width,
+                action_count,
+                controls_modal_open,
+            );
+            let controls: Element<'_, Message> = if expanded {
                 self.view_controls(id, panes, maximized, is_popout, allow_native_popout)
             } else {
-                compact_controls
+                self.view_compact_pane_controls(id)
             };
             let header: Element<'_, Message> = row![
                 container(

@@ -59,25 +59,12 @@ impl State {
         tickers_table: &'a TickersTable,
         allow_native_popout: bool,
     ) -> pane_grid::Content<'a, Message, Theme, Renderer> {
-        let mut top_left_buttons = self.view_title_left(id);
-        let modifier = self.view_active_stream_modifier();
         let is_popout = window != main_window.id;
 
         let compact_controls =
             self.view_compact_controls(id, panes, maximized, is_popout, allow_native_popout);
 
-        let (body, modifiers) =
-            self.view_body(id, timezone, tickers_table, compact_controls, modifier);
-        if let Some(modifiers) = modifiers {
-            top_left_buttons = top_left_buttons.push(modifiers);
-        }
-        if let Some(status) = self.view_status_indicator() {
-            top_left_buttons = top_left_buttons.push(status);
-        }
-        if let Some((badge_label, restore_label)) = maximized_mode_labels(maximized) {
-            top_left_buttons = top_left_buttons.push(focused_badge(badge_label));
-            top_left_buttons = top_left_buttons.push(restore_button(restore_label));
-        }
+        let body = self.view_body(id, timezone, tickers_table, compact_controls);
 
         let content = pane_grid::Content::new(body)
             .style(move |theme| style::pane_background(theme, is_focused));
@@ -89,7 +76,6 @@ impl State {
             maximized,
             is_popout,
             allow_native_popout,
-            top_left_buttons,
         )
     }
 
@@ -104,6 +90,35 @@ impl State {
             ContentKind::GexChart => Some("GEX Options"),
             ContentKind::NewsTracker => Some("News Tracker"),
             ContentKind::Starter => None,
+        }
+    }
+
+    pub(super) fn pane_ticker_label(&self) -> Option<String> {
+        if self.pane_component_title().is_none() || matches!(self.content, Content::News(_)) {
+            return None;
+        }
+
+        if let Some(kind) = self.stream_pair_kind() {
+            let (base_ti, extra) = match kind {
+                StreamPairKind::MultiSource(list) => (list[0], list.len().saturating_sub(1)),
+                StreamPairKind::SingleSource(ti) => (ti, 0),
+            };
+
+            let mut label = {
+                let symbol = base_ti.ticker.display_symbol_and_type().0;
+                match base_ti.ticker.market_type() {
+                    MarketKind::Spot => symbol,
+                    MarketKind::LinearPerps | MarketKind::InversePerps => symbol + " PERP",
+                }
+            };
+            if extra > 0 {
+                label = format!("{label} +{extra}");
+            }
+            Some(label)
+        } else if !self.has_stream() {
+            Some("Choose a ticker".to_string())
+        } else {
+            None
         }
     }
 
@@ -122,49 +137,8 @@ impl State {
                 .wrapping(iced::widget::text::Wrapping::None)
         ];
 
-        if matches!(self.content, Content::News(_)) {
-            // The News Tracker header has no ticker pill.
-        } else if let Some(kind) = self.stream_pair_kind() {
-            let (base_ti, extra) = match kind {
-                StreamPairKind::MultiSource(list) => (list[0], list.len().saturating_sub(1)),
-                StreamPairKind::SingleSource(ti) => (ti, 0),
-            };
-
-            let mut label = {
-                let symbol = base_ti.ticker.display_symbol_and_type().0;
-                match base_ti.ticker.market_type() {
-                    MarketKind::Spot => symbol,
-                    MarketKind::LinearPerps | MarketKind::InversePerps => symbol + " PERP",
-                }
-            };
-            if extra > 0 {
-                label = format!("{label} +{extra}");
-            }
-
+        if let Some(label) = self.pane_ticker_label() {
             let content = text(label)
-                .size(style::text_size::TABLE_LABEL)
-                .font(style::UI_FONT_MEDIUM)
-                .align_y(Alignment::Center)
-                .line_height(1.4);
-
-            let tickers_list_btn = button(content)
-                .on_press(Message::PaneEvent(
-                    id,
-                    Event::ShowModal(Modal::MiniTickersList(MiniPanel::new())),
-                ))
-                .style(|theme, status| {
-                    style::button::modifier(
-                        theme,
-                        status,
-                        matches!(self.modal, Some(Modal::MiniTickersList(_))),
-                    )
-                })
-                .padding([2.0, 6.0])
-                .height(widget::PANE_CONTROL_BTN_HEIGHT);
-
-            top_left_buttons = top_left_buttons.push(tickers_list_btn);
-        } else if !self.has_stream() {
-            let content = text("Choose a ticker")
                 .size(style::text_size::TABLE_LABEL)
                 .font(style::UI_FONT_MEDIUM)
                 .align_y(Alignment::Center)
@@ -209,15 +183,17 @@ impl State {
         is_popout: bool,
         allow_native_popout: bool,
     ) -> Option<Element<'a, Message>> {
-        if self.modal == Some(Modal::Controls) {
-            Some(
-                container(self.view_controls(id, panes, maximized, is_popout, allow_native_popout))
-                    .style(style::chart_modal)
-                    .into(),
-            )
-        } else {
-            None
+        if self.modal != Some(Modal::Controls) {
+            return None;
         }
+        if self.pane_action_count(panes, is_popout, allow_native_popout) <= 1 {
+            return None;
+        }
+        Some(
+            container(self.view_controls(id, panes, maximized, is_popout, allow_native_popout))
+                .style(style::chart_modal)
+                .into(),
+        )
     }
 
     fn view_uninitialized<'a>(&'a self, kind: ContentKind) -> Element<'a, Message> {
@@ -275,37 +251,34 @@ impl State {
         timezone: UserTimezone,
         tickers_table: &'a TickersTable,
         compact_controls: Option<Element<'a, Message>>,
-        modifier: Option<modal::stream::Modifier>,
-    ) -> (Element<'a, Message>, Option<Element<'a, Message>>) {
+    ) -> Element<'a, Message> {
         match &self.content {
-            Content::News(news) => (
-                news.view()
-                    .map(move |message| Message::PaneEvent(id, Event::NewsInteraction(message))),
-                None,
-            ),
+            Content::News(news) => {
+                let base = news
+                    .view()
+                    .map(move |message| Message::PaneEvent(id, Event::NewsInteraction(message)));
+                self.compose_stack_view(
+                    base,
+                    id,
+                    compact_controls,
+                    || column![].into(),
+                    None,
+                    tickers_table,
+                )
+            }
             Content::Starter => self.view_body_starter(id, compact_controls, tickers_table),
-            Content::Comparison(chart) => self.view_body_comparison(
-                id,
-                timezone,
-                tickers_table,
-                compact_controls,
-                modifier,
-                chart,
-            ),
+            Content::Comparison(chart) => {
+                self.view_body_comparison(id, timezone, tickers_table, compact_controls, chart)
+            }
             Content::Gex {
                 chart, unsupported, ..
             } => self.view_body_gex(id, tickers_table, compact_controls, chart, *unsupported),
             Content::TimeAndSales(panel) => {
                 self.view_body_time_and_sales(id, timezone, tickers_table, compact_controls, panel)
             }
-            Content::Ladder(panel) => self.view_body_ladder(
-                id,
-                timezone,
-                tickers_table,
-                compact_controls,
-                modifier,
-                panel,
-            ),
+            Content::Ladder(panel) => {
+                self.view_body_ladder(id, timezone, tickers_table, compact_controls, panel)
+            }
             Content::Heatmap {
                 chart, indicators, ..
             } => self.view_body_heatmap(
@@ -313,7 +286,6 @@ impl State {
                 timezone,
                 tickers_table,
                 compact_controls,
-                modifier,
                 chart,
                 indicators,
             ),
@@ -327,19 +299,13 @@ impl State {
                 timezone,
                 tickers_table,
                 compact_controls,
-                modifier,
                 chart,
                 indicators,
                 chart_kind,
             ),
-            Content::ShaderHeatmap { chart, .. } => self.view_body_shader_heatmap(
-                id,
-                timezone,
-                tickers_table,
-                compact_controls,
-                modifier,
-                chart,
-            ),
+            Content::ShaderHeatmap { chart, .. } => {
+                self.view_body_shader_heatmap(id, timezone, tickers_table, compact_controls, chart)
+            }
         }
     }
 
@@ -348,7 +314,7 @@ impl State {
         id: pane_grid::Pane,
         compact_controls: Option<Element<'a, Message>>,
         tickers_table: &'a TickersTable,
-    ) -> (Element<'a, Message>, Option<Element<'a, Message>>) {
+    ) -> Element<'a, Message> {
         let base: Element<_> = widget::toast::Manager::new(
             responsive(move |size| -> Element<'a, Message> {
                 center(
@@ -371,16 +337,13 @@ impl State {
         )
         .into();
 
-        (
-            self.compose_stack_view(
-                base,
-                id,
-                compact_controls,
-                || column![].into(),
-                None,
-                tickers_table,
-            ),
+        self.compose_stack_view(
+            base,
+            id,
+            compact_controls,
+            || column![].into(),
             None,
+            tickers_table,
         )
     }
 
@@ -390,44 +353,32 @@ impl State {
         timezone: UserTimezone,
         tickers_table: &'a TickersTable,
         compact_controls: Option<Element<'a, Message>>,
-        modifier: Option<modal::stream::Modifier>,
         chart: &'a Option<ComparisonChart>,
-    ) -> (Element<'a, Message>, Option<Element<'a, Message>>) {
+    ) -> Element<'a, Message> {
         if let Some(c) = chart {
-            let selected_basis = Basis::Time(c.timeframe);
-            let kind = ModifierKind::Comparison(selected_basis);
-
-            let modifiers = row![basis_modifier(id, selected_basis, modifier, kind),].spacing(4);
-
             let base = c.view(timezone).map(move |message| {
                 Message::PaneEvent(id, Event::ComparisonChartInteraction(message))
             });
 
             let settings_modal = || comparison_cfg_view(id, c);
 
-            (
-                self.compose_stack_view(
-                    base,
-                    id,
-                    compact_controls,
-                    settings_modal,
-                    Some(c.selected_tickers()),
-                    tickers_table,
-                ),
-                Some(modifiers.into()),
+            self.compose_stack_view(
+                base,
+                id,
+                compact_controls,
+                settings_modal,
+                Some(c.selected_tickers()),
+                tickers_table,
             )
         } else {
             let base = self.view_uninitialized(ContentKind::ComparisonChart);
-            (
-                self.compose_stack_view(
-                    base,
-                    id,
-                    compact_controls,
-                    || column![].into(),
-                    None,
-                    tickers_table,
-                ),
+            self.compose_stack_view(
+                base,
+                id,
+                compact_controls,
+                || column![].into(),
                 None,
+                tickers_table,
             )
         }
     }
@@ -439,51 +390,42 @@ impl State {
         compact_controls: Option<Element<'a, Message>>,
         chart: &'a Option<GexChart>,
         unsupported: bool,
-    ) -> (Element<'a, Message>, Option<Element<'a, Message>>) {
+    ) -> Element<'a, Message> {
         if unsupported {
             let base = center(text(
                 "GEX data is currently available for BTC, ETH, SOL, XAUT via GLD, and NQ/NAS100 via NDX.",
             ))
             .into();
-            (
-                self.compose_stack_view(
-                    base,
-                    id,
-                    compact_controls,
-                    || column![].into(),
-                    None,
-                    tickers_table,
-                ),
+            self.compose_stack_view(
+                base,
+                id,
+                compact_controls,
+                || column![].into(),
                 None,
+                tickers_table,
             )
         } else if let Some(chart) = chart {
             let base = chart
                 .view()
                 .map(move |message| Message::PaneEvent(id, Event::GexChartInteraction(message)));
             let settings_modal = || gex_cfg_view(*chart.config(), id);
-            (
-                self.compose_stack_view(
-                    base,
-                    id,
-                    compact_controls,
-                    settings_modal,
-                    None,
-                    tickers_table,
-                ),
+            self.compose_stack_view(
+                base,
+                id,
+                compact_controls,
+                settings_modal,
                 None,
+                tickers_table,
             )
         } else {
             let base = self.view_uninitialized(ContentKind::GexChart);
-            (
-                self.compose_stack_view(
-                    base,
-                    id,
-                    compact_controls,
-                    || column![].into(),
-                    None,
-                    tickers_table,
-                ),
+            self.compose_stack_view(
+                base,
+                id,
+                compact_controls,
+                || column![].into(),
                 None,
+                tickers_table,
             )
         }
     }
@@ -495,36 +437,30 @@ impl State {
         tickers_table: &'a TickersTable,
         compact_controls: Option<Element<'a, Message>>,
         panel: &'a Option<TimeAndSales>,
-    ) -> (Element<'a, Message>, Option<Element<'a, Message>>) {
+    ) -> Element<'a, Message> {
         if let Some(panel) = panel {
             let base = panel::view(panel, timezone)
                 .map(move |message| Message::PaneEvent(id, Event::PanelInteraction(message)));
 
             let settings_modal = || modal::pane::settings::timesales_cfg_view(panel.config, id);
 
-            (
-                self.compose_stack_view(
-                    base,
-                    id,
-                    compact_controls,
-                    settings_modal,
-                    None,
-                    tickers_table,
-                ),
+            self.compose_stack_view(
+                base,
+                id,
+                compact_controls,
+                settings_modal,
                 None,
+                tickers_table,
             )
         } else {
             let base = self.view_uninitialized(ContentKind::TimeAndSales);
-            (
-                self.compose_stack_view(
-                    base,
-                    id,
-                    compact_controls,
-                    || column![].into(),
-                    None,
-                    tickers_table,
-                ),
+            self.compose_stack_view(
+                base,
+                id,
+                compact_controls,
+                || column![].into(),
                 None,
+                tickers_table,
             )
         }
     }
@@ -535,61 +471,31 @@ impl State {
         timezone: UserTimezone,
         tickers_table: &'a TickersTable,
         compact_controls: Option<Element<'a, Message>>,
-        modifier: Option<modal::stream::Modifier>,
         panel: &'a Option<Ladder>,
-    ) -> (Element<'a, Message>, Option<Element<'a, Message>>) {
+    ) -> Element<'a, Message> {
         if let Some(panel) = panel {
-            let basis = self
-                .settings
-                .selected_basis
-                .unwrap_or(Basis::default_heatmap_time(self.stream_pair()));
-            let tick_multiply = self.settings.tick_multiply.unwrap_or(TickMultiplier(1));
-
-            let stream_pair = self.stream_pair();
-
-            let price_step = panel.tick_size();
-
-            let exchange = stream_pair.map(|ti| ti.ticker.exchange);
-            let min_ticksize = stream_pair.map(|ti| ti.min_ticksize);
-
-            let modifiers = ticksize_modifier(
-                id,
-                price_step,
-                min_ticksize,
-                tick_multiply,
-                modifier,
-                ModifierKind::Orderbook(basis, tick_multiply),
-                exchange,
-            );
-
             let base = panel::view(panel, timezone)
                 .map(move |message| Message::PaneEvent(id, Event::PanelInteraction(message)));
 
             let settings_modal = || modal::pane::settings::ladder_cfg_view(panel.config, id);
 
-            (
-                self.compose_stack_view(
-                    base,
-                    id,
-                    compact_controls,
-                    settings_modal,
-                    None,
-                    tickers_table,
-                ),
-                Some(modifiers),
+            self.compose_stack_view(
+                base,
+                id,
+                compact_controls,
+                settings_modal,
+                None,
+                tickers_table,
             )
         } else {
             let base = self.view_uninitialized(ContentKind::Ladder);
-            (
-                self.compose_stack_view(
-                    base,
-                    id,
-                    compact_controls,
-                    || column![].into(),
-                    None,
-                    tickers_table,
-                ),
+            self.compose_stack_view(
+                base,
+                id,
+                compact_controls,
+                || column![].into(),
                 None,
+                tickers_table,
             )
         }
     }
@@ -600,37 +506,15 @@ impl State {
         timezone: UserTimezone,
         tickers_table: &'a TickersTable,
         compact_controls: Option<Element<'a, Message>>,
-        modifier: Option<modal::stream::Modifier>,
         chart: &'a Option<Box<HeatmapChart>>,
         indicators: &'a [HeatmapIndicator],
-    ) -> (Element<'a, Message>, Option<Element<'a, Message>>) {
+    ) -> Element<'a, Message> {
         if let Some(chart) = chart {
             let ticker_info = self.stream_pair();
-            let exchange = ticker_info.as_ref().map(|info| info.ticker.exchange);
-
             let basis = self
                 .settings
                 .selected_basis
                 .unwrap_or(Basis::default_heatmap_time(ticker_info));
-            let tick_multiply = self.settings.tick_multiply.unwrap_or(TickMultiplier(5));
-
-            let kind = ModifierKind::Heatmap(basis, tick_multiply);
-            let price_step = chart.tick_size();
-            let min_ticksize = ticker_info.map(|ti| ti.min_ticksize);
-
-            let modifiers = row![
-                basis_modifier(id, basis, modifier, kind),
-                ticksize_modifier(
-                    id,
-                    price_step,
-                    min_ticksize,
-                    tick_multiply,
-                    modifier,
-                    kind,
-                    exchange
-                ),
-            ]
-            .spacing(style::spacing::XS);
 
             let base = chart::view(chart.as_ref(), indicators, timezone)
                 .map(move |message| Message::PaneEvent(id, Event::ChartInteraction(message)));
@@ -644,29 +528,23 @@ impl State {
                 )
             };
 
-            (
-                self.compose_stack_view(
-                    base,
-                    id,
-                    compact_controls,
-                    settings_modal,
-                    None,
-                    tickers_table,
-                ),
-                Some(modifiers.into()),
+            self.compose_stack_view(
+                base,
+                id,
+                compact_controls,
+                settings_modal,
+                None,
+                tickers_table,
             )
         } else {
             let base = self.view_uninitialized(ContentKind::HeatmapChart);
-            (
-                self.compose_stack_view(
-                    base,
-                    id,
-                    compact_controls,
-                    || column![].into(),
-                    None,
-                    tickers_table,
-                ),
+            self.compose_stack_view(
+                base,
+                id,
+                compact_controls,
+                || column![].into(),
                 None,
+                tickers_table,
             )
         }
     }
@@ -677,49 +555,11 @@ impl State {
         timezone: UserTimezone,
         tickers_table: &'a TickersTable,
         compact_controls: Option<Element<'a, Message>>,
-        modifier: Option<modal::stream::Modifier>,
         chart: &'a Option<Box<KlineChart>>,
         indicators: &'a [KlineIndicator],
         chart_kind: &'a KlineChartKind,
-    ) -> (Element<'a, Message>, Option<Element<'a, Message>>) {
+    ) -> Element<'a, Message> {
         if let Some(chart) = chart {
-            let modifiers: Element<'a, Message> = match chart_kind {
-                data::chart::KlineChartKind::Footprint { .. } => {
-                    let basis = chart.basis();
-                    let tick_multiply = self.settings.tick_multiply.unwrap_or(TickMultiplier(10));
-
-                    let kind = ModifierKind::Footprint(basis, tick_multiply);
-                    let stream_pair = self.stream_pair();
-                    let price_step = chart.tick_size();
-
-                    let exchange = stream_pair.as_ref().map(|info| info.ticker.exchange);
-                    let min_ticksize = stream_pair.map(|ti| ti.min_ticksize);
-
-                    row![
-                        basis_modifier(id, basis, modifier, kind),
-                        ticksize_modifier(
-                            id,
-                            price_step,
-                            min_ticksize,
-                            tick_multiply,
-                            modifier,
-                            kind,
-                            exchange
-                        ),
-                    ]
-                    .spacing(4)
-                    .into()
-                }
-                data::chart::KlineChartKind::Candles => {
-                    let selected_basis = chart.basis();
-                    let kind = ModifierKind::Candlestick(selected_basis);
-
-                    row![basis_modifier(id, selected_basis, modifier, kind),]
-                        .spacing(4)
-                        .into()
-                }
-            };
-
             let base = chart::view(chart.as_ref(), indicators, timezone)
                 .map(move |message| Message::PaneEvent(id, Event::ChartInteraction(message)));
             let settings_modal = || {
@@ -732,16 +572,13 @@ impl State {
                 )
             };
 
-            (
-                self.compose_stack_view(
-                    base,
-                    id,
-                    compact_controls,
-                    settings_modal,
-                    None,
-                    tickers_table,
-                ),
-                Some(modifiers),
+            self.compose_stack_view(
+                base,
+                id,
+                compact_controls,
+                settings_modal,
+                None,
+                tickers_table,
             )
         } else {
             let content_kind = match chart_kind {
@@ -749,16 +586,13 @@ impl State {
                 data::chart::KlineChartKind::Footprint { .. } => ContentKind::FootprintChart,
             };
             let base = self.view_uninitialized(content_kind);
-            (
-                self.compose_stack_view(
-                    base,
-                    id,
-                    compact_controls,
-                    || column![].into(),
-                    None,
-                    tickers_table,
-                ),
+            self.compose_stack_view(
+                base,
+                id,
+                compact_controls,
+                || column![].into(),
                 None,
+                tickers_table,
             )
         }
     }
@@ -769,27 +603,18 @@ impl State {
         timezone: UserTimezone,
         tickers_table: &'a TickersTable,
         compact_controls: Option<Element<'a, Message>>,
-        modifier: Option<modal::stream::Modifier>,
         chart: &'a Option<Box<HeatmapShader>>,
-    ) -> (Element<'a, Message>, Option<Element<'a, Message>>) {
+    ) -> Element<'a, Message> {
         if let Some(chart) = chart {
             let base = HeatmapShader::view(chart, timezone).map(move |message| {
                 Message::PaneEvent(id, Event::HeatmapShaderInteraction(message))
             });
 
             let ticker_info = self.stream_pair();
-            let exchange = ticker_info.as_ref().map(|info| info.ticker.exchange);
-
             let basis = self
                 .settings
                 .selected_basis
                 .unwrap_or(Basis::default_heatmap_time(ticker_info));
-            let tick_multiply = self.settings.tick_multiply.unwrap_or(TickMultiplier(5));
-
-            let kind = ModifierKind::Heatmap(basis, tick_multiply);
-
-            let price_step = chart.tick_size();
-            let min_ticksize = ticker_info.map(|ti| ti.min_ticksize);
 
             let settings_modal = || {
                 heatmap_shader_cfg_view(
@@ -801,43 +626,23 @@ impl State {
                 )
             };
 
-            let modifiers = row![
-                basis_modifier(id, basis, modifier, kind),
-                ticksize_modifier(
-                    id,
-                    price_step,
-                    min_ticksize,
-                    tick_multiply,
-                    modifier,
-                    kind,
-                    exchange
-                ),
-            ]
-            .spacing(style::spacing::XS);
-
-            (
-                self.compose_stack_view(
-                    base,
-                    id,
-                    compact_controls,
-                    settings_modal,
-                    None,
-                    tickers_table,
-                ),
-                Some(modifiers.into()),
+            self.compose_stack_view(
+                base,
+                id,
+                compact_controls,
+                settings_modal,
+                None,
+                tickers_table,
             )
         } else {
             let base = self.view_uninitialized(ContentKind::HeatmapChart);
-            (
-                self.compose_stack_view(
-                    base,
-                    id,
-                    compact_controls,
-                    || column![].into(),
-                    None,
-                    tickers_table,
-                ),
+            self.compose_stack_view(
+                base,
+                id,
+                compact_controls,
+                || column![].into(),
                 None,
+                tickers_table,
             )
         }
     }
@@ -909,55 +714,274 @@ impl State {
         }
     }
 
-    fn view_top_right_controls<'a>(
-        &'a self,
-        id: pane_grid::Pane,
+    pub(super) fn pane_action_count(
+        &self,
         panes: usize,
-        maximized: bool,
         is_popout: bool,
         allow_native_popout: bool,
-    ) -> Element<'a, Message> {
-        if panes > 1 && !maximized {
-            return self.view_compact_pane_controls(id);
+    ) -> usize {
+        let is_news = matches!(self.content, Content::News(_));
+        let treat_as_starter =
+            matches!(&self.content, Content::Starter) || !self.content.initialized();
+        let mut count = 0;
+
+        if !matches!(self.content, Content::Starter) && !is_news {
+            count += 1;
+        }
+        if !treat_as_starter && !is_news {
+            count += 1;
+        }
+        if self.supports_indicator_modal() {
+            count += 1;
+        }
+        if panes > 1 {
+            count += 1;
+        }
+        if allow_native_popout && (is_popout || panes > 1) {
+            count += 1;
+        }
+        if panes > 1 {
+            count += 1;
         }
 
-        responsive(move |size| -> Element<'a, Message> {
-            let controls: Element<'a, Message> =
-                if size.width >= FULL_CONTROLS_MIN_WIDTH && self.modal != Some(Modal::Controls) {
-                    self.view_controls(id, panes, maximized, is_popout, allow_native_popout)
-                } else {
-                    self.view_compact_pane_controls(id)
-                };
-
-            container(controls)
-                .width(Length::Fill)
-                .height(Length::Fixed(style::sizing::PANE_HEADER_HEIGHT))
-                .align_x(Alignment::End)
-                .align_y(Alignment::Center)
-                .into()
-        })
-        .width(Length::Fill)
-        .height(Length::Fixed(style::sizing::PANE_HEADER_HEIGHT))
-        .into()
+        count
     }
 
-    fn view_compact_pane_controls<'a>(&'a self, id: pane_grid::Pane) -> Element<'a, Message> {
+    fn header_modifier_labels(&self) -> Vec<String> {
+        match &self.content {
+            Content::Comparison(Some(c)) => vec![Basis::Time(c.timeframe).to_string()],
+            Content::Ladder(Some(_)) => {
+                let tick_multiply = self.settings.tick_multiply.unwrap_or(TickMultiplier(1));
+                vec![tick_multiply.to_string()]
+            }
+            Content::Heatmap { chart: Some(_), .. }
+            | Content::ShaderHeatmap { chart: Some(_), .. } => {
+                let basis = self
+                    .settings
+                    .selected_basis
+                    .unwrap_or(Basis::default_heatmap_time(self.stream_pair()));
+                let tick_multiply = self.settings.tick_multiply.unwrap_or(TickMultiplier(5));
+                vec![basis.to_string(), tick_multiply.to_string()]
+            }
+            Content::Kline {
+                chart: Some(c),
+                kind: KlineChartKind::Candles,
+                ..
+            } => vec![c.basis().to_string()],
+            Content::Kline {
+                chart: Some(c),
+                kind: KlineChartKind::Footprint { .. },
+                ..
+            } => {
+                let tick_multiply = self.settings.tick_multiply.unwrap_or(TickMultiplier(10));
+                vec![c.basis().to_string(), tick_multiply.to_string()]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    pub(super) fn standard_header_left_width(
+        &self,
+        maximized: bool,
+        modifier_labels: &[String],
+    ) -> f32 {
+        let mut width = 0.0;
+        let mut items = 0usize;
+
+        if let Some(title) = self.pane_component_title() {
+            width += estimate_header_text_width(title, style::text_size::PANE_TITLE);
+            items += 1;
+        }
+
+        if let Some(label) = self.pane_ticker_label() {
+            width += estimate_header_text_width(&label, style::text_size::TABLE_LABEL) + 14.0;
+            items += 1;
+        }
+
+        for label in modifier_labels {
+            width += estimate_header_text_width(label, style::text_size::TABLE_LABEL) + 14.0;
+            items += 1;
+        }
+
+        match &self.status {
+            Status::Ready => {}
+            Status::Stale(_) => {
+                if let Some(label) = status_badge_label(&self.status) {
+                    width += estimate_header_text_width(label, style::text_size::SMALL) + 16.0;
+                }
+                items += 1;
+            }
+            Status::Loading { .. } => {
+                width += 24.0;
+                if let Some(label) = status_badge_label(&self.status) {
+                    width += style::spacing::XS
+                        + estimate_header_text_width(label, style::text_size::SMALL)
+                        + 16.0;
+                }
+                items += 1;
+            }
+        }
+
+        if let Some((badge_label, restore_label)) = maximized_mode_labels(maximized) {
+            width += estimate_header_text_width(badge_label, style::text_size::SMALL) + 16.0;
+            width += 12.0
+                + 3.0
+                + estimate_header_text_width(restore_label, style::text_size::SMALL)
+                + 16.0;
+            items += 2;
+        }
+
+        if items > 1 {
+            width += style::spacing::XS * (items - 1) as f32;
+        }
+
+        width + style::spacing::SM + style::spacing::XS
+    }
+
+    fn view_header_modifiers<'a>(
+        &'a self,
+        id: pane_grid::Pane,
+        modifier: Option<modal::stream::Modifier>,
+    ) -> Option<Element<'a, Message>> {
+        let ticker_info = self.stream_pair();
+        let min_ticksize = ticker_info.map(|info| info.min_ticksize);
+        let exchange = ticker_info.map(|info| info.exchange());
+
+        let row = match &self.content {
+            Content::Comparison(Some(c)) => {
+                let basis = Basis::Time(c.timeframe);
+                row![basis_modifier(
+                    id,
+                    basis,
+                    modifier,
+                    ModifierKind::Comparison(basis),
+                )]
+            }
+            Content::Ladder(Some(panel)) => {
+                let basis = self
+                    .settings
+                    .selected_basis
+                    .unwrap_or(Basis::default_heatmap_time(ticker_info));
+                let tick_multiply = self.settings.tick_multiply.unwrap_or(TickMultiplier(1));
+                row![ticksize_modifier(
+                    id,
+                    panel.tick_size(),
+                    min_ticksize,
+                    tick_multiply,
+                    modifier,
+                    ModifierKind::Orderbook(basis, tick_multiply),
+                    exchange,
+                )]
+            }
+            Content::Heatmap {
+                chart: Some(chart), ..
+            } => {
+                let basis = self
+                    .settings
+                    .selected_basis
+                    .unwrap_or(Basis::default_heatmap_time(ticker_info));
+                let tick_multiply = self.settings.tick_multiply.unwrap_or(TickMultiplier(5));
+                row![
+                    basis_modifier(
+                        id,
+                        basis,
+                        modifier,
+                        ModifierKind::Heatmap(basis, tick_multiply),
+                    ),
+                    ticksize_modifier(
+                        id,
+                        chart.tick_size(),
+                        min_ticksize,
+                        tick_multiply,
+                        modifier,
+                        ModifierKind::Heatmap(basis, tick_multiply),
+                        exchange,
+                    ),
+                ]
+            }
+            Content::ShaderHeatmap {
+                chart: Some(chart), ..
+            } => {
+                let basis = self
+                    .settings
+                    .selected_basis
+                    .unwrap_or(Basis::default_heatmap_time(ticker_info));
+                let tick_multiply = self.settings.tick_multiply.unwrap_or(TickMultiplier(5));
+                row![
+                    basis_modifier(
+                        id,
+                        basis,
+                        modifier,
+                        ModifierKind::Heatmap(basis, tick_multiply),
+                    ),
+                    ticksize_modifier(
+                        id,
+                        chart.tick_size(),
+                        min_ticksize,
+                        tick_multiply,
+                        modifier,
+                        ModifierKind::Heatmap(basis, tick_multiply),
+                        exchange,
+                    ),
+                ]
+            }
+            Content::Kline {
+                chart: Some(c),
+                kind: KlineChartKind::Candles,
+                ..
+            } => {
+                let basis = c.basis();
+                row![basis_modifier(
+                    id,
+                    basis,
+                    modifier,
+                    ModifierKind::Candlestick(basis),
+                )]
+            }
+            Content::Kline {
+                chart: Some(c),
+                kind: KlineChartKind::Footprint { .. },
+                ..
+            } => {
+                let basis = c.basis();
+                let tick_multiply = self.settings.tick_multiply.unwrap_or(TickMultiplier(10));
+                row![
+                    basis_modifier(
+                        id,
+                        basis,
+                        modifier,
+                        ModifierKind::Footprint(basis, tick_multiply),
+                    ),
+                    ticksize_modifier(
+                        id,
+                        c.tick_size(),
+                        min_ticksize,
+                        tick_multiply,
+                        modifier,
+                        ModifierKind::Footprint(basis, tick_multiply),
+                        exchange,
+                    ),
+                ]
+            }
+            _ => return None,
+        };
+
+        Some(
+            row.spacing(style::spacing::XS)
+                .align_y(Alignment::Center)
+                .into(),
+        )
+    }
+
+    pub(super) fn view_compact_pane_controls<'a>(
+        &'a self,
+        id: pane_grid::Pane,
+    ) -> Element<'a, Message> {
         let more_active =
             self.modal == Some(Modal::Controls) || self.modal == Some(Modal::Settings);
-        let mut controls = row![]
-            .spacing(style::spacing::XXS)
-            .align_y(Alignment::Center);
-
-        if !matches!(self.content, Content::Starter) && !matches!(self.content, Content::News(_)) {
-            controls = controls.push(link_group_button(id, self.link_group, |id| {
-                Message::PaneEvent(id, Event::ShowModal(Modal::LinkGroup))
-            }));
-        }
-        controls = controls.push(compact_more_button(id, more_active));
-
-        container(controls)
+        container(compact_more_button(id, more_active))
             .align_y(Alignment::Center)
-            .padding(style::spacing::XS)
+            .padding([0.0, style::spacing::XS])
             .into()
     }
 
@@ -969,7 +993,6 @@ impl State {
         maximized: bool,
         is_popout: bool,
         allow_native_popout: bool,
-        top_left_buttons: Row<'a, Message>,
     ) -> pane_grid::Content<'a, Message, Theme, Renderer> {
         if matches!(self.content, Content::Gex { .. }) {
             return content.title_bar(
@@ -985,34 +1008,83 @@ impl State {
             );
         }
 
-        let right_controls =
-            self.view_top_right_controls(id, panes, maximized, is_popout, allow_native_popout);
-        let header = row![
-            container(
+        let modifier = self.view_active_stream_modifier();
+        let modifier_labels = self.header_modifier_labels();
+        let action_count = self.pane_action_count(panes, is_popout, allow_native_popout);
+        let controls_modal_open = self.modal == Some(Modal::Controls);
+
+        let header: Element<'a, Message> = responsive(move |size| -> Element<'a, Message> {
+            let left_required_width = self.standard_header_left_width(maximized, &modifier_labels);
+            let expanded = should_expand_pane_actions(
+                size.width,
+                left_required_width,
+                action_count,
+                controls_modal_open,
+            );
+
+            let top_left_buttons = self.build_title_left(id, maximized, modifier);
+            let left = container(
                 top_left_buttons
                     .align_y(Alignment::Center)
-                    .spacing(style::spacing::XS)
+                    .spacing(style::spacing::XS),
             )
             .width(Length::Fill)
             .height(Length::Fixed(style::sizing::PANE_HEADER_HEIGHT))
             .align_y(Alignment::Center)
             .padding(padding::left(style::spacing::SM).right(style::spacing::XS))
-            .clip(true),
-            right_controls
-        ]
+            .clip(true);
+
+            let controls: Element<'a, Message> = if expanded {
+                self.view_controls(id, panes, maximized, is_popout, allow_native_popout)
+            } else {
+                self.view_compact_pane_controls(id)
+            };
+
+            let header_row = row![
+                left,
+                container(controls)
+                    .width(Length::Shrink)
+                    .height(Length::Fixed(style::sizing::PANE_HEADER_HEIGHT))
+                    .align_y(Alignment::Center)
+            ]
+            .width(Length::Fill)
+            .height(Length::Fixed(style::sizing::PANE_HEADER_HEIGHT))
+            .align_y(Alignment::Center);
+
+            container(iced::widget::stack![header_row, pane_header_hairline()])
+                .width(Length::Fill)
+                .height(Length::Fixed(style::sizing::PANE_HEADER_HEIGHT))
+                .into()
+        })
         .width(Length::Fill)
         .height(Length::Fixed(style::sizing::PANE_HEADER_HEIGHT))
-        .align_y(Alignment::Center);
+        .into();
 
-        let title_bar = pane_grid::TitleBar::new(
-            container(iced::widget::stack![header, pane_header_hairline()])
-                .width(Length::Fill)
-                .height(Length::Fixed(style::sizing::PANE_HEADER_HEIGHT)),
-        )
-        .padding([0.0, 0.0])
-        .style(style::pane_title_bar);
+        let title_bar = pane_grid::TitleBar::new(header)
+            .padding([0.0, 0.0])
+            .style(style::pane_title_bar);
 
         content.title_bar(title_bar)
+    }
+
+    fn build_title_left<'a>(
+        &'a self,
+        id: pane_grid::Pane,
+        maximized: bool,
+        modifier: Option<modal::stream::Modifier>,
+    ) -> Row<'a, Message> {
+        let mut left = self.view_title_left(id);
+        if let Some(modifiers) = self.view_header_modifiers(id, modifier) {
+            left = left.push(modifiers);
+        }
+        if let Some(status) = self.view_status_indicator() {
+            left = left.push(status);
+        }
+        if let Some((badge_label, restore_label)) = maximized_mode_labels(maximized) {
+            left = left.push(focused_badge(badge_label));
+            left = left.push(restore_button(restore_label));
+        }
+        left
     }
 
     pub(super) fn view_controls<'a>(
@@ -1407,7 +1479,35 @@ pub(super) fn should_show_popout_button(
     }
 }
 
-const FULL_CONTROLS_MIN_WIDTH: f32 = 170.0;
+pub(super) fn estimate_header_text_width(label: &str, font_size: f32) -> f32 {
+    label.chars().count() as f32 * font_size * 0.6 + 4.0
+}
+
+pub(super) fn expanded_controls_width(action_count: usize) -> f32 {
+    if action_count == 0 {
+        0.0
+    } else {
+        action_count as f32 * 22.0
+            + (action_count.saturating_sub(1)) as f32 * style::spacing::XXS
+            + style::spacing::XS * 2.0
+    }
+}
+
+pub(super) fn should_expand_pane_actions(
+    available_width: f32,
+    left_required_width: f32,
+    action_count: usize,
+    controls_modal_open: bool,
+) -> bool {
+    if action_count <= 1 {
+        return true;
+    }
+    if controls_modal_open {
+        return false;
+    }
+    available_width >= left_required_width + 8.0 + expanded_controls_width(action_count)
+}
+
 const FOCUSED_BADGE_LABEL: &str = "Focused";
 const RESTORE_ACTION_LABEL: &str = "Restore";
 const STALE_BADGE_LABEL: &str = "! Stale";
