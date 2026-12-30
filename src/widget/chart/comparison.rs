@@ -33,21 +33,20 @@ pub const DEFAULT_ZOOM_POINTS: usize = 150;
 pub const MIN_ZOOM_POINTS: usize = 2;
 pub const MAX_ZOOM_POINTS: usize = 5000;
 
-const LEGEND_PADDING: f32 = 6.0;
-const LEGEND_LINE_H: f32 = TEXT_SIZE + 8.0;
-
-const CHAR_W: f32 = TEXT_SIZE * 0.64;
-
-const ICON_BOX: f32 = TEXT_SIZE + 8.0;
-const ICON_SPACING: f32 = 4.0;
-const ICON_GAP_AFTER_TEXT: f32 = 8.0;
-
-const LEGEND_SWATCH_W: f32 = 8.0;
-const LEGEND_SWATCH_GAP: f32 = 6.0;
-const LEGEND_SWATCH_SPACE: f32 = LEGEND_SWATCH_W + LEGEND_SWATCH_GAP;
-const LEGEND_BORDER_W: f32 = 1.0;
+const LEGEND_TEXT_SIZE: f32 = style::text_size::META;
+const LEGEND_CHAR_W: f32 = LEGEND_TEXT_SIZE * 0.62;
+const LEGEND_PADDING: f32 = 4.0;
+const LEGEND_HEIGHT: f32 = 20.0;
+const LEGEND_BAND_HEIGHT: f32 = 24.0;
 const LEGEND_MARGIN: f32 = 4.0;
-const LEGEND_MIN_W: f32 = 64.0;
+const LEGEND_ITEM_GAP: f32 = 12.0;
+const LEGEND_SWATCH_W: f32 = 8.0;
+const LEGEND_SWATCH_GAP: f32 = 4.0;
+const LEGEND_VALUE_GAP: f32 = 4.0;
+const LEGEND_BORDER_W: f32 = 1.0;
+const LEGEND_MIN_W: f32 = 40.0;
+const END_PILL_HEIGHT: f32 = 15.0;
+const END_PILL_INSET: f32 = 2.0;
 
 const ZERO_BASELINE_LABEL: &str = "0.00%";
 
@@ -296,66 +295,9 @@ where
             None
         };
 
-        let show_pct_in_compact = cursor_info.is_some();
-        let compact_layout = self.compute_legend_layout(
-            &ctx,
-            cursor_info.map(|c| c.x_domain),
-            step,
-            LegendMode::Compact {
-                include_pct: show_pct_in_compact,
-            },
-        );
-        let expanded_layout = self.compute_legend_layout(
-            &ctx,
-            cursor_info.map(|c| c.x_domain),
-            step,
-            LegendMode::Expanded,
-        );
-
-        let mut hovering_legend = false;
-        let mut hovered_row: Option<usize> = None;
-        let mut hovered_icon: Option<(usize, IconKind)> = None;
-
-        if let Some(local) = cursor_root_local {
-            let in_compact = compact_layout
-                .as_ref()
-                .map(|l| l.bg.contains(local))
-                .unwrap_or(false);
-            let in_expanded = expanded_layout
-                .as_ref()
-                .map(|l| l.bg.contains(local))
-                .unwrap_or(false);
-
-            if in_compact || in_expanded {
-                hovering_legend = true;
-            }
-        }
-
-        let legend_layout = if hovering_legend {
-            expanded_layout.clone()
-        } else {
-            compact_layout.clone()
-        };
-
-        if hovering_legend
-            && let (Some(local), Some(layout)) = (cursor_root_local, expanded_layout.as_ref())
-        {
-            for (i, row) in layout.rows.iter().enumerate() {
-                if row.row_rect.contains(local) {
-                    hovered_row = Some(i);
-                    if row.cog.contains(local) {
-                        hovered_icon = Some((i, IconKind::Cog));
-                    } else if row.has_close && row.close.contains(local) {
-                        hovered_icon = Some((i, IconKind::Close));
-                    }
-                    break;
-                }
-            }
-        }
-
-        let should_draw_crosshair = !(hovering_legend && hovered_row.is_some());
+        let legend_layout = self.compute_legend_layout(&ctx, step);
         let mut reserved_y: Option<Rectangle> = None;
-        if should_draw_crosshair && let Some(ci) = cursor_info {
+        if let Some(ci) = cursor_info {
             let plot_rect = ctx.plot_rect();
 
             let t =
@@ -391,275 +333,113 @@ where
             reserved_y,
             y_step: step,
             legend: legend_layout,
-            hovering_legend,
-            hovered_icon,
-            hovered_row,
         })
     }
 
-    fn compute_legend_layout(
-        &self,
-        ctx: &PlotContext,
-        cursor_x: Option<u64>,
-        step: f32,
-        mode: LegendMode,
-    ) -> Option<LegendLayout> {
+    fn compute_legend_layout(&self, ctx: &PlotContext, step: f32) -> Option<LegendLayout> {
         if self.series.is_empty() {
             return None;
         }
-
-        let padding = LEGEND_PADDING;
-        let line_h = LEGEND_LINE_H;
-
-        let (include_icons, include_pct_in_width) = match mode {
-            LegendMode::Expanded => (true, false),
-            LegendMode::Compact { include_pct } => (false, include_pct),
-        };
-
         let plot_rect = ctx.plot_rect();
-        if plot_rect.width <= LEGEND_MARGIN * 2.0 || plot_rect.height <= LEGEND_MARGIN * 2.0 {
-            return None;
-        }
         let available_w = (plot_rect.width - LEGEND_MARGIN * 2.0).max(0.0);
-        let preferred_max_w = (plot_rect.width * 0.6).max(80.0);
-        let max_bg_w = available_w.min(preferred_max_w);
-        if max_bg_w < LEGEND_MIN_W {
+        if available_w < LEGEND_MIN_W {
             return None;
         }
-        let icons_pack_w = if include_icons {
-            2.0 * ICON_BOX + ICON_SPACING
-        } else {
-            0.0
-        };
-        let icon_space = if include_icons {
-            ICON_GAP_AFTER_TEXT + icons_pack_w
-        } else {
-            0.0
-        };
-        let label_space = (max_bg_w - padding * 2.0 - LEGEND_SWATCH_SPACE - icon_space).max(0.0);
-        let label_max_chars = (label_space / CHAR_W).floor().max(0.0) as usize;
 
-        let mut max_chars: usize = 0;
-        let mut max_name_chars: usize = 0;
-        let mut rows_count: usize = 0;
+        let entries: Vec<(String, String, Color)> = self
+            .series
+            .iter()
+            .map(|series| {
+                (
+                    legend_series_symbol(series),
+                    legend_pct_for_series(series, ctx, step),
+                    series.color(),
+                )
+            })
+            .collect();
+        let count = entries.len() as f32;
+        let fixed_width = LEGEND_PADDING * 2.0
+            + (entries.len().saturating_sub(1) as f32) * LEGEND_ITEM_GAP
+            + count * (LEGEND_SWATCH_W + LEGEND_SWATCH_GAP + LEGEND_VALUE_GAP);
+        let pct_width: f32 = entries
+            .iter()
+            .map(|(_, pct, _)| pct.chars().count() as f32 * LEGEND_CHAR_W)
+            .sum();
+        if fixed_width + pct_width > available_w {
+            return None;
+        }
+        let symbol_budget_px = (available_w - fixed_width - pct_width).max(0.0);
+        let symbol_chars_per_item =
+            (symbol_budget_px / LEGEND_CHAR_W / entries.len() as f32).floor() as usize;
 
-        for s in self.series.iter() {
-            rows_count += 1;
-
-            let symbol = legend_series_symbol(s);
-            let name_len = truncate_legend_label(&symbol, label_max_chars)
-                .chars()
-                .count();
-            max_name_chars = max_name_chars.max(name_len);
-
-            let pct = if include_pct_in_width {
-                legend_pct_label(s, ctx, cursor_x, step)
+        let mut total_width = fixed_width + pct_width;
+        let mut truncated: Vec<(String, String, Color)> = Vec::with_capacity(entries.len());
+        for (symbol, pct, color) in entries {
+            let symbol = if symbol.chars().count() > symbol_chars_per_item {
+                truncate_legend_label(&symbol, symbol_chars_per_item)
             } else {
-                None
+                symbol
             };
-            let total = legend_label(&symbol, pct.as_deref(), label_max_chars)
-                .chars()
-                .count();
-            max_chars = max_chars.max(total);
+            total_width += symbol.chars().count() as f32 * LEGEND_CHAR_W;
+            truncated.push((symbol, pct, color));
         }
-
-        let text_w = (max_chars as f32) * CHAR_W;
-        let min_for_icons = if include_icons {
-            (max_chars.max(max_name_chars) as f32) * CHAR_W + ICON_GAP_AFTER_TEXT + icons_pack_w
-        } else {
-            0.0
-        };
-        let content_w = LEGEND_SWATCH_SPACE + text_w.max(min_for_icons) + padding * 2.0;
-        let min_w = LEGEND_MIN_W.min(max_bg_w);
-        let bg_w = content_w.clamp(min_w, max_bg_w);
-
-        if rows_count == 0 {
+        if total_width > available_w + 0.001 {
             return None;
         }
-
-        let bg_max_h = ((rows_count as f32) * line_h + padding * 2.0)
-            .min(plot_rect.height * 0.6)
-            .max(line_h + padding * 2.0);
-
-        let max_rows_fit = (((bg_max_h - padding * 2.0) / line_h).floor() as usize).max(1);
-        let visible_rows = rows_count.min(max_rows_fit);
-        let bg_h = (visible_rows as f32) * line_h + padding * 2.0;
 
         let bg = Rectangle {
             x: plot_rect.x + LEGEND_MARGIN,
-            y: plot_rect.y + LEGEND_MARGIN,
-            width: bg_w,
-            height: bg_h,
+            y: (LEGEND_BAND_HEIGHT - LEGEND_HEIGHT) * 0.5,
+            width: total_width.max(LEGEND_MIN_W.min(available_w)),
+            height: LEGEND_HEIGHT,
         };
-
-        let x_left = bg.x + padding;
-        let x_right = bg.x + bg.width - padding;
-        let text_x = x_left + LEGEND_SWATCH_SPACE;
-
-        let mut rows: Vec<LegendRowHit> = Vec::with_capacity(visible_rows);
-        let mut row_top = bg.y + padding;
-
-        for (i, s) in self.series.iter().take(visible_rows).enumerate() {
-            let y_center = row_top + line_h * 0.5;
-
-            // Base ticker (i == 0) cannot be removed
-            let has_close = i != 0;
-
-            let symbol = legend_series_symbol(s);
-            let pct = if include_icons {
-                None
-            } else if matches!(mode, LegendMode::Compact { include_pct: true }) {
-                legend_pct_label(s, ctx, cursor_x, step)
-            } else {
-                None
-            };
-            let label_len = legend_label(&symbol, pct.as_deref(), label_max_chars)
-                .chars()
-                .count() as f32;
-            let text_end_x = text_x + label_len * CHAR_W;
-
-            let (cog, close, row_width) = if include_icons {
-                let pack_w = if has_close {
-                    2.0 * ICON_BOX + ICON_SPACING
-                } else {
-                    ICON_BOX
-                };
-                let cog_left = (x_right - pack_w).max(text_end_x + ICON_GAP_AFTER_TEXT);
-                let close_left_opt = if has_close {
-                    Some(cog_left + ICON_BOX + ICON_SPACING)
-                } else {
-                    None
-                };
-
-                let cog = Rectangle {
-                    x: cog_left,
-                    y: y_center - ICON_BOX * 0.5,
-                    width: ICON_BOX,
-                    height: ICON_BOX,
-                };
-                let close = if let Some(cl) = close_left_opt {
-                    Rectangle {
-                        x: cl,
-                        y: y_center - ICON_BOX * 0.5,
-                        width: ICON_BOX,
-                        height: ICON_BOX,
-                    }
-                } else {
-                    Rectangle {
-                        x: 0.0,
-                        y: 0.0,
-                        width: 0.0,
-                        height: 0.0,
-                    }
-                };
-
-                let content_right = if has_close {
-                    close.x + close.width
-                } else {
-                    cog.x + cog.width
-                };
-                let row_width = (content_right + padding) - bg.x;
-                (cog, close, row_width.clamp(0.0, bg.width))
-            } else {
-                let cog = Rectangle {
-                    x: 0.0,
-                    y: 0.0,
-                    width: 0.0,
-                    height: 0.0,
-                };
-                let close = cog;
-                let row_width = (text_end_x + padding) - bg.x;
-                (cog, close, row_width.clamp(0.0, bg.width))
-            };
-
-            let row_rect = Rectangle {
-                x: bg.x,
-                y: row_top,
-                width: row_width,
-                height: line_h,
-            };
-
-            rows.push(LegendRowHit {
-                ticker: *s.ticker_info(),
-                cog,
-                close,
-                y_center,
-                row_rect,
-                has_close,
+        let y_center = bg.y + bg.height * 0.5;
+        let mut x = bg.x + LEGEND_PADDING;
+        let mut items = Vec::with_capacity(truncated.len());
+        for (symbol, pct, color) in truncated {
+            let swatch_center = Point::new(x + LEGEND_SWATCH_W * 0.5, y_center);
+            x += LEGEND_SWATCH_W + LEGEND_SWATCH_GAP;
+            let symbol_x = x;
+            x += symbol.chars().count() as f32 * LEGEND_CHAR_W + LEGEND_VALUE_GAP;
+            let pct_x = x;
+            x += pct.chars().count() as f32 * LEGEND_CHAR_W + LEGEND_ITEM_GAP;
+            items.push(LegendItemLayout {
+                swatch_center,
+                symbol,
+                pct,
+                symbol_x,
+                pct_x,
+                color,
             });
-            row_top += line_h;
         }
 
-        Some(LegendLayout {
-            bg,
-            rows,
-            label_max_chars,
-        })
+        Some(LegendLayout { bg, items })
     }
 
     fn collect_end_labels(&self, ctx: &PlotContext, step: f32) -> Vec<EndLabel> {
         let mut end_labels: Vec<EndLabel> = Vec::new();
-        let plot_height = ctx.plot_rect().height;
+        let plot = ctx.plot_rect();
 
         for s in self.series.iter() {
-            let pts = s.points();
-            if pts.is_empty() {
+            let Some((y0, y1)) = visible_baseline_and_last(s, ctx) else {
                 continue;
-            }
-            let global_base = pts[0].1;
-            if global_base == 0.0 {
-                continue;
-            }
-
-            let last_vis = pts
-                .iter()
-                .rev()
-                .find(|(x, _)| *x >= ctx.min_x && *x <= ctx.max_x);
-            let (_x1, y1) = match last_vis {
-                Some((_x, y)) => (0u64, *y),
-                None => continue,
             };
-
-            let idx_right = pts.iter().position(|(x, _)| *x >= ctx.min_x);
-            let y0 = match idx_right {
-                Some(0) => pts[0].1,
-                Some(i) => {
-                    let (x0, y0) = pts[i - 1];
-                    let (x2, y2) = pts[i];
-                    let dx = (x2.saturating_sub(x0)) as f32;
-                    if dx > 0.0 {
-                        let t = (ctx.min_x.saturating_sub(x0)) as f32 / dx;
-                        y0 + (y2 - y0) * t.clamp(0.0, 1.0)
-                    } else {
-                        y0
-                    }
-                }
-                None => continue,
-            };
-
-            if y0 == 0.0 {
-                continue;
-            }
             let pct_label = ((y1 / y0) - 1.0) * 100.0;
-
             let mut py_local = ctx.map_y(pct_label);
-            let half_txt = TEXT_SIZE * 0.5;
-            py_local = py_local.clamp(half_txt, plot_height - half_txt);
-
+            if plot.height >= END_PILL_HEIGHT {
+                let half_pill = END_PILL_HEIGHT * 0.5;
+                py_local = py_local.clamp(half_pill, plot.height - half_pill);
+            } else {
+                py_local = plot.height * 0.5;
+            }
             let bg_color = s.color();
             let text_color = style::readable_text_on(bg_color, Color::WHITE, 4.5);
-
             let label_text = format_signed_pct(pct_label, step, true);
-
             end_labels.push(EndLabel {
-                pos: Point::new(
-                    ctx.regions.y_axis.x + ctx.regions.y_axis.width,
-                    ctx.regions.plot.y + py_local,
-                ),
+                pos: Point::new(ctx.regions.y_axis.x, plot.y + py_local),
                 pct_change: label_text,
                 bg_color,
                 text_color,
-                symbol: s.name(),
             });
         }
 
@@ -713,13 +493,13 @@ where
         _renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        // Column: [ Row(plot, y_axis) , x_axis ]
+        // Column: [ legend band, Row(plot, y_axis), x_axis ]
         let gutter_w = Y_AXIS_GUTTER;
         let x_axis_h = X_AXIS_HEIGHT;
+        let legend_h = LEGEND_BAND_HEIGHT;
 
-        // First row: plot + y-axis
         let row_node = layout::next_to_each_other(
-            &limits.shrink(Size::new(0.0, x_axis_h)),
+            &limits.shrink(Size::new(0.0, x_axis_h + legend_h)),
             0.0,
             |l| {
                 layout::atomic(
@@ -730,20 +510,19 @@ where
             },
             |l| layout::atomic(l, gutter_w, Length::Fill),
         );
-
-        // X axis full width at bottom
+        let legend_node = layout::atomic(limits, Length::Fill, legend_h);
         let x_axis_node = layout::atomic(limits, Length::Fill, x_axis_h);
 
         let row_node_height = row_node.size().height;
-
         let total_w = row_node.size().width;
-        let total_h = row_node_height + x_axis_h;
+        let total_h = legend_h + row_node_height + x_axis_h;
 
         layout::Node::with_children(
             Size::new(total_w, total_h),
             vec![
-                row_node.move_to(Point::new(0.0, 0.0)),
-                x_axis_node.move_to(Point::new(0.0, row_node_height)),
+                legend_node.move_to(Point::new(0.0, 0.0)),
+                row_node.move_to(Point::new(0.0, legend_h)),
+                x_axis_node.move_to(Point::new(0.0, legend_h + row_node_height)),
             ],
         )
     }
@@ -820,27 +599,6 @@ where
 
                         if matches!(zone, HitZone::XAxis) {
                             return;
-                        }
-
-                        if let Some(scene) = self.compute_scene(layout, cursor)
-                            && let Some(legend) = scene.legend.as_ref()
-                        {
-                            for row in &legend.rows {
-                                if row.cog.contains(cursor_pos) {
-                                    shell.publish(M::from(LineComparisonEvent::SeriesCog(
-                                        row.ticker,
-                                    )));
-                                    state.clear_all_caches();
-                                    return;
-                                }
-                                if row.has_close && row.close.contains(cursor_pos) {
-                                    shell.publish(M::from(LineComparisonEvent::SeriesRemove(
-                                        row.ticker,
-                                    )));
-                                    state.clear_all_caches();
-                                    return;
-                                }
-                            }
                         }
 
                         if matches!(zone, HitZone::Plot) {
@@ -924,6 +682,7 @@ where
                     &scene.ctx,
                     &scene.y_ticks,
                     &scene.y_labels,
+                    &scene.end_labels,
                     &tokens,
                 );
             });
@@ -941,24 +700,8 @@ where
                     scene.ctx.gutter_width(),
                     scene.reserved_y.as_ref(),
                 );
-                self.fill_top_left_legend(
-                    frame,
-                    &scene.ctx,
-                    if scene.hovering_legend {
-                        None
-                    } else {
-                        scene.cursor.map(|c| c.x_domain)
-                    },
-                    &tokens,
-                    scene.y_step,
-                    scene.legend.as_ref(),
-                    scene.hovering_legend,
-                    scene.hovered_icon,
-                    scene.hovered_row,
-                );
-                if !(scene.hovering_legend && scene.hovered_row.is_some()) {
-                    self.fill_crosshair(frame, &scene, &tokens);
-                }
+                self.fill_top_left_legend(frame, &tokens, scene.legend.as_ref());
+                self.fill_crosshair(frame, &scene, &tokens);
             });
 
             r.with_translation(Vector::new(plot_rect.x, plot_rect.y), |r| {
@@ -1027,20 +770,6 @@ where
     ) -> advanced::mouse::Interaction {
         if let Some(cursor_in_layout) = cursor.position_in(layout.bounds()) {
             if let Some(scene) = self.compute_scene(layout, cursor) {
-                if let Some(legend) = scene.legend.as_ref() {
-                    for row in &legend.rows {
-                        if row.cog.contains(cursor_in_layout)
-                            || (row.has_close && row.close.contains(cursor_in_layout))
-                        {
-                            return advanced::mouse::Interaction::Pointer;
-                        }
-                    }
-                }
-
-                if scene.hovering_legend && scene.hovered_row.is_some() {
-                    return advanced::mouse::Interaction::default();
-                }
-
                 let state = _state.state.downcast_ref::<State>();
                 if state.is_panning {
                     return advanced::mouse::Interaction::Grabbing;
@@ -1212,72 +941,23 @@ where
         gutter: f32,
         reserved_y: Option<&Rectangle>,
     ) {
-        let split_x = plot_right_x;
-
         for label in end_labels {
-            let label_h = TEXT_SIZE + 4.0;
-
-            let rect = Rectangle {
-                x: split_x + 2.0,
-                y: label.pos.y - TEXT_SIZE * 0.5 - 2.0,
-                width: (gutter - 1.0).max(0.0),
-                height: label_h,
-            };
-
+            let rect = end_pill_rect(plot_right_x, gutter, &label.pct_change, label.pos.y);
             let intersects_reserved = reserved_y.map(|res| rect.intersects(res)).unwrap_or(false);
-
-            if !intersects_reserved {
-                frame.fill_rectangle(
-                    Point {
-                        x: rect.x,
-                        y: rect.y,
-                    },
-                    Size {
-                        width: rect.width,
-                        height: rect.height,
-                    },
-                    label.bg_color,
-                );
-
-                frame.fill(
-                    &canvas::Path::circle(Point::new(label.pos.x, label.pos.y), 4.0),
-                    label.bg_color,
-                );
-
-                frame.fill_text(canvas::Text {
-                    content: label.pct_change.clone(),
-                    position: label.pos - Vector::new(4.0, 0.0),
-                    color: label.text_color,
-                    size: TEXT_SIZE.into(),
-                    font: style::AZERET_MONO,
-                    align_x: iced::Alignment::End.into(),
-                    align_y: iced::Alignment::Center.into(),
-                    ..Default::default()
-                });
+            if intersects_reserved || rect.width <= 0.0 || rect.height <= 0.0 {
+                continue;
             }
-
-            let sym_right = split_x - 1.0;
-            let sym_h = TEXT_SIZE + 4.0;
-            let sym_w = (label.symbol.len() as f32) * CHAR_W + 8.0;
-            let sym_rect = Rectangle {
-                x: sym_right - sym_w,
-                y: label.pos.y - sym_h * 0.5,
-                width: sym_w,
-                height: sym_h,
-            };
-
-            frame.fill_rectangle(
-                Point::new(sym_rect.x, sym_rect.y),
-                Size::new(sym_rect.width, sym_rect.height),
+            frame.fill(
+                &canvas::Path::rounded_rectangle(rect.position(), rect.size(), 3.0.into()),
                 label.bg_color,
             );
             frame.fill_text(canvas::Text {
-                content: label.symbol.clone(),
-                position: Point::new(sym_rect.x + sym_rect.width - 4.0, label.pos.y),
+                content: label.pct_change.clone(),
+                position: Point::new(rect.x + rect.width * 0.5, rect.y + rect.height * 0.5),
                 color: label.text_color,
-                size: TEXT_SIZE.into(),
+                size: LEGEND_TEXT_SIZE.into(),
                 font: style::AZERET_MONO,
-                align_x: iced::Alignment::End.into(),
+                align_x: iced::Alignment::Center.into(),
                 align_y: iced::Alignment::Center.into(),
                 ..Default::default()
             });
@@ -1290,6 +970,7 @@ where
         ctx: &PlotContext,
         ticks: &[f32],
         labels: &[String],
+        end_labels: &[EndLabel],
         tokens: &style::UiTokens,
     ) {
         let plot = ctx.plot_rect();
@@ -1302,6 +983,13 @@ where
             let mut y_local = ctx.map_y(*tick);
             let half_txt = TEXT_SIZE * 0.5;
             y_local = y_local.clamp(half_txt, plot.height - half_txt);
+            let overlaps_end_pill = end_labels.iter().any(|label| {
+                let pill_local_y = label.pos.y - plot.y;
+                (y_local - pill_local_y).abs() < END_PILL_HEIGHT * 0.5 + half_txt + 1.0
+            });
+            if overlaps_end_pill {
+                continue;
+            }
 
             let right_x = ctx.gutter_width() - 4.0;
             frame.fill_text(canvas::Text {
@@ -1370,98 +1058,47 @@ where
     fn fill_top_left_legend(
         &self,
         frame: &mut canvas::Frame,
-        ctx: &PlotContext,
-        cursor_x: Option<u64>,
         tokens: &style::UiTokens,
-        step: f32,
         legend_layout: Option<&LegendLayout>,
-        hovering_legend: bool,
-        hovered_icon: Option<(usize, IconKind)>,
-        hovered_row: Option<usize>,
     ) {
         let Some(layout) = legend_layout else {
             return;
         };
-        let padding = LEGEND_PADDING;
-        let show_buttons = hovering_legend;
+        frame.fill_rectangle(
+            layout.bg.position(),
+            layout.bg.size(),
+            tokens.panel_bg.scale_alpha(0.85),
+        );
+        fill_rect_outline(frame, layout.bg, tokens.border_subtle, LEGEND_BORDER_W);
 
-        frame.fill_rectangle(layout.bg.position(), layout.bg.size(), tokens.overlay_bg);
-        fill_rect_outline(frame, layout.bg, tokens.border_default, LEGEND_BORDER_W);
-
-        let x_left = layout.bg.x + padding;
-        let text_x = x_left + LEGEND_SWATCH_SPACE;
-        let icon_normal = tokens.text_secondary;
-        let row_hover_fill = tokens.accent_subtle.scale_alpha(0.45);
-
-        for (i, s) in self.series.iter().take(layout.rows.len()).enumerate() {
-            let row = &layout.rows[i];
-            let y = row.y_center;
-
-            if show_buttons && hovered_row == Some(i) {
-                let hl = Rectangle {
-                    x: row.row_rect.x + 1.0,
-                    y: row.row_rect.y,
-                    width: (row.row_rect.width - 2.0).max(0.0),
-                    height: row.row_rect.height,
-                };
-                frame.fill_rectangle(hl.position(), hl.size(), row_hover_fill);
-            }
-
-            let swatch_center = Point::new(x_left + LEGEND_SWATCH_W * 0.5, y);
+        let y_center = layout.bg.y + layout.bg.height * 0.5;
+        for item in &layout.items {
             frame.fill(
-                &canvas::Path::circle(swatch_center, LEGEND_SWATCH_W * 0.5),
-                s.color(),
+                &canvas::Path::circle(item.swatch_center, LEGEND_SWATCH_W * 0.5),
+                item.color,
             );
-
-            let pct_str = legend_pct_label(s, ctx, cursor_x, step);
-            let symbol = legend_series_symbol(s);
-            let (symbol_text, pct_text) =
-                legend_label_parts(&symbol, pct_str.as_deref(), layout.label_max_chars);
-            draw_legend_text(frame, tokens, text_x, y, &symbol_text, pct_text.as_deref());
-
-            if show_buttons {
-                let on_cog = matches!(hovered_icon, Some((hi, IconKind::Cog)) if hi == i);
-                let on_close = matches!(hovered_icon, Some((hi, IconKind::Close)) if hi == i);
-
-                if on_cog {
-                    frame.fill_rectangle(row.cog.position(), row.cog.size(), tokens.accent_subtle);
-                }
-                if on_close && row.has_close {
-                    frame.fill_rectangle(
-                        row.close.position(),
-                        row.close.size(),
-                        tokens.negative_subtle,
-                    );
-                }
-
+            if !item.symbol.is_empty() {
                 frame.fill_text(canvas::Text {
-                    content: char::from(style::Icon::Cog).to_string(),
-                    position: Point::new(row.cog.center_x(), row.cog.center_y()),
-                    color: if on_cog { tokens.accent } else { icon_normal },
-                    size: TEXT_SIZE.into(),
-                    font: style::ICONS_FONT,
-                    align_x: iced::Alignment::Center.into(),
+                    content: item.symbol.clone(),
+                    position: Point::new(item.symbol_x, y_center),
+                    color: tokens.text_primary,
+                    size: LEGEND_TEXT_SIZE.into(),
+                    font: style::AZERET_MONO,
+                    align_x: iced::Alignment::Start.into(),
                     align_y: iced::Alignment::Center.into(),
                     ..Default::default()
                 });
-
-                if row.has_close {
-                    frame.fill_text(canvas::Text {
-                        content: char::from(style::Icon::Close).to_string(),
-                        position: Point::new(row.close.center_x(), row.close.center_y()),
-                        color: if on_close {
-                            tokens.negative
-                        } else {
-                            icon_normal
-                        },
-                        size: TEXT_SIZE.into(),
-                        font: style::ICONS_FONT,
-                        align_x: iced::Alignment::Center.into(),
-                        align_y: iced::Alignment::Center.into(),
-                        ..Default::default()
-                    });
-                }
             }
+            frame.fill_text(canvas::Text {
+                content: item.pct.clone(),
+                position: Point::new(item.pct_x, y_center),
+                color: signed_pct_color(&item.pct, tokens),
+                size: LEGEND_TEXT_SIZE.into(),
+                font: style::AZERET_MONO,
+                align_x: iced::Alignment::Start.into(),
+                align_y: iced::Alignment::Center.into(),
+                ..Default::default()
+            });
         }
     }
 
@@ -1628,51 +1265,11 @@ fn fill_rect_outline(frame: &mut canvas::Frame, rect: Rectangle, color: Color, w
     );
 }
 
-fn draw_legend_text(
-    frame: &mut canvas::Frame,
-    tokens: &style::UiTokens,
-    text_x: f32,
-    y: f32,
-    symbol: &str,
-    pct: Option<&str>,
-) {
-    if !symbol.is_empty() {
-        frame.fill_text(canvas::Text {
-            content: symbol.to_owned(),
-            position: Point::new(text_x, y),
-            color: tokens.text_primary,
-            size: TEXT_SIZE.into(),
-            font: style::AZERET_MONO,
-            align_x: iced::Alignment::Start.into(),
-            align_y: iced::Alignment::Center.into(),
-            ..Default::default()
-        });
-    }
-    if let Some(pct) = pct {
-        let pct_x = if symbol.is_empty() {
-            text_x
-        } else {
-            text_x + (symbol.chars().count() as f32 + 1.0) * CHAR_W
-        };
-        frame.fill_text(canvas::Text {
-            content: pct.to_owned(),
-            position: Point::new(pct_x, y),
-            color: signed_pct_color(pct, tokens),
-            size: TEXT_SIZE.into(),
-            font: style::AZERET_MONO,
-            align_x: iced::Alignment::Start.into(),
-            align_y: iced::Alignment::Center.into(),
-            ..Default::default()
-        });
-    }
-}
-
 struct EndLabel {
     pos: Point,
     bg_color: Color,
     text_color: Color,
     pct_change: String,
-    symbol: String,
 }
 
 fn resolve_label_overlaps(end_labels: &mut [EndLabel], plot: Rectangle) {
@@ -1680,14 +1277,14 @@ fn resolve_label_overlaps(end_labels: &mut [EndLabel], plot: Rectangle) {
         return;
     }
 
-    let half_h = TEXT_SIZE * 0.5 + 2.0;
+    let half_h = END_PILL_HEIGHT * 0.5 + 1.0;
     let mut min_y = plot.y + half_h;
     let mut max_y = plot.y + plot.height - half_h;
     if max_y < min_y {
         core::mem::swap(&mut min_y, &mut max_y);
     }
 
-    let mut sep = TEXT_SIZE + 4.0;
+    let mut sep = END_PILL_HEIGHT + 2.0;
 
     if end_labels.len() > 1 {
         let avail = (max_y - min_y).max(0.0);
@@ -1748,9 +1345,9 @@ impl Regions {
     fn from_layout(root: Layout<'_>) -> Self {
         let root_bounds = root.bounds();
 
-        // root.children = [ row, x_axis ]
-        let row = root.child(0);
-        let x_abs = root.child(1).bounds();
+        // root.children = [ legend band, row, x_axis ]
+        let row = root.child(1);
+        let x_abs = root.child(2).bounds();
 
         // row.children  = [ plot, y_axis ]
         let plot_abs = row.child(0).bounds();
@@ -1850,9 +1447,6 @@ struct Scene {
     reserved_y: Option<Rectangle>,
     y_step: f32,
     legend: Option<LegendLayout>,
-    hovering_legend: bool,
-    hovered_icon: Option<(usize, IconKind)>,
-    hovered_row: Option<usize>,
 }
 
 const LEGEND_ELLIPSIS: &str = "...";
@@ -1876,80 +1470,69 @@ fn truncate_legend_label(label: &str, max_chars: usize) -> String {
     truncated
 }
 
-fn legend_label_parts(
-    symbol: &str,
-    pct: Option<&str>,
-    max_chars: usize,
-) -> (String, Option<String>) {
-    let Some(pct) = pct else {
-        return (truncate_legend_label(symbol, max_chars), None);
+fn visible_baseline_and_last<S: SeriesLike>(series: &S, ctx: &PlotContext) -> Option<(f32, f32)> {
+    let pts = series.points();
+    if pts.is_empty() {
+        return None;
+    }
+    let last_vis = pts
+        .iter()
+        .rev()
+        .find(|(x, _)| *x >= ctx.min_x && *x <= ctx.max_x)?;
+    let y1 = last_vis.1;
+    let idx_right = pts.iter().position(|(x, _)| *x >= ctx.min_x)?;
+    let y0 = match idx_right {
+        0 => pts[0].1,
+        i => {
+            let (x0, y0) = pts[i - 1];
+            let (x1, y1) = pts[i];
+            let dx = x1.saturating_sub(x0) as f32;
+            if dx > 0.0 {
+                let t = (ctx.min_x.saturating_sub(x0)) as f32 / dx;
+                y0 + (y1 - y0) * t.clamp(0.0, 1.0)
+            } else {
+                y0
+            }
+        }
     };
-    let suffix = format!(" {pct}");
-    let suffix_len = suffix.chars().count();
-    if max_chars <= suffix_len {
-        return (String::new(), Some(truncate_legend_label(pct, max_chars)));
+    if y0 == 0.0 {
+        return None;
     }
-    let symbol_budget = max_chars - suffix_len;
-    (
-        truncate_legend_label(symbol, symbol_budget),
-        Some(pct.to_owned()),
-    )
+    Some((y0, y1))
 }
 
-fn legend_label(symbol: &str, pct: Option<&str>, max_chars: usize) -> String {
-    let (symbol, pct) = legend_label_parts(symbol, pct, max_chars);
-    match pct {
-        Some(pct) if !symbol.is_empty() => format!("{symbol} {pct}"),
-        Some(pct) => pct,
-        None => symbol,
+fn legend_pct_for_series<S: SeriesLike>(series: &S, ctx: &PlotContext, step: f32) -> String {
+    visible_baseline_and_last(series, ctx)
+        .map(|(y0, y1)| format_signed_pct(((y1 / y0) - 1.0) * 100.0, step, true))
+        .unwrap_or_else(|| "—".to_owned())
+}
+
+fn end_pill_rect(plot_right_x: f32, gutter: f32, pct_label: &str, center_y: f32) -> Rectangle {
+    let max_w = (gutter - END_PILL_INSET * 2.0).max(0.0);
+    let text_w = pct_label.chars().count() as f32 * LEGEND_CHAR_W;
+    let pill_w = (text_w + 10.0).min(max_w).max(0.0);
+    Rectangle {
+        x: plot_right_x + (gutter - pill_w) * 0.5,
+        y: center_y - END_PILL_HEIGHT * 0.5,
+        width: pill_w,
+        height: END_PILL_HEIGHT,
     }
 }
 
-fn legend_pct_label<S: SeriesLike>(
-    series: &S,
-    ctx: &PlotContext,
-    cursor_x: Option<u64>,
-    step: f32,
-) -> Option<String> {
-    domain::interpolate_y_at(series.points(), ctx.min_x)
-        .filter(|&y0| y0 != 0.0)
-        .and_then(|y0| {
-            cursor_x.and_then(|cx| {
-                domain::interpolate_y_at(series.points(), cx).map(|yc| {
-                    let pct = ((yc / y0) - 1.0) * 100.0;
-                    format_signed_pct(pct, step, true)
-                })
-            })
-        })
-}
-
-#[derive(Debug, Clone, Copy)]
-struct LegendRowHit {
-    ticker: TickerInfo,
-    cog: Rectangle,
-    close: Rectangle,
-    y_center: f32,
-    row_rect: Rectangle,
-    has_close: bool,
+#[derive(Debug, Clone)]
+struct LegendItemLayout {
+    swatch_center: Point,
+    symbol: String,
+    pct: String,
+    symbol_x: f32,
+    pct_x: f32,
+    color: Color,
 }
 
 #[derive(Debug, Clone)]
 struct LegendLayout {
     bg: Rectangle,
-    rows: Vec<LegendRowHit>,
-    label_max_chars: usize,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum LegendMode {
-    Compact { include_pct: bool },
-    Expanded,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum IconKind {
-    Cog,
-    Close,
+    items: Vec<LegendItemLayout>,
 }
 
 #[cfg(test)]
@@ -2013,40 +1596,41 @@ mod legend_tests {
         }
     }
 
+    fn series_with_points(symbol: &str, color: Color, start: f32, end: f32) -> Series {
+        let mut series = Series::new(ticker(symbol, Exchange::BinanceLinear, None), color, None);
+        series.points = vec![(0, start), (500, (start + end) * 0.5), (1_000, end)];
+        series
+    }
+
     #[test]
-    fn legend_controls_stay_separate_for_long_display_symbols() {
+    fn legend_strip_is_single_line_and_fits_items() {
         let series = [
-            Series::new(
-                ticker("BTCUSDT", Exchange::BinanceLinear, None),
-                Color::WHITE,
-                None,
-            ),
-            Series::new(
-                ticker("@107", Exchange::HyperliquidSpot, Some("HYPEUSDC")),
-                Color::WHITE,
-                None,
-            ),
+            series_with_points("BTCUSDT", Color::WHITE, 100.0, 101.4),
+            series_with_points("ETHUSDT", Color::WHITE, 100.0, 99.15),
         ];
         let comparison = LineComparison::new(&series, Timeframe::M5);
         let ctx = context(360.0);
         let layout = comparison
-            .compute_legend_layout(&ctx, None, 1.0, LegendMode::Expanded)
+            .compute_legend_layout(&ctx, 0.1)
             .expect("legend layout");
-        let row = layout.rows.last().expect("series row");
-        let full_label = row.ticker.ticker.display_symbol_and_type().0;
-        assert!(row.has_close);
-        assert!(row.cog.x >= layout.bg.x + LEGEND_PADDING);
-        assert!(row.cog.x + row.cog.width <= row.close.x);
+        assert_eq!(layout.bg.height, LEGEND_HEIGHT);
+        assert_eq!(layout.items.len(), 2);
+        assert!(layout.bg.y + layout.bg.height <= LEGEND_BAND_HEIGHT);
+        assert!(layout.bg.x >= ctx.regions.plot.x + LEGEND_MARGIN);
         assert!(
-            row.close.x + row.close.width <= layout.bg.x + layout.bg.width - LEGEND_PADDING + 0.001
+            layout.bg.x + layout.bg.width <= ctx.regions.plot.x + 360.0 - LEGEND_MARGIN + 0.001
         );
-        assert!(
-            !row.cog
-                .contains(Point::new(row.close.center_x(), row.close.center_y()))
-        );
-        let label = truncate_legend_label(&full_label, layout.label_max_chars);
-        let text_end = layout.bg.x + LEGEND_PADDING + (label.chars().count() as f32) * CHAR_W;
-        assert!(text_end + ICON_GAP_AFTER_TEXT <= row.cog.x + 0.001);
+        let y_center = layout.bg.y + layout.bg.height * 0.5;
+        for item in &layout.items {
+            assert_eq!(item.swatch_center.y, y_center);
+            assert!(item.swatch_center.x >= layout.bg.x + LEGEND_PADDING);
+            assert!(item.symbol_x >= item.swatch_center.x + LEGEND_SWATCH_W * 0.5);
+            assert!(item.pct_x > item.symbol_x);
+            let pct_end = item.pct_x + item.pct.chars().count() as f32 * LEGEND_CHAR_W;
+            assert!(pct_end <= layout.bg.x + layout.bg.width - LEGEND_PADDING + 0.001);
+        }
+        assert_eq!(layout.items[0].pct, "+1.40%");
+        assert_eq!(layout.items[1].pct, "-0.85%");
     }
 
     #[test]
@@ -2059,30 +1643,31 @@ mod legend_tests {
     }
 
     #[test]
-    fn compact_legend_label_preserves_cursor_percentage_when_truncating() {
-        let label = legend_label("HyperliquidSpot:HYPEUSDC", Some("+1.0%"), 27);
-        assert_eq!(label.chars().count(), 27);
-        assert_eq!(label, "HyperliquidSpot:HY... +1.0%");
-        assert!(label.ends_with(" +1.0%"));
-        assert_eq!(legend_label("BTCUSDT", Some("+1.0%"), 27), "BTCUSDT +1.0%");
-        assert_eq!(legend_label("BTCUSDT", Some("+1.0%"), 6), "+1.0%");
+    fn legend_strip_truncates_long_symbols_and_keeps_pct_value() {
+        let mut series = Series::new(
+            ticker("@107", Exchange::HyperliquidSpot, Some("HYPEUSDC")),
+            Color::WHITE,
+            None,
+        );
+        series.points = vec![(0, 100.0), (1_000, 99.0)];
+        let series = [series];
+        let comparison = LineComparison::new(&series, Timeframe::M5);
+        let ctx = context(96.0);
+        let layout = comparison
+            .compute_legend_layout(&ctx, 0.1)
+            .expect("legend layout");
+        let item = &layout.items[0];
+        assert!(item.symbol.chars().count() <= 3);
+        assert_eq!(item.pct, "-1.00%");
     }
 
     #[test]
     fn compact_legend_stays_inside_narrow_plot_widths() {
         let series = [
-            Series::new(
-                ticker("BTCUSDT", Exchange::BinanceLinear, None),
-                Color::WHITE,
-                None,
-            ),
+            series_with_points("BTCUSDT", Color::WHITE, 100.0, 101.0),
+            series_with_points("ETHUSDT", Color::WHITE, 100.0, 99.0),
             Series::new(
                 ticker("@107", Exchange::HyperliquidSpot, Some("HYPEUSDC")),
-                Color::WHITE,
-                None,
-            ),
-            Series::new(
-                ticker("ETHUSDT", Exchange::BinanceLinear, None),
                 Color::WHITE,
                 None,
             ),
@@ -2090,12 +1675,7 @@ mod legend_tests {
         let comparison = LineComparison::new(&series, Timeframe::M5);
         for plot_width in [320.0, 160.0, 96.0, 70.0] {
             let ctx = context(plot_width);
-            let Some(layout) = comparison.compute_legend_layout(
-                &ctx,
-                Some(500),
-                0.1,
-                LegendMode::Compact { include_pct: true },
-            ) else {
+            let Some(layout) = comparison.compute_legend_layout(&ctx, 0.1) else {
                 continue;
             };
             assert!(layout.bg.x >= ctx.regions.plot.x + LEGEND_MARGIN);
@@ -2104,12 +1684,21 @@ mod legend_tests {
                     <= ctx.regions.plot.x + plot_width - LEGEND_MARGIN + 0.001
             );
             assert!(layout.bg.x + layout.bg.width < ctx.regions.y_axis.x);
-            for row in &layout.rows {
-                assert!(row.row_rect.x >= layout.bg.x);
-                assert!(
-                    row.row_rect.x + row.row_rect.width <= layout.bg.x + layout.bg.width + 0.001
-                );
+            for item in &layout.items {
+                let pct_end = item.pct_x + item.pct.chars().count() as f32 * LEGEND_CHAR_W;
+                assert!(item.symbol_x >= layout.bg.x + LEGEND_PADDING);
+                assert!(pct_end <= layout.bg.x + layout.bg.width - LEGEND_PADDING + 0.001);
             }
+        }
+    }
+
+    #[test]
+    fn right_axis_pills_stay_inside_gutter() {
+        for pct in ["+1.40%", "-0.85%", "+123.45%"] {
+            let rect = end_pill_rect(500.0, Y_AXIS_GUTTER, pct, 100.0);
+            assert!(rect.x >= 500.0 + END_PILL_INSET - 0.001);
+            assert!(rect.x + rect.width <= 500.0 + Y_AXIS_GUTTER - END_PILL_INSET + 0.001);
+            assert_eq!(rect.height, END_PILL_HEIGHT);
         }
     }
 }

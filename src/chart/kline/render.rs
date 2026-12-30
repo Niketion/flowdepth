@@ -1192,7 +1192,8 @@ impl<Y: Fn(Price) -> f32> ClusterCellContext<'_, '_, '_, Y> {
         let table_width = area.width();
         let half_width = table_width / 2.0;
         let cell_border = 1.0;
-        let grid_color = layout.pal.background.weakest.text.scale_alpha(0.22);
+        let grid_color = Color::BLACK.scale_alpha(if layout.pal.is_dark { 0.65 } else { 0.30 });
+        let bottom_row_price = footprint.trades.keys().next().copied();
         for (price, group) in &footprint.trades {
             let buy_qty = group.buy_qty.to_f64();
             let sell_qty = group.sell_qty.to_f64();
@@ -1273,11 +1274,13 @@ impl<Y: Fn(Price) -> f32> ClusterCellContext<'_, '_, '_, Y> {
                 Size::new(table_width, cell_border),
                 grid_color,
             );
-            frame.fill_rectangle(
-                Point::new(area.table_left, row_top + layout.cell_h - cell_border),
-                Size::new(table_width, cell_border),
-                grid_color,
-            );
+            if bottom_row_price == Some(*price) {
+                frame.fill_rectangle(
+                    Point::new(area.table_left, row_top + layout.cell_h - cell_border),
+                    Size::new(table_width, cell_border),
+                    grid_color,
+                );
+            }
             frame.fill_rectangle(
                 Point::new(area.table_left, row_top),
                 Size::new(cell_border, layout.cell_h),
@@ -2058,8 +2061,8 @@ impl ImbalanceSide {
             return;
         }
 
-        let bar_width = 2.5;
-        let gap = 1.5;
+        let bar_width = 2.0;
+        let inset = 1.0;
 
         let volume_intensity = if max_qty > 0.0 {
             (qty / max_qty).clamp(0.0, 1.0) as f32
@@ -2072,12 +2075,17 @@ impl ImbalanceSide {
 
         let color = palette.warning.strong.color.scale_alpha(marker_alpha);
 
-        let (x, bar_w) = match self {
-            ImbalanceSide::Sell => (cell.x - bar_width - gap, bar_width),
-            ImbalanceSide::Buy => (cell.x + cell.width + gap, bar_width),
+        let x = match self {
+            ImbalanceSide::Sell => cell.x + inset,
+            ImbalanceSide::Buy => cell.x + cell.width - inset - bar_width,
         };
+        let max_height = (cell.height - inset * 2.0).max(1.0);
 
-        frame.fill_rectangle(Point::new(x, cell.y), Size::new(bar_w, cell.height), color);
+        frame.fill_rectangle(
+            Point::new(x, cell.y + inset),
+            Size::new(bar_width, max_height),
+            color,
+        );
     }
 }
 
@@ -2116,18 +2124,27 @@ struct FootprintCellLayout<'a> {
 impl FootprintCellLayout<'_> {
     /// Compute the text size for cluster labels based on on-screen cell dimensions.
     fn text_size(&self, scaling: f32) -> f32 {
-        let cell_height_unscaled = self.cell_h * scaling;
-        let cell_width_unscaled = self.cell_w * scaling;
-        let from_height = cell_height_unscaled.round().min(16.0) - 3.0;
-        let from_width = (cell_width_unscaled * 0.1).round().min(16.0) - 3.0;
+        let scale = scaling.max(f32::EPSILON);
+        let screen_h = self.cell_h * scale;
+        let screen_w = self.cell_w * scale;
+        if matches!(self.cluster, ClusterKind::Table) {
+            let from_height = (screen_h * 0.45).clamp(7.0, 10.0);
+            let from_width = (screen_w * 0.12).clamp(7.0, 10.0);
+            return from_height.min(from_width) / scale;
+        }
+        let from_height = screen_h.round().min(16.0) - 3.0;
+        let from_width = (screen_w * 0.1).round().min(16.0) - 3.0;
         from_height.min(from_width)
     }
 
     /// Whether cluster text labels should be drawn given current zoom level.
     fn should_show_text(&self, scaling: f32) -> bool {
         const THRESHOLD: f32 = 8.0;
-        self.cell_h * scaling > THRESHOLD
-            && self.cell_w * scaling > self.cluster.min_footprint_width()
+        let min_width = match self.cluster {
+            ClusterKind::Table => 54.0,
+            _ => self.cluster.min_footprint_width(),
+        };
+        self.cell_h * scaling > THRESHOLD && self.cell_w * scaling >= min_width
     }
 }
 
@@ -2334,10 +2351,13 @@ pub(super) fn price_padding_from_pixels(cell_height: f32, tick_size: f32) -> f32
 #[cfg(test)]
 mod tests {
     use super::{
-        FOOTPRINT_CELL_MAX_ALPHA, FOOTPRINT_CELL_MIN_ALPHA, ImbalanceSide, MIN_CANDLE_BODY_HEIGHT,
-        candle_body_span, candle_border_color, footprint_bar_alpha, footprint_cell_alpha,
-        format_footprint_delta, format_signed_change, grid_step, resolve_cell_text_color,
+        FOOTPRINT_CELL_MAX_ALPHA, FOOTPRINT_CELL_MIN_ALPHA, FootprintCellLayout, ImbalanceSide,
+        MIN_CANDLE_BODY_HEIGHT, candle_body_span, candle_border_color, footprint_bar_alpha,
+        footprint_cell_alpha, format_footprint_delta, format_signed_change, grid_step,
+        resolve_cell_text_color,
     };
+    use crate::chart::kline::render::ContentGaps;
+    use data::chart::kline::ClusterKind;
     use data::config::theme::{composite_color, contrast_ratio, relative_luminance};
     use iced::{Color, Theme};
 
@@ -2414,6 +2434,32 @@ mod tests {
         assert_eq!(format_footprint_delta(0.0), "Δ: +0");
         assert_eq!(format_signed_change(1.5, 1.5, 2), "Δ +1.50 (+1.50%)");
         assert_eq!(format_signed_change(-0.25, -0.5, 2), "Δ -0.25 (-0.50%)");
+    }
+
+    #[test]
+    fn table_footprint_text_starts_at_compact_cell_widths() {
+        let palette = Theme::Dark.palette();
+        let layout = FootprintCellLayout {
+            cell_w: 80.0,
+            cell_h: 24.0,
+            candle_w: 8.0,
+            pal: palette,
+            cluster: ClusterKind::Table,
+            gaps: ContentGaps::from_view(8.0, 1.0),
+        };
+        assert!(layout.should_show_text(1.0));
+        assert!(layout.text_size(1.0) >= 7.0);
+
+        let narrow = FootprintCellLayout {
+            cell_w: 54.0,
+            ..layout
+        };
+        assert!(narrow.should_show_text(1.0));
+        let too_narrow = FootprintCellLayout {
+            cell_w: 53.0,
+            ..narrow
+        };
+        assert!(!too_narrow.should_show_text(1.0));
     }
 
     #[test]

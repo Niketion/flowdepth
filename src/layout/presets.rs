@@ -275,17 +275,22 @@ fn candlestick(
 fn footprint(ticker: TickerInfo, link_group: Option<LinkGroup>) -> Pane {
     let kind = ContentKind::FootprintChart;
     let setup = pane_setup(kind, ticker);
+    let mut settings = settings_for(&setup);
+    settings.visual_config = Some(VisualConfig::Kline(Box::new(KlineConfig {
+        show_footprint_summary: true,
+        ..KlineConfig::default()
+    })));
 
     Pane::KlineChart {
         layout: kline_layout(),
         kind: KlineChartKind::Footprint {
-            clusters: ClusterKind::default(),
+            clusters: ClusterKind::Table,
             scaling: ClusterScaling::default(),
             studies: Vec::new(),
         },
         drawings: Vec::new(),
         stream_type: streams_for(&setup, kind),
-        settings: settings_for(&setup),
+        settings,
         indicators: vec![KlineIndicator::Volume],
         link_group,
     }
@@ -315,10 +320,15 @@ fn shader_heatmap_with_basis(
 fn ladder(ticker: TickerInfo, link_group: Option<LinkGroup>) -> Pane {
     let kind = ContentKind::Ladder;
     let setup = pane_setup(kind, ticker);
+    let mut settings = settings_for(&setup);
+    settings.visual_config = Some(VisualConfig::Ladder(data::panel::ladder::Config {
+        show_spread: true,
+        ..Default::default()
+    }));
 
     Pane::Ladder {
         stream_type: streams_for(&setup, kind),
-        settings: settings_for(&setup),
+        settings,
         link_group,
     }
 }

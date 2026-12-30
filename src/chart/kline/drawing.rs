@@ -731,7 +731,7 @@ impl KlineChart {
     fn floating_panel_size(&self, panel: FloatingPanel) -> (f32, f32) {
         match panel {
             FloatingPanel::Toolbar => (
-                44.0,
+                40.0,
                 toolbar_panel_height(
                     self.drawings.toolbar_open,
                     !self.drawings.drawings.is_empty(),
@@ -1994,7 +1994,7 @@ fn toolbar_container_style(theme: &Theme) -> container::Style {
 
     container::Style {
         text_color: Some(tokens.text_primary),
-        background: Some(tokens.overlay_bg.into()),
+        background: Some(tokens.panel_bg.into()),
         border: iced::Border {
             width: 1.0,
             color: tokens.border_default,
@@ -2017,14 +2017,14 @@ fn toolbar_button_style(theme: &Theme, status: button::Status, is_active: bool) 
             button::Status::Hovered => (
                 tokens.accent_hover,
                 tokens.accent_hover,
-                Some(tokens.selection_bg),
+                Some(tokens.accent_subtle),
             ),
             button::Status::Pressed => (
-                tokens.text_on_accent,
                 tokens.accent_pressed,
-                Some(tokens.accent_pressed),
+                tokens.accent_pressed,
+                Some(tokens.accent_subtle),
             ),
-            button::Status::Active => (tokens.accent, tokens.accent, Some(tokens.selection_bg)),
+            button::Status::Active => (tokens.accent, tokens.accent, Some(tokens.accent_subtle)),
         }
     } else {
         match status {
@@ -2035,14 +2035,10 @@ fn toolbar_button_style(theme: &Theme, status: button::Status, is_active: bool) 
             ),
             button::Status::Hovered => (
                 tokens.text_primary,
-                tokens.accent_hover,
-                Some(tokens.accent_subtle),
+                tokens.border_default,
+                Some(tokens.accent_subtle.scale_alpha(0.55)),
             ),
-            button::Status::Pressed => (
-                tokens.text_primary,
-                tokens.accent,
-                Some(tokens.accent_pressed.scale_alpha(0.35)),
-            ),
+            button::Status::Pressed => (tokens.accent, tokens.accent, Some(tokens.accent_subtle)),
             button::Status::Active => (tokens.text_secondary, Color::TRANSPARENT, None),
         }
     };
@@ -2106,8 +2102,7 @@ fn toolbar(
             "Volume profile",
         ),
     ];
-    let compact = max_height < 340.0;
-    let mut items = column![].spacing(if compact { 1.0 } else { 2.0 });
+    let mut items = column![].spacing(2.0);
     let arrow = if open {
         include_bytes!("../../../assets/ui/drawing-toolbar-collapse.svg") as &'static [u8]
     } else {
@@ -2118,12 +2113,12 @@ fn toolbar(
             svg(svg::Handle::from_memory(include_bytes!(
                 "../../../assets/ui/drawing-drag-handle.svg"
             )))
-            .width(16)
-            .height(16)
+            .width(14)
+            .height(14)
             .style(|theme: &Theme, _| toolbar_icon_style(theme, false)),
         )
-        .width(28)
-        .height(20)
+        .width(24)
+        .height(18)
         .align_x(Alignment::Center)
         .align_y(Alignment::Center),
         |position| Message::Drawing(DrawingMessage::ToolbarDragStarted(position)),
@@ -2136,13 +2131,13 @@ fn toolbar(
                 svg(svg::Handle::from_memory(include_bytes!(
                     "../../../assets/ui/drawing-list.svg"
                 )))
-                .width(16)
-                .height(16)
+                .width(14)
+                .height(14)
                 .style(move |theme: &Theme, _| toolbar_icon_style(theme, drawing_list_open)),
             )
-            .width(28)
-            .height(28)
-            .padding(5)
+            .width(24)
+            .height(24)
+            .padding(4)
             .on_press(Message::Drawing(DrawingMessage::ToggleDrawingList))
             .style(move |theme, status| toolbar_button_style(theme, status, drawing_list_open)),
         );
@@ -2150,23 +2145,23 @@ fn toolbar(
     items = items.push(
         button(
             svg(svg::Handle::from_memory(arrow))
-                .width(16)
-                .height(16)
+                .width(14)
+                .height(14)
                 .style(|theme: &Theme, _| toolbar_icon_style(theme, false)),
         )
-        .width(28)
-        .height(28)
-        .padding(5)
+        .width(24)
+        .height(24)
+        .padding(4)
         .on_press(Message::Drawing(DrawingMessage::ToggleToolbar))
         .style(|theme, status| toolbar_button_style(theme, status, false)),
     );
     if !open {
         return container(
-            scrollable(container(items).padding(iced::padding::right(10))).height(Length::Fixed(
+            scrollable(container(items).padding(iced::padding::right(2))).height(Length::Fixed(
                 toolbar_panel_height(false, has_drawings).min(max_height),
             )),
         )
-        .padding(3)
+        .padding(2)
         .style(toolbar_container_style)
         .into();
     }
@@ -2192,13 +2187,13 @@ fn toolbar(
         items = items.push(
             button(
                 svg(svg::Handle::from_memory(bytes))
-                    .width(16)
-                    .height(16)
+                    .width(14)
+                    .height(14)
                     .style(move |theme: &Theme, _| toolbar_icon_style(theme, selected)),
             )
-            .width(28)
-            .height(28)
-            .padding(5)
+            .width(24)
+            .height(24)
+            .padding(4)
             .on_press(Message::Drawing(DrawingMessage::ToolSelected(tool)))
             .style(move |theme, status| toolbar_button_style(theme, status, selected)),
         );
@@ -2211,13 +2206,13 @@ fn toolbar(
     items = items.push(
         button(
             svg(svg::Handle::from_memory(eye))
-                .width(16)
-                .height(16)
+                .width(14)
+                .height(14)
                 .style(move |theme: &Theme, _| toolbar_icon_style(theme, visible)),
         )
-        .width(28)
-        .height(28)
-        .padding(5)
+        .width(24)
+        .height(24)
+        .padding(4)
         .on_press(Message::Drawing(DrawingMessage::ToggleDrawingsVisibility))
         .style(move |theme, status| toolbar_button_style(theme, status, visible)),
     );
@@ -2230,26 +2225,26 @@ fn toolbar(
             .height(16)
             .style(|theme: &Theme, _| toolbar_icon_style(theme, false)),
         )
-        .width(28)
-        .height(28)
-        .padding(5)
+        .width(24)
+        .height(24)
+        .padding(4)
         .on_press(Message::Drawing(DrawingMessage::ClearAllDrawings))
         .style(|theme, status| toolbar_button_style(theme, status, false)),
     );
     container(
-        scrollable(container(items).padding(iced::padding::right(10))).height(Length::Fixed(
+        scrollable(container(items).padding(iced::padding::right(2))).height(Length::Fixed(
             toolbar_panel_height(true, has_drawings).min(max_height),
         )),
     )
-    .padding(3)
+    .padding(2)
     .style(toolbar_container_style)
     .into()
 }
 
 fn toolbar_panel_height(open: bool, has_drawings: bool) -> f32 {
-    let buttons = if open { 12 } else { 1 } + usize::from(has_drawings);
+    let buttons = (if open { 12 } else { 1 }) + usize::from(has_drawings);
     let items = buttons + 1; // drag handle
-    20.0 + buttons as f32 * 28.0 + (items.saturating_sub(1) as f32) * 2.0 + 6.0
+    18.0 + buttons as f32 * 24.0 + (items.saturating_sub(1) as f32) * 2.0 + 4.0
 }
 
 fn drawing_list(chart: &KlineChart) -> Element<'_, Message> {

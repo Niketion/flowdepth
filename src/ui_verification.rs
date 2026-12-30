@@ -1527,6 +1527,49 @@ fn visual_synthetic_depth(base: f64) -> exchange::depth::Depth {
     depth
 }
 
+fn visual_comparison_candles(
+    info: TickerInfo,
+    timeframe: Timeframe,
+    end_ms: u64,
+    count: usize,
+    base: f64,
+    end_pct: f64,
+    wave_pct: f64,
+    wave_cycles: f64,
+) -> Vec<exchange::Kline> {
+    let interval = timeframe.to_milliseconds();
+    let mut bars = Vec::with_capacity(count);
+    let mut previous_close = base;
+    let wave_end = (std::f64::consts::TAU * wave_cycles).sin();
+    for index in 0..count {
+        let phase = index as f64 / count.saturating_sub(1).max(1) as f64;
+        let trend = end_pct / 100.0 * phase;
+        let wave = wave_pct / 100.0
+            * ((phase * std::f64::consts::TAU * wave_cycles).sin() - phase * wave_end);
+        let envelope = (phase * std::f64::consts::PI).sin();
+        let jitter = ((index * 37 % 11) as f64 - 5.0) * 0.0003 * envelope;
+        let close = base * (1.0 + trend + wave + jitter);
+        let open = previous_close;
+        let wick = base * (0.0012 + ((index * 7 % 5) as f64) * 0.0002) * envelope.max(0.35);
+        let high = open.max(close) + wick;
+        let low = open.min(close) - wick;
+        let buy = 180.0 + ((index * 13 % 7) as f64) * 37.0;
+        let sell = 140.0 + ((index * 17 % 6) as f64) * 41.0;
+        let time = end_ms.saturating_sub(count.saturating_sub(1 + index) as u64 * interval);
+        bars.push(exchange::Kline::new(
+            time,
+            open,
+            high,
+            low,
+            close,
+            exchange::Volume::BuySell(Qty::from_f64(buy), Qty::from_f64(sell)),
+            info.min_ticksize,
+        ));
+        previous_close = close;
+    }
+    bars
+}
+
 fn visual_synthetic_trades(base: f64, end_ms: u64, count: usize) -> Vec<exchange::Trade> {
     (0..count)
         .map(|index| {
@@ -1668,23 +1711,25 @@ fn visual_prime_dashboard(dashboard: &mut Dashboard, logical_w: f32, logical_h: 
                     let tick = chart.tick_size();
                     let interval = timeframe.to_milliseconds();
                     let recent = &bars[bars.len().saturating_sub(8)..];
-                    let mut fp_trades = Vec::with_capacity(recent.len() * 25);
+                    let trades_per_bar = 32usize;
+                    let mut fp_trades = Vec::with_capacity(recent.len() * trades_per_bar);
                     for (bar_offset, bar) in recent.iter().enumerate() {
                         let low = bar.low.to_f64();
                         let high = bar.high.to_f64();
                         let bar_start = bar.time.as_u64();
-                        for index in 0..25usize {
+                        for index in 0..trades_per_bar {
                             let fraction = ((index * 7 + 3) % 11) as f64 / 10.0;
                             let price = low + (high - low) * fraction;
                             let time = bar_start
-                                + (index as u64 * interval / 25).min(interval.saturating_sub(1));
+                                + (index as u64 * interval / trades_per_bar as u64)
+                                    .min(interval.saturating_sub(1));
                             fp_trades.push(exchange::Trade {
-                                id: Some((bar_offset * 25 + index) as u64 + 1),
+                                id: Some((bar_offset * trades_per_bar + index) as u64 + 1),
                                 time: exchange::UnixMs::new(time),
-                                is_sell: (index + bar_offset) % 2 == 0,
+                                is_sell: (index * 3 + bar_offset) % 5 < 2,
                                 price: Price::from_f64(price).round_to_step(tick),
                                 qty: Qty::from_f64(
-                                    0.05 + ((index * 3 + bar_offset) % 9) as f64 * 0.12,
+                                    0.08 + ((index * 3 + bar_offset * 2) % 11) as f64 * 0.14,
                                 ),
                             });
                         }
@@ -1696,15 +1741,17 @@ fn visual_prime_dashboard(dashboard: &mut Dashboard, logical_w: f32, logical_h: 
         }
         if matches!(pane.content, pane::Content::Comparison(_)) {
             let timeframe = Timeframe::M15;
-            let bars = visual_candles(info, timeframe, end, 100, base, base * 0.025);
-            pane.insert_hist_klines(None, timeframe, info, &bars);
-            pane.insert_hist_klines(Some(Uuid::new_v4()), timeframe, info, &bars);
+            let btc_bars =
+                visual_comparison_candles(info, timeframe, end, 100, base, 1.40, 0.50, 1.25);
+            pane.insert_hist_klines(None, timeframe, info, &btc_bars);
+            pane.insert_hist_klines(Some(Uuid::new_v4()), timeframe, info, &btc_bars);
             if let pane::Content::Comparison(Some(chart)) = &mut pane.content {
                 let eth_info = market_info("ETHUSDT");
                 chart.add_ticker(&eth_info);
                 let eth_base = visual_base_price("ETHUSDT");
-                let eth_bars =
-                    visual_candles(eth_info, timeframe, end, 100, eth_base, eth_base * 0.025);
+                let eth_bars = visual_comparison_candles(
+                    eth_info, timeframe, end, 100, eth_base, -0.80, 0.25, 2.0,
+                );
                 chart.insert_history(Uuid::new_v4(), eth_info, &eth_bars);
             }
             continue;
