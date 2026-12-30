@@ -1971,6 +1971,60 @@ fn render_visual_element<M>(
     stem: &str,
     cursor: iced::mouse::Cursor,
 ) {
+    render_visual_element_with_scroll(
+        renderer,
+        element,
+        theme,
+        logical,
+        physical,
+        scale_factor,
+        out_dir,
+        stem,
+        cursor,
+        None,
+    );
+}
+
+fn render_visual_element_scrolled<M>(
+    renderer: &mut iced::Renderer,
+    element: &mut Element<'_, M>,
+    theme: &Theme,
+    logical: iced::Size,
+    physical: iced::Size<u32>,
+    scale_factor: f32,
+    out_dir: &Path,
+    stem: &str,
+    cursor: iced::mouse::Cursor,
+    scroll_at: iced::Point,
+    scroll_steps: usize,
+    scroll_step_y: f32,
+) {
+    render_visual_element_with_scroll(
+        renderer,
+        element,
+        theme,
+        logical,
+        physical,
+        scale_factor,
+        out_dir,
+        stem,
+        cursor,
+        Some((scroll_at, scroll_steps, scroll_step_y)),
+    );
+}
+
+fn render_visual_element_with_scroll<M>(
+    renderer: &mut iced::Renderer,
+    element: &mut Element<'_, M>,
+    theme: &Theme,
+    logical: iced::Size,
+    physical: iced::Size<u32>,
+    scale_factor: f32,
+    out_dir: &Path,
+    stem: &str,
+    cursor: iced::mouse::Cursor,
+    scroll: Option<(iced::Point, usize, f32)>,
+) {
     use iced::advanced::{
         Layout, layout as widget_layout,
         renderer::{Headless, Renderer as _},
@@ -1987,6 +2041,25 @@ fn render_visual_element<M>(
         &widget_layout::Limits::new(iced::Size::ZERO, bounds.size()),
     );
     let headless = iced_core::window::Headless;
+    if let Some((point, steps, step_y)) = scroll {
+        let scroll_cursor = iced::mouse::Cursor::Available(point);
+        for _ in 0..steps {
+            let mut bus = iced_core::shell::Bus::new();
+            let mut shell =
+                iced_core::Shell::new(&headless, iced_core::shell::Waker::noop(), &mut bus);
+            element.as_widget_mut().update(
+                &mut tree,
+                &iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
+                    delta: iced::mouse::ScrollDelta::Pixels { x: 0.0, y: step_y },
+                }),
+                Layout::new(&node),
+                scroll_cursor,
+                renderer,
+                &mut shell,
+                &bounds,
+            );
+        }
+    }
     let mut bus = iced_core::shell::Bus::new();
     let mut shell = iced_core::Shell::new(&headless, iced_core::shell::Waker::noop(), &mut bus);
     element.as_widget_mut().update(
@@ -2144,6 +2217,42 @@ fn visual_render_settings_page(
     category: crate::screen::settings_page::SettingsCategory,
     focused_theme_index: Option<usize>,
 ) {
+    let layout_manager = crate::modal::LayoutManager::new();
+    let update_state = crate::update::UpdateState::new(true, None);
+    visual_render_settings_page_with(
+        renderer,
+        theme,
+        out_dir,
+        stem,
+        logical_w,
+        logical_h,
+        physical_w,
+        physical_h,
+        scale_factor,
+        category,
+        focused_theme_index,
+        &layout_manager,
+        &update_state,
+        0.0,
+    );
+}
+
+fn visual_render_settings_page_with(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+    stem: &str,
+    logical_w: f32,
+    logical_h: f32,
+    physical_w: u32,
+    physical_h: u32,
+    scale_factor: f32,
+    category: crate::screen::settings_page::SettingsCategory,
+    focused_theme_index: Option<usize>,
+    layout_manager: &crate::modal::LayoutManager,
+    update_state: &crate::update::UpdateState,
+    scroll_pixels: f32,
+) {
     let data_dashboard = WorkspacePreset::FullWorkspace.build_dashboard(None);
     let mut dashboard = crate::layout::dashboard_from_data(data_dashboard, Uuid::new_v4());
     visual_prime_dashboard(&mut dashboard, logical_w, logical_h);
@@ -2188,7 +2297,6 @@ fn visual_render_settings_page(
         ..data::Network::default()
     };
     let network_editor = crate::modal::network_editor::NetworkEditor::new(&network_config);
-    let layout_manager = crate::modal::LayoutManager::new();
     let audio_stream = crate::modal::audio::AudioStream::headless(Some(60.0));
     let active_layout_name = layout_manager
         .active_layout_id()
@@ -2201,7 +2309,6 @@ fn visual_render_settings_page(
         focused_theme_index,
         ..Default::default()
     };
-    let update_state = crate::update::UpdateState::new(true, None);
     let network_restart_pending = matches!(
         category,
         crate::screen::settings_page::SettingsCategory::MarketDataConnections
@@ -2213,7 +2320,7 @@ fn visual_render_settings_page(
             network_editor: &network_editor,
             network_config: &network_config,
             audio_stream: &audio_stream,
-            layout_manager: &layout_manager,
+            layout_manager,
             timezone: data::UserTimezone::Utc,
             ui_scale_factor: data::ScaleFactor::from(1.0_f32),
             sidebar_position: data::sidebar::Position::Left,
@@ -2231,7 +2338,7 @@ fn visual_render_settings_page(
             pane_count,
             network_restart_pending,
             active_streams: Vec::new(),
-            update_state: &update_state,
+            update_state,
         });
     let workspace_row = iced::widget::row![sidebar_view, settings_view]
         .spacing(crate::style::sizing::PANE_GAP)
@@ -2247,17 +2354,34 @@ fn visual_render_settings_page(
     .width(Length::Fixed(logical_w))
     .height(Length::Fixed(logical_h))
     .into();
-    render_visual_element(
-        renderer,
-        &mut element,
-        theme,
-        iced::Size::new(logical_w, logical_h),
-        iced::Size::new(physical_w, physical_h),
-        scale_factor,
-        out_dir,
-        stem,
-        iced::mouse::Cursor::Unavailable,
-    );
+    if scroll_pixels > 0.0 {
+        render_visual_element_scrolled(
+            renderer,
+            &mut element,
+            theme,
+            iced::Size::new(logical_w, logical_h),
+            iced::Size::new(physical_w, physical_h),
+            scale_factor,
+            out_dir,
+            stem,
+            iced::mouse::Cursor::Unavailable,
+            iced::Point::new(logical_w * 0.68, logical_h * 0.60),
+            12,
+            -scroll_pixels / 12.0,
+        );
+    } else {
+        render_visual_element(
+            renderer,
+            &mut element,
+            theme,
+            iced::Size::new(logical_w, logical_h),
+            iced::Size::new(physical_w, physical_h),
+            scale_factor,
+            out_dir,
+            stem,
+            iced::mouse::Cursor::Unavailable,
+        );
+    }
 }
 
 fn visual_render_full_workspace(
@@ -2847,4 +2971,670 @@ fn render_m14_2_visual_snapshots() {
         "m14_2_secondary_confirm_dialog",
         iced::mouse::Cursor::Unavailable,
     );
+}
+
+fn visual_m14_3_extract_preset_pane(preset: WorkspacePreset, kind: ContentKind) -> data::Pane {
+    fn pane_kind(pane: &data::Pane) -> Option<ContentKind> {
+        match pane {
+            data::Pane::Split { .. } => None,
+            data::Pane::Starter { .. } => Some(ContentKind::Starter),
+            data::Pane::HeatmapChart { .. } => Some(ContentKind::HeatmapChart),
+            data::Pane::ShaderHeatmap { .. } => Some(ContentKind::ShaderHeatmap),
+            data::Pane::KlineChart {
+                kind: KlineChartKind::Footprint { .. },
+                ..
+            } => Some(ContentKind::FootprintChart),
+            data::Pane::KlineChart { .. } => Some(ContentKind::CandlestickChart),
+            data::Pane::GexChart { .. } => Some(ContentKind::GexChart),
+            data::Pane::NewsTracker { .. } => Some(ContentKind::NewsTracker),
+            data::Pane::ComparisonChart { .. } => Some(ContentKind::ComparisonChart),
+            data::Pane::TimeAndSales { .. } => Some(ContentKind::TimeAndSales),
+            data::Pane::Ladder { .. } => Some(ContentKind::Ladder),
+        }
+    }
+    fn find(pane: data::Pane, kind: ContentKind) -> Option<data::Pane> {
+        match pane {
+            data::Pane::Split { a, b, .. } => find(*a, kind).or_else(|| find(*b, kind)),
+            other => (pane_kind(&other) == Some(kind)).then_some(other),
+        }
+    }
+    let data_dashboard = preset.build_dashboard(None);
+    find(data_dashboard.pane, kind).expect("workspace preset must contain the requested pane")
+}
+
+fn visual_m14_3_prime_single_candlestick(
+    dashboard: &mut Dashboard,
+    chart_width: f32,
+    chart_height: f32,
+) {
+    use data::chart::gex::GexFreshness;
+
+    let end = visual_end_ms();
+    for (_, pane) in dashboard.panes.iter_mut() {
+        let persisted = match &pane.streams {
+            ResolvedStream::Waiting { streams, .. } | ResolvedStream::Blocked { streams, .. } => {
+                streams.clone()
+            }
+            ResolvedStream::PartiallyReady { configured, .. } => configured.clone(),
+            ResolvedStream::Ready(_) => Vec::new(),
+        };
+        let ticker = persisted.first().map(|stream| match stream {
+            PersistStreamKind::Kline { ticker, .. } | PersistStreamKind::Trades { ticker } => {
+                *ticker
+            }
+            PersistStreamKind::Depth(depth) | PersistStreamKind::DepthAndTrades(depth) => {
+                depth.ticker
+            }
+        });
+        let Some(ticker) = ticker else {
+            continue;
+        };
+        let info = TickerInfo::new(ticker, 0.01, 0.001, None);
+        let streams = pane.set_content_and_streams(vec![info], ContentKind::CandlestickChart);
+        pane.streams = ResolvedStream::Ready(streams);
+        let symbol = ticker.display_symbol().unwrap_or("BTCUSDT").to_owned();
+        let base = visual_base_price(&symbol);
+        let (timeframe, has_gex) = match &pane.content {
+            pane::Content::Kline {
+                chart: Some(chart),
+                indicators,
+                ..
+            } => {
+                let timeframe = match chart.basis() {
+                    Basis::Time(timeframe) => Some(timeframe),
+                    Basis::Tick(_) => None,
+                };
+                (timeframe, indicators.contains(&KlineIndicator::GexLevels))
+            }
+            _ => (None, false),
+        };
+        let Some(timeframe) = timeframe else {
+            continue;
+        };
+        let bars = visual_candles(info, timeframe, end, 140, base, base * 0.035);
+        pane.insert_hist_klines(None, timeframe, info, &bars);
+        if let pane::Content::Kline {
+            chart: Some(chart), ..
+        } = &mut pane.content
+        {
+            if has_gex {
+                let history = visual_gex_history();
+                let last = history.last().cloned();
+                chart.set_gex_overlay_data(
+                    last,
+                    history,
+                    GexFreshness::Fresh,
+                    None,
+                    Vec::new(),
+                    GexFreshness::Loading,
+                    None,
+                    None,
+                    GexFreshness::Loading,
+                );
+            }
+            visual_configure_kline_bounds(
+                chart.as_mut(),
+                iced::Rectangle::with_size(iced::Size::new(chart_width, chart_height)),
+                bars.len(),
+            );
+            chart.mark_visible_range_trades_complete();
+        }
+    }
+}
+
+fn visual_m14_3_render_dashboard_surface(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+    stem: &str,
+    logical_w: f32,
+    logical_h: f32,
+    physical_w: u32,
+    physical_h: u32,
+    scale_factor: f32,
+    dashboard: &mut Dashboard,
+) {
+    let main_window = Window::new(window::Id::unique());
+    let first_pane = dashboard.panes.iter().next().map(|(id, _)| *id);
+    dashboard.focus = first_pane.map(|id| (main_window.id, id));
+    let client = reqwest::Client::new();
+    let handles = AdapterHandles::spawn_venues(&client, std::iter::empty::<Venue>(), None);
+    let (tickers_table, _task) =
+        dashboard::tickers_table::TickersTable::new(handles, data::MarketMetadata::default());
+    let dashboard_view = dashboard
+        .view(&main_window, &tickers_table, data::UserTimezone::Utc, false)
+        .map(|event| crate::Message::Dashboard {
+            layout_id: None,
+            event,
+        });
+    let mut element: Element<'_, crate::Message> = container(
+        container(dashboard_view)
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+    .width(Length::Fixed(logical_w))
+    .height(Length::Fixed(logical_h))
+    .clip(true)
+    .into();
+    render_visual_element(
+        renderer,
+        &mut element,
+        theme,
+        iced::Size::new(logical_w, logical_h),
+        iced::Size::new(physical_w, physical_h),
+        scale_factor,
+        out_dir,
+        stem,
+        iced::mouse::Cursor::Unavailable,
+    );
+}
+
+fn visual_m14_3_render_shell(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+    stem: &str,
+    logical_w: f32,
+    logical_h: f32,
+    physical_w: u32,
+    physical_h: u32,
+    scale_factor: f32,
+    dashboard: &Dashboard,
+    layout_name: &str,
+    active_pane_title: Option<&'static str>,
+    banner: Option<&crate::update::AvailableUpdate>,
+) {
+    let client = reqwest::Client::new();
+    let handles = AdapterHandles::spawn_venues(&client, std::iter::empty::<Venue>(), None);
+    let (tickers_table, _task) =
+        dashboard::tickers_table::TickersTable::new(handles, data::MarketMetadata::default());
+    let sidebar = dashboard::sidebar::Sidebar {
+        state: data::Sidebar::default(),
+        tickers_table,
+    };
+    let main_window = Window::new(window::Id::unique());
+    let stats = TickerStats {
+        mark_price: Price::from_f64(50_125.0),
+        daily_price_chg: 1.85,
+        daily_volume: Qty::from_f64(2_450_000_000.0),
+    };
+    let health = dashboard.health_summary(main_window.id);
+    let header = shell::header_view(shell::HeaderContext {
+        layout_name,
+        active_market: Some(market_info("BTCUSDT")),
+        active_pane_title,
+        ticker_stats: Some(stats),
+        connectivity_phase: ConnectivityPhase::Online,
+        connected_streams: 12,
+        expected_streams: 12,
+    });
+    let status_bar = shell::status_bar_view(shell::StatusBarContext {
+        health,
+        connectivity_phase: ConnectivityPhase::Online,
+        connected_streams: 12,
+        expected_streams: 12,
+        offline_reason: None,
+        debug_terminal_enabled: false,
+        active_venue: Some(Venue::Binance),
+        now_utc: chrono::DateTime::from_timestamp(1_735_689_600, 0),
+    });
+    let sidebar_view = sidebar.view(None, false).map(crate::Message::Sidebar);
+    let dashboard_view = dashboard
+        .view(
+            &main_window,
+            &sidebar.tickers_table,
+            data::UserTimezone::Utc,
+            true,
+        )
+        .map(|event| crate::Message::Dashboard {
+            layout_id: None,
+            event,
+        });
+    let workspace_row = iced::widget::row![sidebar_view, dashboard_view]
+        .spacing(6)
+        .padding(6);
+    let mut shell_column = iced::widget::column![header];
+    if let Some(update) = banner {
+        shell_column = shell_column.push(shell::update_banner_view(update));
+    }
+    shell_column = shell_column
+        .push(
+            container(workspace_row)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .clip(true),
+        )
+        .push(status_bar);
+    let mut element: Element<'_, crate::Message> = shell_column
+        .width(Length::Fixed(logical_w))
+        .height(Length::Fixed(logical_h))
+        .into();
+    render_visual_element(
+        renderer,
+        &mut element,
+        theme,
+        iced::Size::new(logical_w, logical_h),
+        iced::Size::new(physical_w, physical_h),
+        scale_factor,
+        out_dir,
+        stem,
+        iced::mouse::Cursor::Unavailable,
+    );
+}
+
+fn visual_m14_3_available_update(
+    availability: crate::update::ReleaseAvailability,
+) -> crate::update::AvailableUpdate {
+    let downloadable = availability == crate::update::ReleaseAvailability::DownloadableRelease;
+    crate::update::AvailableUpdate {
+        installed_version: "v0.8.10".to_string(),
+        available_version: "v0.9.0".to_string(),
+        tag_name: "v0.9.0".to_string(),
+        channel: crate::update::ReleaseChannel::Stable,
+        release_url: "https://github.com/Niketion/flowdepth/releases/tag/v0.9.0".to_string(),
+        download_url: downloadable.then(|| {
+            "https://github.com/Niketion/flowdepth/releases/download/v0.9.0/flowdepth-0.9.0-windows-x64.exe"
+                .to_string()
+        }),
+        asset_name: downloadable.then(|| "flowdepth-0.9.0-windows-x64.exe".to_string()),
+        availability,
+        published_at: Some("2026-12-29T12:00:00Z".to_string()),
+    }
+}
+
+fn visual_m14_3_render_overflow_menu(renderer: &mut iced::Renderer, theme: &Theme, out_dir: &Path) {
+    let data_dashboard = WorkspacePreset::FullWorkspace.build_dashboard(None);
+    let mut dashboard = crate::layout::dashboard_from_data(data_dashboard, Uuid::new_v4());
+    visual_prime_dashboard(&mut dashboard, 1280.0, 720.0);
+    for (_, pane) in dashboard.panes.iter_mut() {
+        if matches!(&pane.content, pane::Content::Ladder(_)) {
+            pane.modal = Some(crate::modal::pane::Modal::Controls);
+        }
+    }
+    visual_m14_3_render_shell(
+        renderer,
+        theme,
+        out_dir,
+        "m14_3_overflow_menu_open_1280x720",
+        1280.0,
+        720.0,
+        1280,
+        720,
+        1.0,
+        &dashboard,
+        "Full Workspace",
+        Some("DOM / Ladder"),
+        None,
+    );
+}
+
+fn visual_m14_3_render_heatmap_indicator_manager(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+) {
+    let mut pane_data = visual_m14_3_extract_preset_pane(
+        WorkspacePreset::FullWorkspace,
+        ContentKind::ShaderHeatmap,
+    );
+    if let data::Pane::ShaderHeatmap { indicators, .. } = &mut pane_data
+        && !indicators.contains(&data::chart::indicator::HeatmapIndicator::IcebergDetection)
+    {
+        indicators.push(data::chart::indicator::HeatmapIndicator::IcebergDetection);
+    }
+    let mut dashboard = crate::layout::dashboard_from_data(
+        data::Dashboard {
+            pane: pane_data,
+            popout: Vec::new(),
+        },
+        Uuid::new_v4(),
+    );
+    visual_prime_dashboard(&mut dashboard, 1280.0, 720.0);
+    for (_, pane) in dashboard.panes.iter_mut() {
+        if matches!(&pane.content, pane::Content::ShaderHeatmap { .. }) {
+            pane.modal = Some(crate::modal::pane::Modal::Indicators);
+            pane.indicator_menu.focused = Some(data::chart::indicator::UiIndicator::Heatmap(
+                data::chart::indicator::HeatmapIndicator::IcebergDetection,
+            ));
+        }
+    }
+    visual_m14_3_render_dashboard_surface(
+        renderer,
+        theme,
+        out_dir,
+        "m14_3_heatmap_indicator_manager_iceberg",
+        1280.0,
+        720.0,
+        1280,
+        720,
+        1.0,
+        &mut dashboard,
+    );
+}
+
+fn visual_m14_3_render_settings_workspaces(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+) {
+    let mut layout_manager = crate::modal::LayoutManager::new();
+    let active_id = layout_manager.layouts[0].id.unique;
+    layout_manager.layouts[0].id.name = "Main Workspace".to_string();
+    layout_manager.layouts[0].dashboard = crate::layout::dashboard_from_data(
+        WorkspacePreset::FullWorkspace.build_dashboard(None),
+        active_id,
+    );
+    for (name, preset) in [
+        ("Scalping Flow", WorkspacePreset::ScalpingOrderFlow),
+        ("Options Desk", WorkspacePreset::OptionsIntelligence),
+    ] {
+        let id = Uuid::new_v4();
+        layout_manager.insert_layout(
+            crate::layout::LayoutId {
+                unique: id,
+                name: name.to_string(),
+            },
+            crate::layout::dashboard_from_data(preset.build_dashboard(None), id),
+        );
+    }
+    let update_state = crate::update::UpdateState::new(true, None);
+    visual_render_settings_page_with(
+        renderer,
+        theme,
+        out_dir,
+        "m14_3_settings_workspaces_layouts_1280x720",
+        1280.0,
+        720.0,
+        1280,
+        720,
+        1.0,
+        crate::screen::settings_page::SettingsCategory::WorkspacesLayouts,
+        None,
+        &layout_manager,
+        &update_state,
+        2400.0,
+    );
+}
+
+fn visual_m14_3_render_candlestick_categories_and_favorites(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+) {
+    use data::chart::kline::drawing::{DrawingTool, DrawingToolCategory};
+
+    let mut pane_data = visual_m14_3_extract_preset_pane(
+        WorkspacePreset::FullWorkspace,
+        ContentKind::CandlestickChart,
+    );
+    if let data::Pane::KlineChart {
+        indicators,
+        settings,
+        ..
+    } = &mut pane_data
+    {
+        if !indicators.contains(&KlineIndicator::GexLevels) {
+            indicators.push(KlineIndicator::GexLevels);
+        }
+        settings.visual_config = Some(VisualConfig::Kline(Box::new(
+            KlineConfig::default().with_gex_levels(GexLevelsConfig {
+                visualization_mode: GexVisualizationMode::ExposureHeatmap,
+                show_active_projection: true,
+                ..GexLevelsConfig::default()
+            }),
+        )));
+    }
+    let mut dashboard = crate::layout::dashboard_from_data(
+        data::Dashboard {
+            pane: pane_data,
+            popout: Vec::new(),
+        },
+        Uuid::new_v4(),
+    );
+    visual_m14_3_prime_single_candlestick(&mut dashboard, 1150.0, 500.0);
+    for (_, pane) in dashboard.panes.iter_mut() {
+        if let pane::Content::Kline {
+            chart: Some(chart), ..
+        } = &mut pane.content
+        {
+            chart.set_favorite_drawing_tools(&[
+                DrawingTool::TrendLine,
+                DrawingTool::HorizontalLine,
+                DrawingTool::Fibonacci,
+                DrawingTool::Text,
+            ]);
+            let _ = chart.handle_drawing(&crate::chart::DrawingMessage::ToggleCategoryMenu(
+                DrawingToolCategory::LinesAndLevels,
+            ));
+        }
+    }
+    visual_m14_3_render_dashboard_surface(
+        renderer,
+        theme,
+        out_dir,
+        "m14_3_candlestick_categories_and_favorites_1280x720",
+        1280.0,
+        720.0,
+        1280,
+        720,
+        1.0,
+        &mut dashboard,
+    );
+}
+
+fn visual_m14_3_render_candlestick_short_pane_favorites(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+) {
+    use data::chart::kline::drawing::DrawingTool;
+
+    let pane_data = visual_m14_3_extract_preset_pane(
+        WorkspacePreset::FullWorkspace,
+        ContentKind::CandlestickChart,
+    );
+    let mut dashboard = crate::layout::dashboard_from_data(
+        data::Dashboard {
+            pane: pane_data,
+            popout: Vec::new(),
+        },
+        Uuid::new_v4(),
+    );
+    visual_m14_3_prime_single_candlestick(&mut dashboard, 525.0, 185.0);
+    for (_, pane) in dashboard.panes.iter_mut() {
+        if let pane::Content::Kline {
+            chart: Some(chart), ..
+        } = &mut pane.content
+        {
+            chart.set_favorite_drawing_tools(&[
+                DrawingTool::Pen,
+                DrawingTool::HorizontalLine,
+                DrawingTool::VerticalLine,
+                DrawingTool::Rectangle,
+                DrawingTool::Fibonacci,
+                DrawingTool::TrendLine,
+                DrawingTool::Text,
+                DrawingTool::FixedRangeVolumeProfile,
+            ]);
+        }
+    }
+    visual_m14_3_render_dashboard_surface(
+        renderer,
+        theme,
+        out_dir,
+        "m14_3_candlestick_short_pane_favorites_640x320",
+        640.0,
+        320.0,
+        640,
+        320,
+        1.0,
+        &mut dashboard,
+    );
+}
+
+fn visual_m14_3_render_settings_about(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+) {
+    let layout_manager = crate::modal::LayoutManager::new();
+    let mut update_state = crate::update::UpdateState::with_installed(
+        crate::update::InstalledBuild {
+            app_version: "0.8.10".to_string(),
+            git_sha: Some("9f3a1c2".to_string()),
+            git_branch: Some("main".to_string()),
+            is_release_tag: true,
+            is_official_release: true,
+        },
+        true,
+        None,
+    );
+    update_state.status =
+        crate::update::UpdateCheckStatus::Checked(crate::update::UpdateOutcome::UpdateAvailable(
+            visual_m14_3_available_update(crate::update::ReleaseAvailability::DownloadableRelease),
+        ));
+    update_state.last_checked_at = chrono::DateTime::from_timestamp(1_735_689_600, 0);
+    visual_render_settings_page_with(
+        renderer,
+        theme,
+        out_dir,
+        "m14_3_settings_about_updates_1280x720",
+        1280.0,
+        720.0,
+        1280,
+        720,
+        1.0,
+        crate::screen::settings_page::SettingsCategory::About,
+        None,
+        &layout_manager,
+        &update_state,
+        300.0,
+    );
+}
+
+fn visual_m14_3_render_update_banners(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+) {
+    let data_dashboard = WorkspacePreset::FullWorkspace.build_dashboard(None);
+    let mut dashboard = crate::layout::dashboard_from_data(data_dashboard, Uuid::new_v4());
+    visual_prime_dashboard(&mut dashboard, 1280.0, 720.0);
+    let downloadable =
+        visual_m14_3_available_update(crate::update::ReleaseAvailability::DownloadableRelease);
+    visual_m14_3_render_shell(
+        renderer,
+        theme,
+        out_dir,
+        "m14_3_update_banner_downloadable_1280x720",
+        1280.0,
+        720.0,
+        1280,
+        720,
+        1.0,
+        &dashboard,
+        "Full Workspace",
+        Some("Candlestick"),
+        Some(&downloadable),
+    );
+    let source_tag =
+        visual_m14_3_available_update(crate::update::ReleaseAvailability::SourceTagOnly);
+    visual_m14_3_render_shell(
+        renderer,
+        theme,
+        out_dir,
+        "m14_3_update_banner_source_tag_1280x720",
+        1280.0,
+        720.0,
+        1280,
+        720,
+        1.0,
+        &dashboard,
+        "Full Workspace",
+        Some("Candlestick"),
+        Some(&source_tag),
+    );
+}
+
+#[test]
+#[ignore = "requires GPU rendering; set FLOWSURFACE_VISUAL_OUT"]
+fn render_m14_3_visual_snapshots() {
+    let out_dir = PathBuf::from(
+        std::env::var_os("FLOWSURFACE_VISUAL_OUT")
+            .expect("FLOWSURFACE_VISUAL_OUT must point to an output directory"),
+    );
+    std::fs::create_dir_all(&out_dir).expect("create visual qualification output directory");
+    let runtime = tokio::runtime::Runtime::new().expect("create tokio runtime");
+    let _guard = runtime.enter();
+    let mut renderer = runtime
+        .block_on(<iced::Renderer as iced::advanced::renderer::Headless>::new(
+            iced::advanced::renderer::Settings {
+                default_text_size: iced::Pixels(12.0),
+                default_font: crate::style::UI_FONT,
+                ..Default::default()
+            },
+            Some("wgpu"),
+        ))
+        .expect("create GPU headless renderer");
+    {
+        let mut fonts = iced_wgpu::graphics::text::font_system()
+            .write()
+            .expect("font system");
+        fonts.load_font(std::borrow::Cow::Borrowed(
+            crate::style::INTER_REGULAR_BYTES,
+        ));
+        fonts.load_font(std::borrow::Cow::Borrowed(crate::style::INTER_MEDIUM_BYTES));
+        fonts.load_font(std::borrow::Cow::Borrowed(
+            crate::style::INTER_SEMIBOLD_BYTES,
+        ));
+        fonts.load_font(std::borrow::Cow::Borrowed(crate::style::AZERET_MONO_BYTES));
+        fonts.load_font(std::borrow::Cow::Borrowed(crate::style::ICONS_BYTES));
+    }
+
+    let theme = obsidian_theme();
+    for (stem, logical_w, logical_h, physical_w, physical_h, scale) in [
+        (
+            "m14_3_full_workspace_1920x1080",
+            1920.0,
+            1080.0,
+            1920u32,
+            1080u32,
+            1.0f32,
+        ),
+        (
+            "m14_3_full_workspace_1280x720",
+            1280.0,
+            720.0,
+            1280,
+            720,
+            1.0,
+        ),
+        (
+            "m14_3_full_workspace_dpi125",
+            1920.0,
+            1080.0,
+            2400,
+            1350,
+            1.25,
+        ),
+    ] {
+        visual_render_full_workspace(
+            &mut renderer,
+            &theme,
+            &out_dir,
+            stem,
+            logical_w,
+            logical_h,
+            physical_w,
+            physical_h,
+            scale,
+        );
+    }
+    visual_m14_3_render_overflow_menu(&mut renderer, &theme, &out_dir);
+    visual_m14_3_render_heatmap_indicator_manager(&mut renderer, &theme, &out_dir);
+    visual_m14_3_render_settings_workspaces(&mut renderer, &theme, &out_dir);
+    visual_m14_3_render_candlestick_categories_and_favorites(&mut renderer, &theme, &out_dir);
+    visual_m14_3_render_candlestick_short_pane_favorites(&mut renderer, &theme, &out_dir);
+    visual_m14_3_render_settings_about(&mut renderer, &theme, &out_dir);
+    visual_m14_3_render_update_banners(&mut renderer, &theme, &out_dir);
 }

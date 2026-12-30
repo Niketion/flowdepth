@@ -27,7 +27,7 @@ pub fn view<'a>(
     let detector = cfg.iceberg_detector;
 
     let mut controls = column![
-        text("Detects possible iceberg or replenishment activity on Binance Linear using raw trades and repeated L2 orderbook refills. These are possible signals, not confirmed exchange-native iceberg orders.")
+        text("Markers indicate possible passive absorption or replenishment signals, not confirmed exchange-native iceberg orders.")
             .size(style::text_size::SMALL)
             .style(style::muted_text),
     ]

@@ -142,7 +142,8 @@ impl State {
                 .size(style::text_size::TABLE_LABEL)
                 .font(style::UI_FONT_MEDIUM)
                 .align_y(Alignment::Center)
-                .line_height(1.4);
+                .line_height(1.4)
+                .wrapping(iced::widget::text::Wrapping::None);
 
             let tickers_list_btn = button(content)
                 .on_press(Message::PaneEvent(
@@ -1334,12 +1335,16 @@ fn ticksize_modifier<'a>(
         )
     });
 
-    button(text(multiplier.to_string()).align_y(Alignment::Center))
-        .style(move |theme, status| style::button::modifier(theme, status, is_active))
-        .on_press(Message::PaneEvent(id, Event::ShowModal(modifier_modal)))
-        .padding([2.0, 6.0])
-        .height(widget::PANE_CONTROL_BTN_HEIGHT)
-        .into()
+    button(
+        text(multiplier.to_string())
+            .align_y(Alignment::Center)
+            .wrapping(iced::widget::text::Wrapping::None),
+    )
+    .style(move |theme, status| style::button::modifier(theme, status, is_active))
+    .on_press(Message::PaneEvent(id, Event::ShowModal(modifier_modal)))
+    .padding([2.0, 6.0])
+    .height(widget::PANE_CONTROL_BTN_HEIGHT)
+    .into()
 }
 
 fn basis_modifier<'a>(
@@ -1355,12 +1360,16 @@ fn basis_modifier<'a>(
     let is_active =
         modifier.is_some_and(|m| m.view_mode == modal::stream::ViewMode::BasisSelection);
 
-    button(text(selected_basis.to_string()).align_y(Alignment::Center))
-        .style(move |theme, status| style::button::modifier(theme, status, is_active))
-        .on_press(Message::PaneEvent(id, Event::ShowModal(modifier_modal)))
-        .padding([2.0, 6.0])
-        .height(widget::PANE_CONTROL_BTN_HEIGHT)
-        .into()
+    button(
+        text(selected_basis.to_string())
+            .align_y(Alignment::Center)
+            .wrapping(iced::widget::text::Wrapping::None),
+    )
+    .style(move |theme, status| style::button::modifier(theme, status, is_active))
+    .on_press(Message::PaneEvent(id, Event::ShowModal(modifier_modal)))
+    .padding([2.0, 6.0])
+    .height(widget::PANE_CONTROL_BTN_HEIGHT)
+    .into()
 }
 
 /// Determines whether the popout button should be shown in pane controls.
