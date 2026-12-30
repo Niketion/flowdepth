@@ -1,12 +1,52 @@
 use super::super::draw_cluster_text;
 use super::{ChartMapping, align_session_start};
 use crate::chart::PlotData;
+use crate::style::{UiTokens, radius};
 use data::chart::kline::{KlineDataPoint, VwapConfig};
 use exchange::UnixMs;
 use exchange::unit::Price;
 use iced::theme::Palette;
-use iced::widget::canvas::{self, Stroke};
-use iced::{Alignment, Color, Point};
+use iced::widget::canvas::{self, Path, Stroke};
+use iced::{Alignment, Color, Point, Size, Theme};
+
+const VWAP_LABEL: &str = "VWAP";
+const VWAP_LABEL_SIZE: f32 = 7.0;
+const VWAP_LABEL_PAD_X: f32 = 4.0;
+const VWAP_LABEL_PAD_Y: f32 = 2.5;
+const VWAP_LABEL_LINE_GAP: f32 = 4.0;
+
+fn ui_tokens_from_palette(palette: &Palette) -> UiTokens {
+    let seed = iced::theme::palette::Seed {
+        background: palette.background.base.color,
+        text: palette.background.base.text,
+        primary: palette.primary.base.color,
+        success: palette.success.base.color,
+        warning: palette.warning.base.color,
+        danger: palette.danger.base.color,
+    };
+    let obsidian_theme = Theme::Custom(data::config::theme::default_theme().into());
+    let obsidian_palette = obsidian_theme.palette();
+    let name = if palette == obsidian_palette {
+        "FlowDepth Obsidian"
+    } else {
+        "Palette"
+    };
+    UiTokens::from_theme(&Theme::Custom(
+        iced::theme::Custom::with_fn(name, seed, |_| *palette).into(),
+    ))
+}
+
+fn vwap_label_pill(anchor: Point) -> (Point, Size) {
+    let text_width = VWAP_LABEL.chars().count() as f32 * VWAP_LABEL_SIZE * 0.66;
+    let pill_width = text_width + VWAP_LABEL_PAD_X * 2.0;
+    let pill_height = VWAP_LABEL_SIZE + VWAP_LABEL_PAD_Y * 2.0;
+    let right = anchor.x - VWAP_LABEL_LINE_GAP;
+    let bottom = anchor.y - VWAP_LABEL_LINE_GAP;
+    (
+        Point::new(right - pill_width, bottom - pill_height),
+        Size::new(pill_width, pill_height),
+    )
+}
 
 #[derive(Debug, Clone, Copy)]
 struct VwapPoint {
@@ -84,6 +124,7 @@ pub(crate) fn draw_vwap_overlay<X, Y>(
     Y: Fn(Price) -> f32 + Copy,
 {
     let sessions = build_vwap_sessions(data_source, earliest, latest, config);
+    let tokens = ui_tokens_from_palette(palette);
     let vwap_color = palette.warning.strong.color.scale_alpha(0.96);
     let band_color = palette.secondary.strong.color.scale_alpha(0.62);
     for points in sessions {
@@ -116,33 +157,42 @@ pub(crate) fn draw_vwap_overlay<X, Y>(
         if config.show_labels
             && let Some(last) = points.last()
         {
-            let x = mapping.x(last.time) + 2.0;
+            let anchor = Point::new(mapping.x(last.time), mapping.y(last.value));
+            let (origin, pill_size) = vwap_label_pill(anchor);
+            frame.fill(
+                &Path::rounded_rectangle(origin, pill_size, radius::XS.into()),
+                tokens.panel_bg.scale_alpha(0.85),
+            );
             draw_cluster_text(
                 frame,
-                "VWAP",
-                Point::new(x, mapping.y(last.value)),
-                7.0,
+                VWAP_LABEL,
+                Point::new(
+                    origin.x + pill_size.width * 0.5,
+                    origin.y + pill_size.height * 0.5,
+                ),
+                VWAP_LABEL_SIZE,
                 vwap_color,
-                Alignment::Start,
+                Alignment::Center,
                 Alignment::Center,
             );
             if config.show_bands {
+                let label_x = anchor.x - VWAP_LABEL_LINE_GAP;
                 draw_cluster_text(
                     frame,
                     "+σ",
-                    Point::new(x, mapping.y(last.upper)),
-                    7.0,
+                    Point::new(label_x, mapping.y(last.upper)),
+                    VWAP_LABEL_SIZE,
                     band_color,
-                    Alignment::Start,
+                    Alignment::End,
                     Alignment::Center,
                 );
                 draw_cluster_text(
                     frame,
                     "-σ",
-                    Point::new(x, mapping.y(last.lower)),
-                    7.0,
+                    Point::new(label_x, mapping.y(last.lower)),
+                    VWAP_LABEL_SIZE,
                     band_color,
-                    Alignment::Start,
+                    Alignment::End,
                     Alignment::Center,
                 );
             }
@@ -187,5 +237,14 @@ mod tests {
             ),
             UnixMs::new(day)
         );
+    }
+
+    #[test]
+    fn vwap_label_pill_sits_left_of_anchor_and_above_the_line() {
+        let anchor = Point::new(120.0, 80.0);
+        let (origin, size) = vwap_label_pill(anchor);
+        assert!(origin.x + size.width <= anchor.x - VWAP_LABEL_LINE_GAP + f32::EPSILON);
+        assert!(origin.y + size.height <= anchor.y - VWAP_LABEL_LINE_GAP + f32::EPSILON);
+        assert!(size.width > 0.0 && size.height > 0.0);
     }
 }

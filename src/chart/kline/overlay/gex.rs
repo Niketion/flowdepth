@@ -1,6 +1,7 @@
 use super::super::draw_cluster_text;
 use super::{ChartMapping, OverlayViewport};
 use crate::chart::{Basis, ViewState};
+use crate::style::{self, UiTokens, radius};
 use data::chart::gex::{
     GexFreshness, GexGammaProvenance, GexHeatmapCellRun, GexHeatmapPalette, GexLevelsConfig,
     GexVisualizationMode, GexZoneSign, GexZoneState,
@@ -10,7 +11,7 @@ use exchange::options::gex_monitor::GexProxyHistoryPoint;
 use exchange::unit::Price;
 use iced::theme::Palette;
 use iced::widget::canvas::{self, Path, Stroke};
-use iced::{Alignment, Color, Point, Size, Vector};
+use iced::{Alignment, Color, Font, Point, Size, Theme, Vector};
 use std::cell::RefCell;
 use std::sync::Arc;
 
@@ -103,50 +104,129 @@ fn draw_gex_proxy_tooltip(frame: &mut canvas::Frame, ctx: &GexTooltipContext<'_>
         "GEX Monitor synthetic zone".to_owned(),
         "Synthetic proxy".to_owned(),
     ];
-    let width = gex_tooltip_width(&lines, ctx.bounds.width);
-    let height = 12.0 + lines.len() as f32 * 16.0;
-    let x = (ctx.cursor.x + 14.0).min((ctx.bounds.width - width - 4.0).max(4.0));
-    let y = (ctx.cursor.y + 14.0).min((ctx.bounds.height - height - 4.0).max(4.0));
-    draw_gex_tooltip_card(frame, ctx.palette, x, y, width, height);
-    for (line, text) in lines.iter().enumerate() {
-        draw_cluster_text(
-            frame,
-            text,
-            Point::new(x + 8.0, y + 10.0 + line as f32 * 16.0),
-            11.0,
-            ctx.palette.background.base.text,
-            Alignment::Start,
-            Alignment::Start,
-        );
-    }
+    draw_gex_tooltip(frame, ctx, &lines);
     true
 }
 
-fn gex_tooltip_width(lines: &[String], bounds_width: f32) -> f32 {
-    let max_chars = lines
-        .iter()
-        .map(|line| line.chars().count())
-        .max()
-        .unwrap_or(0) as f32;
-    (max_chars * 11.0 * 0.66 + 20.0).clamp(260.0, (bounds_width - 12.0).max(260.0))
+const GEX_TOOLTIP_LINE_HEIGHT: f32 = 17.0;
+const GEX_TOOLTIP_PADDING_X: f32 = 10.0;
+const GEX_TOOLTIP_PADDING_Y: f32 = 8.0;
+const GEX_TOOLTIP_TITLE_SIZE: f32 = 12.0;
+const GEX_TOOLTIP_BODY_SIZE: f32 = 11.0;
+const GEX_TOOLTIP_MARGIN: f32 = 6.0;
+const GEX_TOOLTIP_CURSOR_GAP: f32 = 14.0;
+
+fn ui_tokens_from_palette(palette: &Palette) -> UiTokens {
+    let seed = iced::theme::palette::Seed {
+        background: palette.background.base.color,
+        text: palette.background.base.text,
+        primary: palette.primary.base.color,
+        success: palette.success.base.color,
+        warning: palette.warning.base.color,
+        danger: palette.danger.base.color,
+    };
+    let obsidian_theme = Theme::Custom(data::config::theme::default_theme().into());
+    let obsidian_palette = obsidian_theme.palette();
+    let name = if palette == obsidian_palette {
+        "FlowDepth Obsidian"
+    } else {
+        "Palette"
+    };
+    UiTokens::from_theme(&Theme::Custom(
+        iced::theme::Custom::with_fn(name, seed, |_| *palette).into(),
+    ))
 }
 
-fn draw_gex_tooltip_card(
+fn draw_gex_text(
     frame: &mut canvas::Frame,
-    palette: &Palette,
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
+    text: &str,
+    position: Point,
+    size: f32,
+    color: Color,
+    font: Font,
+    align_x: Alignment,
 ) {
-    let card = Path::rectangle(Point::new(x, y), Size::new(width, height));
-    frame.fill(&card, palette.background.base.color.scale_alpha(0.94));
+    frame.fill_text(canvas::Text {
+        content: text.to_string(),
+        position,
+        size: iced::Pixels(size),
+        color,
+        align_x: align_x.into(),
+        align_y: Alignment::Center.into(),
+        font,
+        ..canvas::Text::default()
+    });
+}
+
+fn gex_tooltip_width(lines: &[String], bounds_width: f32) -> f32 {
+    let content_width = lines
+        .iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let size = if index == 0 {
+                GEX_TOOLTIP_TITLE_SIZE
+            } else {
+                GEX_TOOLTIP_BODY_SIZE
+            };
+            line.chars().count() as f32 * size * 0.66
+        })
+        .fold(0.0f32, f32::max);
+    let max_width = (bounds_width - GEX_TOOLTIP_MARGIN * 2.0).max(120.0);
+    let min_width = 240.0f32.min(max_width);
+    (content_width + GEX_TOOLTIP_PADDING_X * 2.0).clamp(min_width, max_width)
+}
+
+fn gex_tooltip_origin(cursor: Point, bounds: Size, width: f32, height: f32) -> Point {
+    let max_x = (bounds.width - width - GEX_TOOLTIP_MARGIN).max(GEX_TOOLTIP_MARGIN);
+    let max_y = (bounds.height - height - GEX_TOOLTIP_MARGIN).max(GEX_TOOLTIP_MARGIN);
+    let mut x = cursor.x + GEX_TOOLTIP_CURSOR_GAP;
+    if x > max_x {
+        x = cursor.x - GEX_TOOLTIP_CURSOR_GAP - width;
+    }
+    let mut y = cursor.y + GEX_TOOLTIP_CURSOR_GAP;
+    if y > max_y {
+        y = cursor.y - GEX_TOOLTIP_CURSOR_GAP - height;
+    }
+    Point::new(
+        x.clamp(GEX_TOOLTIP_MARGIN, max_x),
+        y.clamp(GEX_TOOLTIP_MARGIN, max_y),
+    )
+}
+
+fn draw_gex_tooltip(frame: &mut canvas::Frame, ctx: &GexTooltipContext<'_>, lines: &[String]) {
+    let tokens = ui_tokens_from_palette(ctx.palette);
+    let width = gex_tooltip_width(lines, ctx.bounds.width);
+    let height = GEX_TOOLTIP_PADDING_Y * 2.0 + lines.len() as f32 * GEX_TOOLTIP_LINE_HEIGHT;
+    let origin = gex_tooltip_origin(ctx.cursor, ctx.bounds, width, height);
+    let card = Path::rounded_rectangle(origin, Size::new(width, height), radius::MD.into());
+    frame.fill(&card, tokens.overlay_bg);
     frame.stroke(
         &card,
         Stroke::default()
-            .with_color(palette.background.strong.color.scale_alpha(0.85))
+            .with_color(tokens.border_strong)
             .with_width(1.0),
     );
+    let title_color = style::readable_text_on(tokens.overlay_bg, tokens.text_primary, 4.5);
+    let body_color = style::readable_text_on(tokens.overlay_bg, tokens.text_secondary, 4.5);
+    for (index, text) in lines.iter().enumerate() {
+        let (font, size, color) = if index == 0 {
+            (style::UI_FONT_SEMIBOLD, GEX_TOOLTIP_TITLE_SIZE, title_color)
+        } else {
+            (style::AZERET_MONO, GEX_TOOLTIP_BODY_SIZE, body_color)
+        };
+        draw_gex_text(
+            frame,
+            text,
+            Point::new(
+                origin.x + GEX_TOOLTIP_PADDING_X,
+                origin.y + GEX_TOOLTIP_PADDING_Y + (index as f32 + 0.5) * GEX_TOOLTIP_LINE_HEIGHT,
+            ),
+            size,
+            color,
+            font,
+            Alignment::Start,
+        );
+    }
 }
 
 struct GexHeatmapTooltipData<'a> {
@@ -454,22 +534,7 @@ fn draw_gex_zone_tooltip(frame: &mut canvas::Frame, ctx: &GexTooltipContext<'_>)
             ],
         );
     }
-    let width = gex_tooltip_width(&lines, ctx.bounds.width);
-    let height = 12.0 + lines.len() as f32 * 16.0;
-    let x = (ctx.cursor.x + 14.0).min((ctx.bounds.width - width - 4.0).max(4.0));
-    let y = (ctx.cursor.y + 14.0).min((ctx.bounds.height - height - 4.0).max(4.0));
-    draw_gex_tooltip_card(frame, ctx.palette, x, y, width, height);
-    for (line, text) in lines.iter().enumerate() {
-        draw_cluster_text(
-            frame,
-            text,
-            Point::new(x + 8.0, y + 10.0 + line as f32 * 16.0),
-            11.0,
-            ctx.palette.background.base.text,
-            Alignment::Start,
-            Alignment::Start,
-        );
-    }
+    draw_gex_tooltip(frame, ctx, &lines);
     true
 }
 
@@ -836,12 +901,13 @@ fn draw_gex_heatmap_legend<X, Y>(
         GexFreshness::Expired => Some("Expired"),
         GexFreshness::Error => Some("Error"),
     };
+    let tokens = ui_tokens_from_palette(ctx.palette);
     let mut indicators: Vec<(&str, Color)> = Vec::new();
     if let Some(label) = freshness_label {
-        indicators.push((label, ctx.palette.warning.strong.color));
+        indicators.push((label, tokens.warning));
     }
     if snapshot.proxy.is_some() {
-        indicators.push(("Proxy", ctx.palette.secondary.strong.color));
+        indicators.push(("Proxy", tokens.accent));
     }
     let title_size = 10.0f32;
     let label_size = 9.0f32;
@@ -867,26 +933,30 @@ fn draw_gex_heatmap_legend<X, Y>(
     let max_x = region.x + region.width - gutter - px(width + 4.0);
     let x = (region.x + px(52.0)).min(max_x.max(region.x + px(8.0)));
     let y = region.y + px(32.0);
-    let pill = Path::rectangle(Point::new(x, y), Size::new(px(width), px(height)));
-    frame.fill(&pill, ctx.palette.background.base.color.scale_alpha(0.84));
+    let pill = Path::rounded_rectangle(
+        Point::new(x, y),
+        Size::new(px(width), px(height)),
+        px(radius::SM).into(),
+    );
+    frame.fill(&pill, tokens.panel_bg.scale_alpha(0.92));
     frame.stroke(
         &pill,
         Stroke::default()
-            .with_color(ctx.palette.background.strong.color.scale_alpha(0.55))
+            .with_color(tokens.border_default)
             .with_width(px(1.0)),
     );
     let center_y = y + px(height * 0.5);
-    let title_color = ctx.palette.background.base.text.scale_alpha(0.86);
-    let label_color = ctx.palette.background.base.text.scale_alpha(0.68);
+    let title_color = tokens.text_primary;
+    let label_color = tokens.text_secondary;
     let mut cursor = x + px(padding);
-    draw_cluster_text(
+    draw_gex_text(
         frame,
         title,
         Point::new(cursor, center_y),
         px(title_size),
         title_color,
+        style::UI_FONT_MEDIUM,
         Alignment::Start,
-        Alignment::Center,
     );
     cursor += px(text_px(title, title_size) + gap);
     let swatch_top = y + px((height - swatch) * 0.5);
@@ -2389,6 +2459,36 @@ fn gex_deribit_markers(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gex_tooltip_stays_inside_bounds_near_every_edge() {
+        let bounds = Size::new(800.0, 500.0);
+        let width = 300.0;
+        let height = 150.0;
+        for cursor in [
+            Point::new(5.0, 5.0),
+            Point::new(795.0, 5.0),
+            Point::new(5.0, 495.0),
+            Point::new(795.0, 495.0),
+            Point::new(400.0, 250.0),
+        ] {
+            let origin = gex_tooltip_origin(cursor, bounds, width, height);
+            assert!(origin.x >= GEX_TOOLTIP_MARGIN);
+            assert!(origin.y >= GEX_TOOLTIP_MARGIN);
+            assert!(origin.x + width <= bounds.width - GEX_TOOLTIP_MARGIN + f32::EPSILON);
+            assert!(origin.y + height <= bounds.height - GEX_TOOLTIP_MARGIN + f32::EPSILON);
+        }
+    }
+
+    #[test]
+    fn gex_tooltip_width_never_exceeds_bounds() {
+        let lines = vec!["Positive Gamma Exposure (Est. GEX)".to_string()];
+        for bounds_width in [120.0, 240.0, 360.0, 800.0] {
+            let width = gex_tooltip_width(&lines, bounds_width);
+            assert!(width <= (bounds_width - GEX_TOOLTIP_MARGIN * 2.0).max(120.0));
+            assert!(width > 0.0);
+        }
+    }
 
     #[test]
     fn gex_zone_hit_test_requires_a_specific_band() {
