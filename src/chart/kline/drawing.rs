@@ -13,11 +13,13 @@ use iced::widget::canvas::{self, Frame, Geometry, LineDash, Path, Stroke};
 use iced::{
     Alignment, Color, Element, Length, Point, Rectangle, Renderer, Size, Theme, Vector, mouse,
     widget::{
-        button, checkbox, column, container, mouse_area, opaque, row, scrollable, slider, space,
-        svg, text, text_input,
+        button, checkbox, column, container, mouse_area, opaque, row, rule, scrollable, slider,
+        space, svg, text, text_input,
     },
 };
 use iced_core::mouse::{Click, click};
+
+pub const DRAWING_TOOLBAR_WIDTH: f32 = 36.0;
 
 #[derive(Debug, Clone)]
 pub(super) enum Draft {
@@ -47,12 +49,6 @@ pub(super) enum Draft {
     },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FloatingPanel {
-    Toolbar,
-    DrawingList,
-}
-
 pub(super) struct DrawingState {
     pub active_tool: DrawingTool,
     pub drawings: Vec<Drawing>,
@@ -62,11 +58,9 @@ pub(super) struct DrawingState {
     pub visible: bool,
     pub text_editor_position: Option<Point>,
     pub horizontal_line_price_input: Option<String>,
-    pub toolbar_open: bool,
-    pub toolbar_position: Point,
     pub drawing_list_open: bool,
     pub drawing_list_position: Point,
-    dragging_panel: Option<FloatingPanel>,
+    dragging_drawing_list: bool,
     drag_grab_offset: Option<Point>,
     tool_styles: Vec<(DrawingTool, DrawingStyle)>,
     next_id: u64,
@@ -84,11 +78,9 @@ impl Default for DrawingState {
             visible: true,
             text_editor_position: None,
             horizontal_line_price_input: None,
-            toolbar_open: true,
-            toolbar_position: Point::new(8.0, 8.0),
             drawing_list_open: false,
             drawing_list_position: Point::new(48.0, 48.0),
-            dragging_panel: None,
+            dragging_drawing_list: false,
             drag_grab_offset: None,
             tool_styles: [
                 DrawingTool::Pen,
@@ -638,9 +630,6 @@ impl KlineChart {
                     style.fixed_range_volume_profile = sanitize_volume_profile_config(*config)
                 })
             }
-            DrawingMessage::ToggleToolbar => {
-                self.drawings.toolbar_open = !self.drawings.toolbar_open
-            }
             DrawingMessage::ToggleDrawingVisibility(id) => {
                 if let Some(drawing) = self
                     .drawings
@@ -656,24 +645,16 @@ impl KlineChart {
                 self.drawings.drawing_list_open =
                     !self.drawings.drawings.is_empty() && !self.drawings.drawing_list_open;
             }
-            DrawingMessage::ToolbarDragStarted(_) => {
-                self.drawings.dragging_panel = Some(FloatingPanel::Toolbar);
-                self.drawings.drag_grab_offset = None;
-            }
-            DrawingMessage::ToolbarDragged(_) => {}
-            DrawingMessage::ToolbarDragEnded => self.stop_dragging_floating_panel(),
             DrawingMessage::DrawingListDragStarted(_) => {
-                self.drawings.dragging_panel = Some(FloatingPanel::DrawingList);
+                self.drawings.dragging_drawing_list = true;
                 self.drawings.drag_grab_offset = None;
             }
             DrawingMessage::DrawingListDragged(_) => {}
-            DrawingMessage::DrawingListDragEnded => self.stop_dragging_floating_panel(),
+            DrawingMessage::DrawingListDragEnded => self.stop_dragging_drawing_list(),
             DrawingMessage::FloatingPanelDragged(position) => {
-                if let Some(panel) = self.drawings.dragging_panel {
-                    self.drag_floating_panel(panel, *position);
-                }
+                self.drag_drawing_list(*position);
             }
-            DrawingMessage::FloatingPanelDragEnded => self.stop_dragging_floating_panel(),
+            DrawingMessage::FloatingPanelDragEnded => self.stop_dragging_drawing_list(),
         }
         self.chart.cache.clear_all();
         if self.has_fixed_volume_profiles() {
@@ -682,8 +663,8 @@ impl KlineChart {
         true
     }
 
-    fn drag_floating_panel(&mut self, panel: FloatingPanel, pointer: Point) {
-        if self.drawings.dragging_panel != Some(panel) {
+    fn drag_drawing_list(&mut self, pointer: Point) {
+        if !self.drawings.dragging_drawing_list {
             return;
         }
         let Some(last_pointer) = self.drawings.drag_grab_offset else {
@@ -692,61 +673,38 @@ impl KlineChart {
         };
         let delta = pointer - last_pointer;
         self.drawings.drag_grab_offset = Some(pointer);
-        let (width, height) = self.floating_panel_size(panel);
+        let (width, height) = self.drawing_list_size();
         let max_x = (self.chart.bounds.width - width).max(0.0);
         let max_y = (self.chart.bounds.height - height).max(0.0);
-        let position = match panel {
-            FloatingPanel::Toolbar => &mut self.drawings.toolbar_position,
-            FloatingPanel::DrawingList => &mut self.drawings.drawing_list_position,
-        };
-        position.x = (position.x + delta.x).clamp(0.0, max_x);
-        position.y = (position.y + delta.y).clamp(0.0, max_y);
+        self.drawings.drawing_list_position.x =
+            (self.drawings.drawing_list_position.x + delta.x).clamp(0.0, max_x);
+        self.drawings.drawing_list_position.y =
+            (self.drawings.drawing_list_position.y + delta.y).clamp(0.0, max_y);
     }
 
-    fn floating_panel_position(&self, panel: FloatingPanel) -> Point {
-        let position = match panel {
-            FloatingPanel::Toolbar => self.drawings.toolbar_position,
-            FloatingPanel::DrawingList => self.drawings.drawing_list_position,
-        };
-        let (width, height) = self.floating_panel_size(panel);
+    fn drawing_list_screen_position(&self) -> Point {
+        let (width, height) = self.drawing_list_size();
         Point::new(
-            position
+            self.drawings
+                .drawing_list_position
                 .x
                 .clamp(0.0, (self.chart.bounds.width - width).max(0.0)),
-            position
+            self.drawings
+                .drawing_list_position
                 .y
                 .clamp(0.0, (self.chart.bounds.height - height).max(0.0)),
         )
     }
 
-    fn toolbar_max_height(&self) -> f32 {
-        let height = self.chart.bounds.height;
-        if height < 340.0 {
-            (height - 20.0).max(60.0)
-        } else {
-            height
-        }
+    fn drawing_list_size(&self) -> (f32, f32) {
+        (
+            288.0,
+            36.0 + (self.drawings.drawings.len() as f32 * 30.0).clamp(30.0, 240.0),
+        )
     }
 
-    fn floating_panel_size(&self, panel: FloatingPanel) -> (f32, f32) {
-        match panel {
-            FloatingPanel::Toolbar => (
-                40.0,
-                toolbar_panel_height(
-                    self.drawings.toolbar_open,
-                    !self.drawings.drawings.is_empty(),
-                )
-                .min(self.toolbar_max_height()),
-            ),
-            FloatingPanel::DrawingList => (
-                288.0,
-                36.0 + (self.drawings.drawings.len() as f32 * 30.0).clamp(30.0, 240.0),
-            ),
-        }
-    }
-
-    fn stop_dragging_floating_panel(&mut self) {
-        self.drawings.dragging_panel = None;
+    fn stop_dragging_drawing_list(&mut self) {
+        self.drawings.dragging_drawing_list = false;
         self.drawings.drag_grab_offset = None;
     }
 
@@ -1019,38 +977,15 @@ impl KlineChart {
     }
 
     pub(super) fn drawing_overlay(&self) -> Element<'_, Message> {
-        let toolbar = toolbar(
-            self.drawings.active_tool,
-            self.drawings.visible,
-            self.drawings.toolbar_open,
-            self.drawings.drawing_list_open,
-            !self.drawings.drawings.is_empty(),
-            self.toolbar_max_height(),
-        );
-        let mut layers: Vec<Element<'_, Message>> = vec![
-            container(toolbar)
-                .padding(
-                    iced::padding::top(self.floating_panel_position(FloatingPanel::Toolbar).y)
-                        .left(self.floating_panel_position(FloatingPanel::Toolbar).x),
-                )
-                .align_x(Alignment::Start)
-                .align_y(Alignment::Start)
-                .width(Length::Fill)
-                .height(Length::Fill)
-                .into(),
-        ];
+        let mut layers: Vec<Element<'_, Message>> = Vec::new();
         if self.drawings.visible
             && self.drawings.drawing_list_open
             && !self.drawings.drawings.is_empty()
         {
+            let position = self.drawing_list_screen_position();
             layers.push(
                 container(drawing_list(self))
-                    .padding(
-                        iced::padding::top(
-                            self.floating_panel_position(FloatingPanel::DrawingList).y,
-                        )
-                        .left(self.floating_panel_position(FloatingPanel::DrawingList).x),
-                    )
+                    .padding(iced::padding::top(position.y).left(position.x))
                     .align_x(Alignment::Start)
                     .align_y(Alignment::Start)
                     .width(Length::Fill)
@@ -1058,7 +993,7 @@ impl KlineChart {
                     .into(),
             );
         }
-        if self.drawings.dragging_panel.is_some() {
+        if self.drawings.dragging_drawing_list {
             layers.push(
                 mouse_area(
                     container(space::horizontal())
@@ -1110,7 +1045,96 @@ impl KlineChart {
                     .into(),
             );
         }
+        if layers.is_empty() {
+            return container(space::horizontal())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into();
+        }
         iced::widget::stack(layers).into()
+    }
+
+    pub(super) fn drawing_toolbar_rail(&self) -> Element<'_, Message> {
+        let active_tool = self.drawings.active_tool;
+        let visible = self.drawings.visible;
+        let drawing_list_open = self.drawings.drawing_list_open;
+
+        let mut items = column![].spacing(3.0).align_x(Alignment::Center);
+        let tool_button = |tool: DrawingTool, label: &'static str| -> Element<'static, Message> {
+            rail_button(
+                tool_asset(tool),
+                label,
+                tool == active_tool,
+                Message::Drawing(DrawingMessage::ToolSelected(tool)),
+            )
+        };
+
+        items = items
+            .push(tool_button(DrawingTool::Select, "Select"))
+            .push(rule::horizontal(1).style(crate::style::chart_axis_separator))
+            .push(tool_button(DrawingTool::TrendLine, "Trend line"))
+            .push(tool_button(DrawingTool::HorizontalLine, "Horizontal line"))
+            .push(tool_button(DrawingTool::VerticalLine, "Vertical line"))
+            .push(tool_button(DrawingTool::Rectangle, "Rectangle"))
+            .push(tool_button(DrawingTool::Fibonacci, "Fibonacci"))
+            .push(tool_button(
+                DrawingTool::FixedRangeVolumeProfile,
+                "Fixed range volume profile",
+            ))
+            .push(tool_button(DrawingTool::Pen, "Pen"))
+            .push(tool_button(DrawingTool::Text, "Text"))
+            .push(rule::horizontal(1).style(crate::style::chart_axis_separator));
+
+        if !self.drawings.drawings.is_empty() {
+            items = items.push(rail_button(
+                include_bytes!("../../../assets/ui/drawing-list.svg"),
+                "Drawings list",
+                drawing_list_open,
+                Message::Drawing(DrawingMessage::ToggleDrawingList),
+            ));
+        }
+        let eye: &'static [u8] = if visible {
+            include_bytes!("../../../assets/ui/drawing-eye.svg")
+        } else {
+            include_bytes!("../../../assets/ui/drawing-eye-off.svg")
+        };
+        items = items
+            .push(rail_button(
+                eye,
+                if visible {
+                    "Hide drawings"
+                } else {
+                    "Show drawings"
+                },
+                visible,
+                Message::Drawing(DrawingMessage::ToggleDrawingsVisibility),
+            ))
+            .push(rail_button(
+                include_bytes!("../../../assets/ui/drawing-trash.svg"),
+                "Clear all drawings",
+                false,
+                Message::Drawing(DrawingMessage::ClearAllDrawings),
+            ));
+
+        let scroll = scrollable::Scrollable::with_direction(
+            container(items)
+                .padding(iced::padding::top(6).bottom(6).left(3).right(5))
+                .width(Length::Fill),
+            scrollable::Direction::Vertical(
+                scrollable::Scrollbar::new()
+                    .width(3)
+                    .scroller_width(3)
+                    .spacing(0),
+            ),
+        )
+        .height(Length::Fill)
+        .style(crate::style::scroll_bar);
+
+        container(scroll)
+            .width(Length::Fixed(DRAWING_TOOLBAR_WIDTH))
+            .height(Length::Fill)
+            .style(rail_container_style)
+            .into()
     }
 
     pub(super) fn axis_drawing_labels(&self) -> (Vec<AxisOverlayLabel>, Vec<AxisOverlayLabel>) {
@@ -1989,62 +2013,36 @@ fn resize_geometry(
     }
 }
 
-fn toolbar_container_style(theme: &Theme) -> container::Style {
+fn rail_container_style(theme: &Theme) -> container::Style {
     let tokens = crate::style::UiTokens::from_theme(theme);
 
     container::Style {
         text_color: Some(tokens.text_primary),
         background: Some(tokens.panel_bg.into()),
-        border: iced::Border {
-            width: 1.0,
-            color: tokens.border_default,
-            radius: crate::style::radius::MD.into(),
-        },
         ..Default::default()
     }
 }
 
-fn toolbar_button_style(theme: &Theme, status: button::Status, is_active: bool) -> button::Style {
+fn rail_button_style(theme: &Theme, status: button::Status, is_active: bool) -> button::Style {
     let tokens = crate::style::UiTokens::from_theme(theme);
+    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
 
-    let (text_color, border_color, background) = if is_active {
-        match status {
-            button::Status::Disabled => (
-                tokens.text_disabled,
-                tokens.border_subtle,
-                Some(tokens.input_bg),
-            ),
-            button::Status::Hovered => (
-                tokens.accent_hover,
-                tokens.accent_hover,
-                Some(tokens.accent_subtle),
-            ),
-            button::Status::Pressed => (
-                tokens.accent_pressed,
-                tokens.accent_pressed,
-                Some(tokens.accent_subtle),
-            ),
-            button::Status::Active => (tokens.accent, tokens.accent, Some(tokens.accent_subtle)),
-        }
+    let (background, border_color) = if is_active {
+        (Some(tokens.accent_subtle), tokens.accent)
+    } else if hovered {
+        (Some(tokens.hover_surface), Color::TRANSPARENT)
     } else {
-        match status {
-            button::Status::Disabled => (
-                tokens.text_disabled,
-                tokens.border_subtle,
-                Some(tokens.input_bg),
-            ),
-            button::Status::Hovered => (
-                tokens.text_primary,
-                tokens.border_default,
-                Some(tokens.accent_subtle.scale_alpha(0.55)),
-            ),
-            button::Status::Pressed => (tokens.accent, tokens.accent, Some(tokens.accent_subtle)),
-            button::Status::Active => (tokens.text_secondary, Color::TRANSPARENT, None),
-        }
+        (None, Color::TRANSPARENT)
     };
 
     button::Style {
-        text_color,
+        text_color: if is_active {
+            tokens.accent
+        } else if hovered {
+            tokens.text_primary
+        } else {
+            tokens.text_secondary
+        },
         background: background.map(|color| color.into()),
         border: iced::Border {
             radius: crate::style::radius::SM.into(),
@@ -2055,196 +2053,69 @@ fn toolbar_button_style(theme: &Theme, status: button::Status, is_active: bool) 
     }
 }
 
-fn toolbar_icon_style(theme: &Theme, emphasized: bool) -> svg::Style {
+fn rail_icon_style(theme: &Theme, status: svg::Status, is_active: bool) -> svg::Style {
     let tokens = crate::style::UiTokens::from_theme(theme);
 
     svg::Style {
-        color: Some(if emphasized {
+        color: Some(if is_active {
             tokens.accent
+        } else if matches!(status, svg::Status::Hovered) {
+            tokens.text_primary
         } else {
             tokens.text_secondary
         }),
     }
 }
 
-fn toolbar(
-    active: DrawingTool,
-    visible: bool,
-    open: bool,
-    drawing_list_open: bool,
-    has_drawings: bool,
-    max_height: f32,
-) -> Element<'static, Message> {
-    let tools = [
-        (DrawingTool::Select, "drawing-select.svg", "Select"),
-        (DrawingTool::Pen, "drawing-pen.svg", "Pen"),
-        (
-            DrawingTool::HorizontalLine,
-            "drawing-horizontal-line.svg",
-            "Horizontal",
-        ),
-        (
-            DrawingTool::VerticalLine,
-            "drawing-vertical-line.svg",
-            "Vertical",
-        ),
-        (DrawingTool::Rectangle, "drawing-rectangle.svg", "Rectangle"),
-        (DrawingTool::Fibonacci, "drawing-fibonacci.svg", "Fibonacci"),
-        (
-            DrawingTool::TrendLine,
-            "drawing-trend-line.svg",
-            "Trendline",
-        ),
-        (DrawingTool::Text, "drawing-text.svg", "Text"),
-        (
-            DrawingTool::FixedRangeVolumeProfile,
-            "drawing-volume-profile.svg",
-            "Volume profile",
-        ),
-    ];
-    let mut items = column![].spacing(2.0);
-    let arrow = if open {
-        include_bytes!("../../../assets/ui/drawing-toolbar-collapse.svg") as &'static [u8]
-    } else {
-        include_bytes!("../../../assets/ui/drawing-toolbar-expand.svg") as &'static [u8]
-    };
-    items = items.push(drag_handle::drag_handle(
-        container(
-            svg(svg::Handle::from_memory(include_bytes!(
-                "../../../assets/ui/drawing-drag-handle.svg"
-            )))
-            .width(14)
-            .height(14)
-            .style(|theme: &Theme, _| toolbar_icon_style(theme, false)),
-        )
-        .width(24)
-        .height(18)
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center),
-        |position| Message::Drawing(DrawingMessage::ToolbarDragStarted(position)),
-        |position| Message::Drawing(DrawingMessage::ToolbarDragged(position)),
-        Message::Drawing(DrawingMessage::ToolbarDragEnded),
-    ));
-    if has_drawings {
-        items = items.push(
-            button(
-                svg(svg::Handle::from_memory(include_bytes!(
-                    "../../../assets/ui/drawing-list.svg"
-                )))
-                .width(14)
-                .height(14)
-                .style(move |theme: &Theme, _| toolbar_icon_style(theme, drawing_list_open)),
-            )
-            .width(24)
-            .height(24)
-            .padding(4)
-            .on_press(Message::Drawing(DrawingMessage::ToggleDrawingList))
-            .style(move |theme, status| toolbar_button_style(theme, status, drawing_list_open)),
-        );
+fn tool_asset(tool: DrawingTool) -> &'static [u8] {
+    match tool {
+        DrawingTool::Select => include_bytes!("../../../assets/ui/drawing-select.svg"),
+        DrawingTool::Pen => include_bytes!("../../../assets/ui/drawing-pen.svg"),
+        DrawingTool::HorizontalLine => {
+            include_bytes!("../../../assets/ui/drawing-horizontal-line.svg")
+        }
+        DrawingTool::VerticalLine => {
+            include_bytes!("../../../assets/ui/drawing-vertical-line.svg")
+        }
+        DrawingTool::Rectangle => include_bytes!("../../../assets/ui/drawing-rectangle.svg"),
+        DrawingTool::Fibonacci => include_bytes!("../../../assets/ui/drawing-fibonacci.svg"),
+        DrawingTool::TrendLine => include_bytes!("../../../assets/ui/drawing-trend-line.svg"),
+        DrawingTool::Text => include_bytes!("../../../assets/ui/drawing-text.svg"),
+        DrawingTool::FixedRangeVolumeProfile => {
+            include_bytes!("../../../assets/ui/drawing-volume-profile.svg")
+        }
     }
-    items = items.push(
-        button(
-            svg(svg::Handle::from_memory(arrow))
-                .width(14)
-                .height(14)
-                .style(|theme: &Theme, _| toolbar_icon_style(theme, false)),
-        )
-        .width(24)
-        .height(24)
-        .padding(4)
-        .on_press(Message::Drawing(DrawingMessage::ToggleToolbar))
-        .style(|theme, status| toolbar_button_style(theme, status, false)),
-    );
-    if !open {
-        return container(
-            scrollable(container(items).padding(iced::padding::right(2))).height(Length::Fixed(
-                toolbar_panel_height(false, has_drawings).min(max_height),
-            )),
-        )
-        .padding(2)
-        .style(toolbar_container_style)
-        .into();
-    }
-    for (tool, asset, _label) in tools {
-        let bytes: &'static [u8] = match asset {
-            "drawing-select.svg" => include_bytes!("../../../assets/ui/drawing-select.svg"),
-            "drawing-pen.svg" => include_bytes!("../../../assets/ui/drawing-pen.svg"),
-            "drawing-horizontal-line.svg" => {
-                include_bytes!("../../../assets/ui/drawing-horizontal-line.svg")
-            }
-            "drawing-vertical-line.svg" => {
-                include_bytes!("../../../assets/ui/drawing-vertical-line.svg")
-            }
-            "drawing-rectangle.svg" => include_bytes!("../../../assets/ui/drawing-rectangle.svg"),
-            "drawing-fibonacci.svg" => include_bytes!("../../../assets/ui/drawing-fibonacci.svg"),
-            "drawing-trend-line.svg" => include_bytes!("../../../assets/ui/drawing-trend-line.svg"),
-            "drawing-volume-profile.svg" => {
-                include_bytes!("../../../assets/ui/drawing-volume-profile.svg")
-            }
-            _ => include_bytes!("../../../assets/ui/drawing-text.svg"),
-        };
-        let selected = tool == active;
-        items = items.push(
-            button(
-                svg(svg::Handle::from_memory(bytes))
-                    .width(14)
-                    .height(14)
-                    .style(move |theme: &Theme, _| toolbar_icon_style(theme, selected)),
-            )
-            .width(24)
-            .height(24)
-            .padding(4)
-            .on_press(Message::Drawing(DrawingMessage::ToolSelected(tool)))
-            .style(move |theme, status| toolbar_button_style(theme, status, selected)),
-        );
-    }
-    let eye = if visible {
-        include_bytes!("../../../assets/ui/drawing-eye.svg") as &'static [u8]
-    } else {
-        include_bytes!("../../../assets/ui/drawing-eye-off.svg") as &'static [u8]
-    };
-    items = items.push(
-        button(
-            svg(svg::Handle::from_memory(eye))
-                .width(14)
-                .height(14)
-                .style(move |theme: &Theme, _| toolbar_icon_style(theme, visible)),
-        )
-        .width(24)
-        .height(24)
-        .padding(4)
-        .on_press(Message::Drawing(DrawingMessage::ToggleDrawingsVisibility))
-        .style(move |theme, status| toolbar_button_style(theme, status, visible)),
-    );
-    items = items.push(
-        button(
-            svg(svg::Handle::from_memory(include_bytes!(
-                "../../../assets/ui/drawing-trash.svg"
-            )))
-            .width(16)
-            .height(16)
-            .style(|theme: &Theme, _| toolbar_icon_style(theme, false)),
-        )
-        .width(24)
-        .height(24)
-        .padding(4)
-        .on_press(Message::Drawing(DrawingMessage::ClearAllDrawings))
-        .style(|theme, status| toolbar_button_style(theme, status, false)),
-    );
-    container(
-        scrollable(container(items).padding(iced::padding::right(2))).height(Length::Fixed(
-            toolbar_panel_height(true, has_drawings).min(max_height),
-        )),
-    )
-    .padding(2)
-    .style(toolbar_container_style)
-    .into()
 }
 
-fn toolbar_panel_height(open: bool, has_drawings: bool) -> f32 {
-    let buttons = (if open { 12 } else { 1 }) + usize::from(has_drawings);
-    let items = buttons + 1; // drag handle
-    18.0 + buttons as f32 * 24.0 + (items.saturating_sub(1) as f32) * 2.0 + 4.0
+fn rail_button(
+    icon: &'static [u8],
+    label: &'static str,
+    is_active: bool,
+    message: Message,
+) -> Element<'static, Message> {
+    let icon = svg(svg::Handle::from_memory(icon))
+        .width(16)
+        .height(16)
+        .style(move |theme: &Theme, status| rail_icon_style(theme, status, is_active));
+    let btn = button(
+        container(icon)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
+    )
+    .width(Length::Fixed(28.0))
+    .height(Length::Fixed(28.0))
+    .padding(0)
+    .on_press(message)
+    .style(move |theme, status| rail_button_style(theme, status, is_active));
+
+    crate::widget::tooltip_with_delay(
+        btn,
+        Some(label),
+        iced::widget::tooltip::Position::Right,
+        crate::widget::DEFAULT_TOOLTIP_DELAY,
+    )
 }
 
 fn drawing_list(chart: &KlineChart) -> Element<'_, Message> {
@@ -2635,8 +2506,28 @@ fn fixed_range_volume_profile_settings(drawing: &Drawing) -> Element<'_, Message
 
 #[cfg(test)]
 mod tests {
-    use super::{drawing_canvas_center, parse_horizontal_line_price};
+    use super::*;
     use iced::{Point, Rectangle, Size};
+
+    fn test_chart(kind: data::chart::KlineChartKind) -> KlineChart {
+        let ticker_info = exchange::TickerInfo::new(
+            exchange::Ticker::new("BTCUSDT", exchange::adapter::Exchange::BinanceLinear),
+            0.1,
+            0.001,
+            None,
+        );
+        KlineChart::new(
+            data::chart::ViewConfig::default(),
+            Basis::Time(exchange::Timeframe::M5),
+            exchange::unit::PriceStep::from(ticker_info.min_ticksize),
+            &[],
+            vec![],
+            &[],
+            ticker_info,
+            &kind,
+            None,
+        )
+    }
 
     #[test]
     fn drawing_center_uses_canvas_local_coordinates() {
@@ -2653,5 +2544,82 @@ mod tests {
         for input in ["63,000.5", "63.000,5"] {
             assert_eq!(parse_horizontal_line_price(input), Some(63_000.5));
         }
+    }
+
+    #[test]
+    fn drawing_toolbar_width_stays_compact() {
+        assert!((32.0..=40.0).contains(&DRAWING_TOOLBAR_WIDTH));
+    }
+
+    #[test]
+    fn left_rail_is_only_available_on_candlestick_charts() {
+        let candles = test_chart(data::chart::KlineChartKind::Candles);
+        assert!(candles.left_rail().is_some());
+
+        let footprint = test_chart(data::chart::KlineChartKind::Footprint {
+            clusters: data::chart::kline::ClusterKind::default(),
+            scaling: data::chart::kline::ClusterScaling::default(),
+            studies: vec![],
+        });
+        assert!(footprint.left_rail().is_none());
+    }
+
+    #[test]
+    fn selecting_every_drawing_tool_updates_active_tool() {
+        let mut chart = test_chart(data::chart::KlineChartKind::Candles);
+        for tool in [
+            DrawingTool::Select,
+            DrawingTool::Pen,
+            DrawingTool::HorizontalLine,
+            DrawingTool::VerticalLine,
+            DrawingTool::Rectangle,
+            DrawingTool::Fibonacci,
+            DrawingTool::TrendLine,
+            DrawingTool::Text,
+            DrawingTool::FixedRangeVolumeProfile,
+        ] {
+            assert!(chart.handle_drawing(&DrawingMessage::ToolSelected(tool)));
+            assert_eq!(chart.drawings.active_tool, tool);
+        }
+    }
+
+    #[test]
+    fn drawing_json_round_trip_and_legacy_defaults_are_compatible() {
+        let drawing = Drawing {
+            id: 7,
+            geometry: DrawingGeometry::Rectangle {
+                first: DrawingAnchor {
+                    x: DrawingX::Tick(10),
+                    price: Price::from_f64(100.0),
+                },
+                second: DrawingAnchor {
+                    x: DrawingX::Tick(20),
+                    price: Price::from_f64(105.0),
+                },
+            },
+            style: DrawingStyle::default(),
+            visible: true,
+        };
+        let restored: Drawing =
+            serde_json::from_str(&serde_json::to_string(&drawing).unwrap()).unwrap();
+        assert_eq!(restored, drawing);
+
+        let mut legacy = serde_json::to_value(&drawing).unwrap();
+        let legacy_object = legacy.as_object_mut().unwrap();
+        legacy_object.remove("style");
+        legacy_object.remove("visible");
+        let legacy_drawing: Drawing = serde_json::from_value(legacy).unwrap();
+        assert_eq!(legacy_drawing.id, drawing.id);
+        assert_eq!(legacy_drawing.geometry, drawing.geometry);
+        assert_eq!(legacy_drawing.style, DrawingStyle::default());
+        assert!(legacy_drawing.visible);
+
+        let mut legacy_style = serde_json::to_value(&drawing.style).unwrap();
+        let style_object = legacy_style.as_object_mut().unwrap();
+        style_object.remove("text_scale");
+        style_object.remove("fibonacci_levels");
+        style_object.remove("fixed_range_volume_profile");
+        let restored_style: DrawingStyle = serde_json::from_value(legacy_style).unwrap();
+        assert_eq!(restored_style, DrawingStyle::default());
     }
 }

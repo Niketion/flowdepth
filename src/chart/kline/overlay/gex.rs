@@ -931,7 +931,7 @@ fn draw_gex_heatmap_legend<X, Y>(
         0.0
     };
     let max_x = region.x + region.width - gutter - px(width + 4.0);
-    let x = (region.x + px(52.0)).min(max_x.max(region.x + px(8.0)));
+    let x = (region.x + px(8.0)).min(max_x.max(region.x + px(8.0)));
     let y = region.y + px(32.0);
     let pill = Path::rounded_rectangle(
         Point::new(x, y),
@@ -1033,7 +1033,7 @@ pub(crate) fn draw_gex_overlay_foreground<X, Y>(
     if let Some(proxy) = &snapshot.proxy {
         let region = ctx.viewport.region;
         let (label_x, label_y) = if legend_visible {
-            (52.0, 62.0)
+            (8.0, 62.0)
         } else {
             (8.0, 12.0)
         };

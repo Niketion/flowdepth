@@ -143,6 +143,10 @@ impl Chart for KlineChart {
         matches!(self.kind, KlineChartKind::Candles).then(|| self.drawing_overlay())
     }
 
+    fn left_rail(&'_ self) -> Option<Element<'_, Message>> {
+        matches!(self.kind, KlineChartKind::Candles).then(|| self.drawing_toolbar_rail())
+    }
+
     fn drawing_axis_labels(
         &self,
     ) -> (

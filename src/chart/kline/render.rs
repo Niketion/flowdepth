@@ -475,14 +475,7 @@ impl KlineChart {
         chart.cache.crosshair.draw(renderer, bounds_size, |frame| {
             let visible_region = chart.visible_region(bounds_size);
             let visible_range = chart.interval_range(&visible_region);
-            let ohlc_card_x = if matches!(self.kind, KlineChartKind::Candles)
-                && self.drawings.toolbar_position.x < 60.0
-                && self.drawings.toolbar_position.y < 48.0
-            {
-                52.0
-            } else {
-                8.0
-            };
+            let ohlc_card_x = 8.0;
 
             if let Some(cursor_position) = cursor.position_in(bounds) {
                 let (_, rounded_aggregation) = chart.draw_crosshair(

@@ -91,9 +91,6 @@ pub enum DrawingMessage {
     OpenDrawingSettings(u64),
     DeleteDrawing(u64),
     ToggleDrawingList,
-    ToolbarDragStarted(Point),
-    ToolbarDragged(Point),
-    ToolbarDragEnded,
     FloatingPanelDragged(Point),
     FloatingPanelDragEnded,
     DrawingListDragStarted(Point),
@@ -102,7 +99,6 @@ pub enum DrawingMessage {
     DeleteSelected,
     ToggleDrawingsVisibility,
     ClearAllDrawings,
-    ToggleToolbar,
 }
 
 pub trait Chart: PlotConstants + canvas::Program<Message> {
@@ -129,6 +125,10 @@ pub trait Chart: PlotConstants + canvas::Program<Message> {
     fn is_empty(&self) -> bool;
 
     fn plot_overlay(&'_ self) -> Option<Element<'_, Message>> {
+        None
+    }
+
+    fn left_rail(&'_ self) -> Option<Element<'_, Message>> {
         None
     }
 
@@ -662,7 +662,7 @@ pub fn view<'a, T: Chart>(
         }
     };
 
-    column![
+    let chart_body: Element<_> = column![
         content,
         rule::horizontal(1).style(style::chart_axis_separator),
         row![
@@ -676,8 +676,25 @@ pub fn view<'a, T: Chart>(
             buttons.width(y_labels_width).height(Length::Fixed(26.0))
         ]
     ]
-    .padding(padding::left(1).right(1).bottom(1))
-    .into()
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into();
+
+    if let Some(rail) = chart.left_rail() {
+        row![
+            rail,
+            rule::vertical(1).style(style::chart_axis_separator),
+            chart_body,
+        ]
+        .padding(padding::left(1).right(1).bottom(1))
+        .into()
+    } else {
+        container(chart_body)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(padding::left(1).right(1).bottom(1))
+            .into()
+    }
 }
 
 pub trait PlotConstants {
