@@ -83,7 +83,8 @@ impl SaveStateContext<'_> {
             self.settings.volume_size_unit,
             self.debug_terminal.enabled(),
             self.workspace.sidebar.cache_enabled(),
-        );
+        )
+        .with_favorite_drawing_tools(self.workspace.favorite_drawing_tools.clone());
 
         match data::save_saved_state_atomic(&state) {
             Ok(()) => {
@@ -631,6 +632,17 @@ pub(crate) fn handle_dashboard_message(
                     .active_dashboard_mut()
                     .theme_updated(main_window, &theme);
 
+                Task::none()
+            }
+            Some(dashboard::Event::ToggleFavoriteDrawingTool(tool)) => {
+                let _ = data::chart::kline::drawing::toggle_favorite_drawing_tool(
+                    &mut workspace.favorite_drawing_tools,
+                    tool,
+                );
+                let favorites = workspace.favorite_drawing_tools.clone();
+                for dashboard in workspace.layout_manager.iter_dashboards_mut() {
+                    dashboard.sync_favorite_drawing_tools(&favorites);
+                }
                 Task::none()
             }
             None => Task::none(),

@@ -1925,6 +1925,7 @@ mod tests {
             },
             save_state_enabled: false,
             theme: data::Theme::default(),
+            favorite_drawing_tools: Vec::new(),
         };
 
         let snapshot = |workspace: &crate::app::state::WorkspaceState| {

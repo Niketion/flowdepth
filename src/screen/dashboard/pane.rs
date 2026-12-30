@@ -36,6 +36,7 @@ pub enum Effect {
     SwitchFocusedPaneTicker(TickerInfo),
     FocusWidget(iced::widget::Id),
     ScrollNews(iced::widget::Id),
+    ToggleFavoriteDrawingTool(data::chart::kline::drawing::DrawingTool),
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -265,6 +266,20 @@ impl State {
 
     pub fn unique_id(&self) -> uuid::Uuid {
         self.id
+    }
+
+    pub fn sync_favorite_drawing_tools(
+        &mut self,
+        favorites: &[data::chart::kline::drawing::DrawingTool],
+    ) {
+        if let Content::Kline {
+            chart: Some(chart),
+            kind: data::chart::KlineChartKind::Candles,
+            ..
+        } = &mut self.content
+        {
+            chart.set_favorite_drawing_tools(favorites);
+        }
     }
 
     pub fn apply_synced_settings(

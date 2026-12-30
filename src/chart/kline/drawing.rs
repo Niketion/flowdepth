@@ -51,6 +51,9 @@ pub(super) enum Draft {
 
 pub(super) struct DrawingState {
     pub active_tool: DrawingTool,
+    pub favorite_tools: Vec<DrawingTool>,
+    pub open_category_menu: Option<DrawingToolCategory>,
+    pub category_recent_tools: [(DrawingToolCategory, DrawingTool); 4],
     pub drawings: Vec<Drawing>,
     pub selected: Option<u64>,
     pub draft: Option<Draft>,
@@ -71,6 +74,10 @@ impl Default for DrawingState {
     fn default() -> Self {
         Self {
             active_tool: DrawingTool::Select,
+            favorite_tools: Vec::new(),
+            open_category_menu: None,
+            category_recent_tools: DrawingToolCategory::ALL
+                .map(|category| (category, category.default_tool())),
             drawings: Vec::new(),
             selected: None,
             draft: None,
@@ -310,10 +317,32 @@ impl KlineChart {
         match message {
             DrawingMessage::ToolSelected(tool) => {
                 self.drawings.active_tool = *tool;
+                if let Some(category) = tool.category()
+                    && let Some((_, recent_tool)) = self
+                        .drawings
+                        .category_recent_tools
+                        .iter_mut()
+                        .find(|(candidate, _)| *candidate == category)
+                {
+                    *recent_tool = *tool;
+                }
+                self.drawings.open_category_menu = None;
                 self.drawings.draft = None;
                 self.drawings.selected = None;
                 self.drawings.settings_open = false;
                 self.drawings.horizontal_line_price_input = None;
+            }
+            DrawingMessage::ToggleCategoryMenu(category) => {
+                self.drawings.open_category_menu = match self.drawings.open_category_menu {
+                    Some(open) if open == *category => None,
+                    _ => Some(*category),
+                };
+            }
+            DrawingMessage::CloseCategoryMenu => {
+                self.drawings.open_category_menu = None;
+            }
+            DrawingMessage::ToggleFavoriteTool(tool) => {
+                let _ = toggle_favorite_drawing_tool(&mut self.drawings.favorite_tools, *tool);
             }
             DrawingMessage::PointerPressed(anchor, editor_position) => match self
                 .drawings
@@ -507,23 +536,28 @@ impl KlineChart {
                     self.normalize_fixed_range_drawings();
                 }
             }
-            DrawingMessage::CancelOrCommit => match self.drawings.draft.take() {
-                Some(Draft::Text { anchor, value }) if !value.trim().is_empty() => {
-                    self.commit(DrawingGeometry::Text {
-                        anchor,
-                        content: value,
-                    })
+            DrawingMessage::CancelOrCommit => {
+                if self.drawings.open_category_menu.is_some() {
+                    self.drawings.open_category_menu = None;
+                } else {
+                    match self.drawings.draft.take() {
+                        Some(Draft::Text { anchor, value }) if !value.trim().is_empty() => self
+                            .commit(DrawingGeometry::Text {
+                                anchor,
+                                content: value,
+                            }),
+                        Some(Draft::Moving { .. })
+                        | Some(Draft::Resizing { .. })
+                        | Some(Draft::TwoPoint { .. })
+                        | Some(Draft::Freehand { .. })
+                        | Some(Draft::Text { .. }) => {}
+                        None => {
+                            self.drawings.selected = None;
+                            self.drawings.settings_open = false;
+                        }
+                    }
                 }
-                Some(Draft::Moving { .. })
-                | Some(Draft::Resizing { .. })
-                | Some(Draft::TwoPoint { .. })
-                | Some(Draft::Freehand { .. })
-                | Some(Draft::Text { .. }) => {}
-                None => {
-                    self.drawings.selected = None;
-                    self.drawings.settings_open = false;
-                }
-            },
+            }
             DrawingMessage::TextChanged(value) => {
                 if let Some(Draft::Text {
                     value: draft_value, ..
@@ -1045,6 +1079,18 @@ impl KlineChart {
                     .into(),
             );
         }
+        if let Some(category) = self.drawings.open_category_menu {
+            layers.push(
+                mouse_area(
+                    container(space::horizontal())
+                        .width(Length::Fill)
+                        .height(Length::Fill),
+                )
+                .on_press(Message::Drawing(DrawingMessage::CloseCategoryMenu))
+                .into(),
+            );
+            layers.push(self.category_menu(category));
+        }
         if layers.is_empty() {
             return container(space::horizontal())
                 .width(Length::Fill)
@@ -1054,10 +1100,104 @@ impl KlineChart {
         iced::widget::stack(layers).into()
     }
 
+    fn category_menu(&self, category: DrawingToolCategory) -> Element<'_, Message> {
+        let mut rows =
+            column![text(category.label()).size(crate::style::text_size::BODY)].spacing(4);
+        for tool in category.tools() {
+            let tool = *tool;
+            let starred = self.drawings.favorite_tools.contains(&tool);
+            let is_selected = self.drawings.active_tool == tool;
+            let icon = svg(svg::Handle::from_memory(tool_asset(tool)))
+                .width(16)
+                .height(16)
+                .style(move |theme: &Theme, status| rail_icon_style(theme, status, is_selected));
+            let tool_button = button(
+                container(
+                    row![icon, text(tool.label()).size(crate::style::text_size::BODY)]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .align_x(Alignment::Start)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding(iced::padding::top(6).bottom(6).left(8).right(8))
+            .on_press(Message::Drawing(DrawingMessage::ToolSelected(tool)))
+            .style(move |theme, status| category_tool_button_style(theme, status, is_selected));
+            let star_icon = crate::style::icons::ui_icon_styled(
+                if starred {
+                    crate::style::icons::UiIcon::StarFilled
+                } else {
+                    crate::style::icons::UiIcon::Star
+                },
+                14,
+                move |theme| {
+                    let tokens = crate::style::UiTokens::from_theme(theme);
+                    if starred {
+                        tokens.accent
+                    } else {
+                        tokens.text_muted
+                    }
+                },
+            );
+            let star_button = button(
+                container(star_icon)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center),
+            )
+            .width(Length::Fixed(24.0))
+            .height(Length::Fixed(24.0))
+            .padding(0)
+            .on_press(Message::Drawing(DrawingMessage::ToggleFavoriteTool(tool)))
+            .style(|theme, status| crate::style::button::transparent(theme, status, false));
+            let star_button = crate::widget::tooltip_with_delay(
+                star_button,
+                Some(if starred {
+                    "Unpin from toolbar"
+                } else {
+                    "Pin to toolbar"
+                }),
+                iced::widget::tooltip::Position::Right,
+                crate::widget::DEFAULT_TOOLTIP_DELAY,
+            );
+            rows = rows.push(
+                row![tool_button, star_button]
+                    .spacing(4)
+                    .align_y(Alignment::Center),
+            );
+        }
+
+        container(opaque(
+            container(rows)
+                .style(crate::style::chart_modal)
+                .padding(8)
+                .width(Length::Fixed(224.0)),
+        ))
+        .padding(iced::padding::top(category_menu_top_offset(category)).left(6.0))
+        .align_x(Alignment::Start)
+        .align_y(Alignment::Start)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
+    }
+
+    fn category_recent_tool(&self, category: DrawingToolCategory) -> DrawingTool {
+        self.drawings
+            .category_recent_tools
+            .iter()
+            .find(|(candidate, _)| *candidate == category)
+            .map(|(_, tool)| *tool)
+            .unwrap_or_else(|| category.default_tool())
+    }
+
     pub(super) fn drawing_toolbar_rail(&self) -> Element<'_, Message> {
         let active_tool = self.drawings.active_tool;
         let visible = self.drawings.visible;
         let drawing_list_open = self.drawings.drawing_list_open;
+        let open_category_menu = self.drawings.open_category_menu;
 
         let mut items = column![].spacing(3.0).align_x(Alignment::Center);
         let tool_button = |tool: DrawingTool, label: &'static str| -> Element<'static, Message> {
@@ -1070,20 +1210,39 @@ impl KlineChart {
         };
 
         items = items
-            .push(tool_button(DrawingTool::Select, "Select"))
-            .push(rule::horizontal(1).style(crate::style::chart_axis_separator))
-            .push(tool_button(DrawingTool::TrendLine, "Trend line"))
-            .push(tool_button(DrawingTool::HorizontalLine, "Horizontal line"))
-            .push(tool_button(DrawingTool::VerticalLine, "Vertical line"))
-            .push(tool_button(DrawingTool::Rectangle, "Rectangle"))
-            .push(tool_button(DrawingTool::Fibonacci, "Fibonacci"))
-            .push(tool_button(
-                DrawingTool::FixedRangeVolumeProfile,
-                "Fixed range volume profile",
-            ))
-            .push(tool_button(DrawingTool::Pen, "Pen"))
-            .push(tool_button(DrawingTool::Text, "Text"))
+            .push(tool_button(DrawingTool::Select, "Select (Esc)"))
             .push(rule::horizontal(1).style(crate::style::chart_axis_separator));
+
+        for category in DrawingToolCategory::ALL {
+            let icon_tool = if active_tool.category() == Some(category) {
+                active_tool
+            } else {
+                self.category_recent_tool(category)
+            };
+            let emphasized =
+                open_category_menu == Some(category) || active_tool.category() == Some(category);
+            let button = rail_icon_button(
+                tool_asset(icon_tool),
+                emphasized,
+                Message::Drawing(DrawingMessage::ToggleCategoryMenu(category)),
+            );
+            items = items.push(crate::widget::tooltip_suppressed(
+                button,
+                Some(category.label()),
+                iced::widget::tooltip::Position::Right,
+                crate::widget::DEFAULT_TOOLTIP_DELAY,
+                open_category_menu == Some(category),
+            ));
+        }
+
+        if !self.drawings.favorite_tools.is_empty() {
+            items = items.push(rule::horizontal(1).style(crate::style::chart_axis_separator));
+            for tool in &self.drawings.favorite_tools {
+                items = items.push(tool_button(*tool, tool.label()));
+            }
+        }
+
+        items = items.push(rule::horizontal(1).style(crate::style::chart_axis_separator));
 
         if !self.drawings.drawings.is_empty() {
             items = items.push(rail_button(
@@ -1202,6 +1361,14 @@ impl KlineChart {
         self.drawings.selected = None;
         self.drawings.draft = None;
     }
+    pub fn set_favorite_drawing_tools(&mut self, favorites: &[DrawingTool]) {
+        self.drawings.favorite_tools = sanitize_favorite_drawing_tools(favorites.to_vec());
+    }
+
+    pub fn favorite_drawing_tools(&self) -> &[DrawingTool] {
+        &self.drawings.favorite_tools
+    }
+
     pub fn drawing_text_input_id(&self) -> Option<iced::widget::Id> {
         matches!(self.drawings.draft, Some(Draft::Text { .. }))
             .then(|| self.drawings.text_input_id.clone())
@@ -2087,9 +2254,8 @@ fn tool_asset(tool: DrawingTool) -> &'static [u8] {
     }
 }
 
-fn rail_button(
+fn rail_icon_button(
     icon: &'static [u8],
-    label: &'static str,
     is_active: bool,
     message: Message,
 ) -> Element<'static, Message> {
@@ -2097,7 +2263,7 @@ fn rail_button(
         .width(16)
         .height(16)
         .style(move |theme: &Theme, status| rail_icon_style(theme, status, is_active));
-    let btn = button(
+    button(
         container(icon)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -2108,14 +2274,64 @@ fn rail_button(
     .height(Length::Fixed(28.0))
     .padding(0)
     .on_press(message)
-    .style(move |theme, status| rail_button_style(theme, status, is_active));
+    .style(move |theme, status| rail_button_style(theme, status, is_active))
+    .into()
+}
 
+fn rail_button(
+    icon: &'static [u8],
+    label: &'static str,
+    is_active: bool,
+    message: Message,
+) -> Element<'static, Message> {
     crate::widget::tooltip_with_delay(
-        btn,
+        rail_icon_button(icon, is_active, message),
         Some(label),
         iced::widget::tooltip::Position::Right,
         crate::widget::DEFAULT_TOOLTIP_DELAY,
     )
+}
+
+fn category_tool_button_style(
+    theme: &Theme,
+    status: button::Status,
+    is_selected: bool,
+) -> button::Style {
+    let tokens = crate::style::UiTokens::from_theme(theme);
+    let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+
+    let (background, border_color) = if is_selected {
+        (Some(tokens.accent_subtle), tokens.accent)
+    } else if hovered {
+        (Some(tokens.hover_surface), Color::TRANSPARENT)
+    } else {
+        (None, Color::TRANSPARENT)
+    };
+
+    button::Style {
+        text_color: if is_selected {
+            tokens.accent
+        } else if hovered {
+            tokens.text_primary
+        } else {
+            tokens.text_secondary
+        },
+        background: background.map(|color| color.into()),
+        border: iced::Border {
+            radius: crate::style::radius::SM.into(),
+            width: 1.0,
+            color: border_color,
+        },
+        ..Default::default()
+    }
+}
+
+fn category_menu_top_offset(category: DrawingToolCategory) -> f32 {
+    let index = DrawingToolCategory::ALL
+        .iter()
+        .position(|candidate| *candidate == category)
+        .unwrap_or(0);
+    6.0 + 28.0 + 3.0 + 1.0 + 3.0 + index as f32 * (28.0 + 3.0)
 }
 
 fn drawing_list(chart: &KlineChart) -> Element<'_, Message> {
@@ -2621,5 +2837,124 @@ mod tests {
         style_object.remove("fixed_range_volume_profile");
         let restored_style: DrawingStyle = serde_json::from_value(legacy_style).unwrap();
         assert_eq!(restored_style, DrawingStyle::default());
+    }
+
+    #[test]
+    fn category_menu_toggle_and_close_preserve_active_tool() {
+        let mut chart = test_chart(data::chart::KlineChartKind::Candles);
+        assert!(chart.handle_drawing(&DrawingMessage::ToolSelected(DrawingTool::Rectangle)));
+        assert_eq!(chart.drawings.active_tool, DrawingTool::Rectangle);
+
+        assert!(chart.handle_drawing(&DrawingMessage::ToggleCategoryMenu(
+            DrawingToolCategory::Annotations
+        )));
+        assert_eq!(
+            chart.drawings.open_category_menu,
+            Some(DrawingToolCategory::Annotations)
+        );
+        assert_eq!(chart.drawings.active_tool, DrawingTool::Rectangle);
+
+        assert!(chart.handle_drawing(&DrawingMessage::ToggleCategoryMenu(
+            DrawingToolCategory::Annotations
+        )));
+        assert_eq!(chart.drawings.open_category_menu, None);
+        assert_eq!(chart.drawings.active_tool, DrawingTool::Rectangle);
+
+        assert!(chart.handle_drawing(&DrawingMessage::ToggleCategoryMenu(
+            DrawingToolCategory::LinesAndLevels
+        )));
+        assert!(chart.handle_drawing(&DrawingMessage::CloseCategoryMenu));
+        assert_eq!(chart.drawings.open_category_menu, None);
+        assert_eq!(chart.drawings.active_tool, DrawingTool::Rectangle);
+    }
+
+    #[test]
+    fn selecting_tool_from_category_updates_active_recent_and_closes_menu() {
+        let mut chart = test_chart(data::chart::KlineChartKind::Candles);
+        assert_eq!(
+            chart.category_recent_tool(DrawingToolCategory::LinesAndLevels),
+            DrawingToolCategory::LinesAndLevels.default_tool()
+        );
+        assert!(chart.handle_drawing(&DrawingMessage::ToggleCategoryMenu(
+            DrawingToolCategory::LinesAndLevels
+        )));
+        assert!(chart.handle_drawing(&DrawingMessage::ToolSelected(DrawingTool::VerticalLine)));
+        assert_eq!(chart.drawings.active_tool, DrawingTool::VerticalLine);
+        assert_eq!(
+            chart.category_recent_tool(DrawingToolCategory::LinesAndLevels),
+            DrawingTool::VerticalLine
+        );
+        assert_eq!(chart.drawings.open_category_menu, None);
+
+        assert!(chart.handle_drawing(&DrawingMessage::ToggleCategoryMenu(
+            DrawingToolCategory::LinesAndLevels
+        )));
+        assert!(chart.handle_drawing(&DrawingMessage::ToolSelected(DrawingTool::HorizontalLine)));
+        assert_eq!(chart.drawings.active_tool, DrawingTool::HorizontalLine);
+        assert_eq!(
+            chart.category_recent_tool(DrawingToolCategory::LinesAndLevels),
+            DrawingTool::HorizontalLine
+        );
+        assert_eq!(chart.drawings.open_category_menu, None);
+    }
+
+    #[test]
+    fn favorite_tool_toggles_pin_unpin_without_duplicates_or_state_changes() {
+        let mut chart = test_chart(data::chart::KlineChartKind::Candles);
+        chart.set_favorite_drawing_tools(&[
+            DrawingTool::Pen,
+            DrawingTool::Pen,
+            DrawingTool::Select,
+            DrawingTool::Rectangle,
+        ]);
+        assert_eq!(
+            chart.favorite_drawing_tools().to_vec(),
+            vec![DrawingTool::Pen, DrawingTool::Rectangle]
+        );
+        assert!(chart.handle_drawing(&DrawingMessage::ToolSelected(DrawingTool::Pen)));
+        assert!(chart.handle_drawing(&DrawingMessage::ToggleCategoryMenu(
+            DrawingToolCategory::Annotations
+        )));
+        assert!(chart.handle_drawing(&DrawingMessage::ToggleFavoriteTool(DrawingTool::Select)));
+        assert!(
+            !chart
+                .favorite_drawing_tools()
+                .contains(&DrawingTool::Select)
+        );
+        assert!(chart.handle_drawing(&DrawingMessage::ToggleFavoriteTool(DrawingTool::Pen)));
+        assert_eq!(
+            chart.favorite_drawing_tools().to_vec(),
+            vec![DrawingTool::Rectangle]
+        );
+        assert!(chart.handle_drawing(&DrawingMessage::ToggleFavoriteTool(DrawingTool::Rectangle)));
+        assert!(chart.favorite_drawing_tools().is_empty());
+        assert!(chart.handle_drawing(&DrawingMessage::ToggleFavoriteTool(DrawingTool::Text)));
+        assert_eq!(
+            chart.favorite_drawing_tools().to_vec(),
+            vec![DrawingTool::Text]
+        );
+        assert!(chart.handle_drawing(&DrawingMessage::ToggleFavoriteTool(DrawingTool::Text)));
+        assert!(chart.favorite_drawing_tools().is_empty());
+        assert_eq!(
+            chart.drawings.open_category_menu,
+            Some(DrawingToolCategory::Annotations)
+        );
+        assert_eq!(chart.drawings.active_tool, DrawingTool::Pen);
+    }
+
+    #[test]
+    fn cancel_or_commit_closes_category_menu_and_preserves_active_tool() {
+        let mut chart = test_chart(data::chart::KlineChartKind::Candles);
+        assert!(chart.handle_drawing(&DrawingMessage::ToolSelected(DrawingTool::TrendLine)));
+        assert!(chart.handle_drawing(&DrawingMessage::ToggleCategoryMenu(
+            DrawingToolCategory::ShapesAndRetracements
+        )));
+        assert_eq!(
+            chart.drawings.open_category_menu,
+            Some(DrawingToolCategory::ShapesAndRetracements)
+        );
+        assert!(chart.handle_drawing(&DrawingMessage::CancelOrCommit));
+        assert_eq!(chart.drawings.open_category_menu, None);
+        assert_eq!(chart.drawings.active_tool, DrawingTool::TrendLine);
     }
 }

@@ -92,6 +92,7 @@ pub(super) fn from_config(
         backfill: BackfillTracker::default(),
         market: crate::connector::market::MarketData::new(),
         trade_fetches: TradeFetchTracker::default(),
+        favorite_drawing_tools: Vec::new(),
     }
 }
 

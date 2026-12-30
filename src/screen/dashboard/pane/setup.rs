@@ -570,6 +570,7 @@ impl State {
                     let layout = chart.chart_layout();
                     let visual_config = chart.visual_config();
                     let drawings = chart.drawings();
+                    let favorite_drawing_tools = chart.favorite_drawing_tools().to_vec();
 
                     **chart = KlineChart::new(
                         layout,
@@ -583,6 +584,7 @@ impl State {
                         Some(visual_config),
                     );
                     chart.set_drawings(drawings);
+                    chart.set_favorite_drawing_tools(&favorite_drawing_tools);
                 }
             }
             Content::Comparison(chart) => {

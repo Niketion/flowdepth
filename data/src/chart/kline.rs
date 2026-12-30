@@ -97,6 +97,133 @@ pub mod drawing {
         FixedRangeVolumeProfile,
     }
 
+    impl DrawingTool {
+        pub const fn category(self) -> Option<DrawingToolCategory> {
+            match self {
+                Self::Select => None,
+                Self::TrendLine | Self::HorizontalLine | Self::VerticalLine => {
+                    Some(DrawingToolCategory::LinesAndLevels)
+                }
+                Self::Rectangle | Self::Fibonacci => {
+                    Some(DrawingToolCategory::ShapesAndRetracements)
+                }
+                Self::FixedRangeVolumeProfile => Some(DrawingToolCategory::VolumeAndRange),
+                Self::Pen | Self::Text => Some(DrawingToolCategory::Annotations),
+            }
+        }
+
+        pub const fn label(self) -> &'static str {
+            match self {
+                Self::Select => "Select",
+                Self::Pen => "Pen",
+                Self::HorizontalLine => "Horizontal Line",
+                Self::VerticalLine => "Vertical Line",
+                Self::Rectangle => "Rectangle",
+                Self::Fibonacci => "Fibonacci Retracement",
+                Self::TrendLine => "Trendline",
+                Self::Text => "Text",
+                Self::FixedRangeVolumeProfile => "Fixed Range Volume Profile",
+            }
+        }
+
+        pub const fn shortcut(self) -> Option<&'static str> {
+            match self {
+                Self::Select => Some("Esc"),
+                _ => None,
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum DrawingToolCategory {
+        LinesAndLevels,
+        ShapesAndRetracements,
+        VolumeAndRange,
+        Annotations,
+    }
+
+    impl DrawingToolCategory {
+        pub const ALL: [Self; 4] = [
+            Self::LinesAndLevels,
+            Self::ShapesAndRetracements,
+            Self::VolumeAndRange,
+            Self::Annotations,
+        ];
+
+        pub const fn label(self) -> &'static str {
+            match self {
+                Self::LinesAndLevels => "Lines & Levels",
+                Self::ShapesAndRetracements => "Shapes & Retracements",
+                Self::VolumeAndRange => "Volume & Range",
+                Self::Annotations => "Annotations",
+            }
+        }
+
+        pub const fn tools(self) -> &'static [DrawingTool] {
+            match self {
+                Self::LinesAndLevels => &[
+                    DrawingTool::TrendLine,
+                    DrawingTool::HorizontalLine,
+                    DrawingTool::VerticalLine,
+                ],
+                Self::ShapesAndRetracements => &[DrawingTool::Rectangle, DrawingTool::Fibonacci],
+                Self::VolumeAndRange => &[DrawingTool::FixedRangeVolumeProfile],
+                Self::Annotations => &[DrawingTool::Pen, DrawingTool::Text],
+            }
+        }
+
+        pub const fn default_tool(self) -> DrawingTool {
+            match self {
+                Self::LinesAndLevels => DrawingTool::TrendLine,
+                Self::ShapesAndRetracements => DrawingTool::Rectangle,
+                Self::VolumeAndRange => DrawingTool::FixedRangeVolumeProfile,
+                Self::Annotations => DrawingTool::Pen,
+            }
+        }
+
+        pub const fn contains(self, tool: DrawingTool) -> bool {
+            matches!(
+                (self, tool),
+                (
+                    Self::LinesAndLevels,
+                    DrawingTool::TrendLine
+                        | DrawingTool::HorizontalLine
+                        | DrawingTool::VerticalLine
+                ) | (
+                    Self::ShapesAndRetracements,
+                    DrawingTool::Rectangle | DrawingTool::Fibonacci
+                ) | (Self::VolumeAndRange, DrawingTool::FixedRangeVolumeProfile)
+                    | (Self::Annotations, DrawingTool::Pen | DrawingTool::Text)
+            )
+        }
+    }
+
+    pub fn sanitize_favorite_drawing_tools(tools: Vec<DrawingTool>) -> Vec<DrawingTool> {
+        let mut sanitized = Vec::with_capacity(tools.len());
+        for tool in tools {
+            if tool != DrawingTool::Select && !sanitized.contains(&tool) {
+                sanitized.push(tool);
+            }
+        }
+        sanitized
+    }
+
+    pub fn toggle_favorite_drawing_tool(
+        favorites: &mut Vec<DrawingTool>,
+        tool: DrawingTool,
+    ) -> bool {
+        if tool == DrawingTool::Select {
+            return false;
+        }
+        if favorites.contains(&tool) {
+            favorites.retain(|favorite| *favorite != tool);
+            false
+        } else {
+            favorites.push(tool);
+            true
+        }
+    }
+
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
     pub enum DrawingX {
         Time(UnixMs),

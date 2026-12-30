@@ -951,3 +951,70 @@ fn atomic_save_creates_final_file_and_rolling_backup() {
     );
     assert!(!path.with_extension("json.tmp").exists());
 }
+
+#[test]
+fn legacy_saved_state_without_favorite_drawing_tools_loads_empty_favorites() {
+    let path = temp_state_path("saved-state.json");
+    let mut value = serde_json::to_value(valid_state()).unwrap();
+    value
+        .as_object_mut()
+        .unwrap()
+        .remove("favorite_drawing_tools");
+    std::fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+
+    match load_saved_state_from_path(&path) {
+        StateLoadOutcome::Loaded(state) => {
+            assert!(state.favorite_drawing_tools.is_empty());
+        }
+        _ => panic!("unexpected outcome"),
+    }
+}
+
+#[test]
+fn favorite_drawing_tools_round_trip_and_sanitize() {
+    use crate::chart::kline::drawing::DrawingTool;
+
+    let path = temp_state_path("saved-state.json");
+    let state = valid_state().with_favorite_drawing_tools(vec![
+        DrawingTool::TrendLine,
+        DrawingTool::Rectangle,
+        DrawingTool::TrendLine,
+        DrawingTool::Select,
+    ]);
+    assert_eq!(
+        state.favorite_drawing_tools,
+        vec![DrawingTool::TrendLine, DrawingTool::Rectangle]
+    );
+
+    write_json_to_file_atomic_at(&serde_json::to_string(&state).unwrap(), &path).unwrap();
+    match load_saved_state_from_path(&path) {
+        StateLoadOutcome::Loaded(loaded) => {
+            assert_eq!(
+                loaded.favorite_drawing_tools,
+                vec![DrawingTool::TrendLine, DrawingTool::Rectangle]
+            );
+        }
+        _ => panic!("unexpected outcome"),
+    }
+
+    let mut value = serde_json::to_value(valid_state()).unwrap();
+    value["favorite_drawing_tools"] =
+        serde_json::json!(["Pen", "Pen", "Select", "RemovedTool", "Fibonacci"]);
+    std::fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+    match load_saved_state_from_path(&path) {
+        StateLoadOutcome::Recovered {
+            state, warnings, ..
+        } => {
+            assert_eq!(
+                state.favorite_drawing_tools,
+                vec![DrawingTool::Pen, DrawingTool::Fibonacci]
+            );
+            assert!(
+                warnings
+                    .iter()
+                    .any(|warning| warning.contains("favorite drawing tool"))
+            );
+        }
+        _ => panic!("unexpected outcome"),
+    }
+}

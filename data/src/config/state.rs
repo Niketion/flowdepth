@@ -31,6 +31,8 @@ pub struct State {
     pub size_in_quote_ccy: exchange::SizeUnit,
     pub debug_terminal_enabled: bool,
     pub cache_market_metadata: bool,
+    #[serde(default)]
+    pub favorite_drawing_tools: Vec<crate::chart::kline::drawing::DrawingTool>,
 }
 
 impl Default for State {
@@ -48,6 +50,7 @@ impl Default for State {
             size_in_quote_ccy: exchange::SizeUnit::Base,
             debug_terminal_enabled: false,
             cache_market_metadata: false,
+            favorite_drawing_tools: Vec::new(),
         }
     }
 }
@@ -79,6 +82,16 @@ impl State {
             size_in_quote_ccy: volume_size_unit,
             debug_terminal_enabled,
             cache_market_metadata,
+            favorite_drawing_tools: Vec::new(),
         }
+    }
+
+    pub fn with_favorite_drawing_tools(
+        mut self,
+        tools: Vec<crate::chart::kline::drawing::DrawingTool>,
+    ) -> Self {
+        self.favorite_drawing_tools =
+            crate::chart::kline::drawing::sanitize_favorite_drawing_tools(tools);
+        self
     }
 }

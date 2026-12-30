@@ -65,6 +65,9 @@ pub enum Message {
 #[derive(Debug, Clone)]
 pub enum DrawingMessage {
     ToolSelected(data::chart::kline::drawing::DrawingTool),
+    ToggleCategoryMenu(data::chart::kline::drawing::DrawingToolCategory),
+    CloseCategoryMenu,
+    ToggleFavoriteTool(data::chart::kline::drawing::DrawingTool),
     PointerPressed(data::chart::kline::drawing::DrawingAnchor, Point),
     PointerMoved(data::chart::kline::drawing::DrawingAnchor, Point),
     PointerReleased(data::chart::kline::drawing::DrawingAnchor),

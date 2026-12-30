@@ -33,6 +33,10 @@ pub(super) fn migrate_saved_state_value(value: &mut serde_json::Value) -> Migrat
         sanitize_sidebar_value(sidebar, &mut report.warnings);
     }
 
+    if let Some(favorites) = root.get_mut("favorite_drawing_tools") {
+        sanitize_favorite_drawing_tools_value(favorites, &mut report.warnings);
+    }
+
     report
 }
 
@@ -68,6 +72,10 @@ pub(super) fn sanitize_state(state: &mut State, warnings: &mut Vec<String>) {
             clear_legacy_link_group(pane);
         }
     }
+
+    state.favorite_drawing_tools = crate::chart::kline::drawing::sanitize_favorite_drawing_tools(
+        std::mem::take(&mut state.favorite_drawing_tools),
+    );
 
     sanitize_main_window(state, warnings);
 }
@@ -505,6 +513,37 @@ fn sanitize_sidebar_value(value: &mut serde_json::Value, warnings: &mut Vec<Stri
             .expect("default ticker table settings should serialize");
         warnings.push("ticker table settings were incompatible; reset to defaults".to_string());
     }
+}
+
+fn sanitize_favorite_drawing_tools_value(
+    value: &mut serde_json::Value,
+    warnings: &mut Vec<String>,
+) {
+    use crate::chart::kline::drawing::{DrawingTool, sanitize_favorite_drawing_tools};
+
+    let Some(entries) = value.as_array() else {
+        *value = serde_json::json!([]);
+        warnings.push("favorite drawing tool list was invalid; reset to empty".to_string());
+        return;
+    };
+
+    let mut tools = Vec::with_capacity(entries.len());
+    let mut dropped_unknown = false;
+    for entry in entries {
+        match serde_json::from_value::<DrawingTool>(entry.clone()) {
+            Ok(tool) => tools.push(tool),
+            Err(_) => dropped_unknown = true,
+        }
+    }
+    if dropped_unknown {
+        warnings.push("dropped unknown favorite drawing tool".to_string());
+    }
+
+    let sanitized = sanitize_favorite_drawing_tools(tools);
+    if sanitized.len() < entries.len() && !dropped_unknown {
+        warnings.push("removed pinned or duplicate favorite drawing tools".to_string());
+    }
+    *value = serde_json::json!(sanitized);
 }
 
 fn sanitize_streams(value: Option<&mut serde_json::Value>, warnings: &mut Vec<String>) {

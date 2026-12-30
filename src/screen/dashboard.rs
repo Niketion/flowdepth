@@ -112,6 +112,7 @@ pub struct Dashboard {
     backfill: BackfillTracker,
     pub(crate) market: crate::connector::market::MarketData,
     trade_fetches: TradeFetchTracker,
+    favorite_drawing_tools: Vec<data::chart::kline::drawing::DrawingTool>,
 }
 
 #[derive(Debug, Clone)]
@@ -122,6 +123,7 @@ pub enum Event {
         streams: Vec<PersistStreamKind>,
     },
     RequestPalette,
+    ToggleFavoriteDrawingTool(data::chart::kline::drawing::DrawingTool),
 }
 
 impl Dashboard {
@@ -144,6 +146,23 @@ impl Dashboard {
         if gex::sync_gex(&mut self.panes, &mut self.popout, coordinator, now) {
             self.invalidate_stream_cache();
             self.rebuild_stream_index();
+        }
+    }
+
+    pub fn sync_favorite_drawing_tools(
+        &mut self,
+        favorites: &[data::chart::kline::drawing::DrawingTool],
+    ) {
+        self.favorite_drawing_tools =
+            data::chart::kline::drawing::sanitize_favorite_drawing_tools(favorites.to_vec());
+        let favorites = self.favorite_drawing_tools.clone();
+        for (_, state) in self.panes.iter_mut() {
+            state.sync_favorite_drawing_tools(&favorites);
+        }
+        for (panes, _) in self.popout.values_mut() {
+            for (_, state) in panes.iter_mut() {
+                state.sync_favorite_drawing_tools(&favorites);
+            }
         }
     }
 
@@ -544,7 +563,7 @@ impl Dashboard {
                 );
             }
             pane::Message::PaneEvent(pane, local) => {
-                let task = self.handle_pane_event(
+                let (task, event) = self.handle_pane_event(
                     handles,
                     data_sources,
                     main_window,
@@ -553,7 +572,7 @@ impl Dashboard {
                     pane,
                     local,
                 );
-                return (task, None);
+                return (task, event);
             }
         }
 
@@ -569,7 +588,7 @@ impl Dashboard {
         window: window::Id,
         pane: pane_grid::Pane,
         local: pane::Event,
-    ) -> Task<Message> {
+    ) -> (Task<Message>, Option<Event>) {
         if matches!(&local, pane::Event::ShowModal(_)) {
             self.focus = Some((window, pane));
             for (other_window, other_pane, state) in self.iter_all_panes_mut(main_window.id) {
@@ -596,6 +615,7 @@ impl Dashboard {
         }
         let dispatch_cursor = self.market.store().live_trade_cursor();
         let mut pending_trade_fetches = Vec::new();
+        let mut pending_event = None;
         if let Some(state) = self.get_mut_pane(main_window.id, window, pane) {
             let effect = state.update(local);
             let task = match effect {
@@ -618,6 +638,10 @@ impl Dashboard {
                     iced::widget::scrollable::RelativeOffset { x: 0.0, y: 0.0 },
                 ),
                 Some(pane::Effect::FocusWidget(id)) => iced::widget::operation::focus(id),
+                Some(pane::Effect::ToggleFavoriteDrawingTool(tool)) => {
+                    pending_event = Some(Event::ToggleFavoriteDrawingTool(tool));
+                    Task::none()
+                }
             };
             self.trade_fetches.extend(pending_trade_fetches);
             let streams_changed = self.sync_pane_stream_index(main_window.id, window, pane);
@@ -625,9 +649,9 @@ impl Dashboard {
                 let _ = self.refresh_streams(main_window.id);
             }
             self.invalidate_gex_consumers_cache();
-            return task;
+            return (task, pending_event);
         }
-        Task::none()
+        (Task::none(), None)
     }
 
     fn popout_pane(
@@ -984,6 +1008,7 @@ impl Dashboard {
 
         let synced =
             self.borrow_synced_settings(main_window, content_kind, Some((window, selected_pane)));
+        let favorite_drawing_tools = self.favorite_drawing_tools.clone();
 
         let Some(state) = self.get_mut_pane(main_window, window, selected_pane) else {
             return Task::none();
@@ -999,6 +1024,7 @@ impl Dashboard {
 
         let pane_id = state.unique_id();
         let streams = state.set_content_and_streams(vec![ticker_info], content_kind);
+        state.sync_favorite_drawing_tools(&favorite_drawing_tools);
 
         // Apply synced configs now that content is initialized
         if let Some((_, studies, clusters)) = &synced {
@@ -1053,6 +1079,7 @@ impl Dashboard {
         // (mirrors what the manual "Sync all" button does)
         let synced =
             self.borrow_synced_settings(main_window, content_kind, Some((window, selected_pane)));
+        let favorite_drawing_tools = self.favorite_drawing_tools.clone();
 
         let Some(state) = self.get_mut_pane(main_window, window, selected_pane) else {
             return Task::done(Message::Notification(Toast::warn(
@@ -1069,6 +1096,7 @@ impl Dashboard {
         }
 
         let streams = state.set_content_and_streams(vec![ticker_info], content_kind);
+        state.sync_favorite_drawing_tools(&favorite_drawing_tools);
 
         if let Some((_, studies, clusters)) = &synced {
             state.apply_synced_settings(studies, clusters);
@@ -1449,6 +1477,7 @@ impl Dashboard {
         let mut pending_trade_fetches = Vec::new();
 
         let mut streams_changed = false;
+        let favorite_drawing_tools = self.favorite_drawing_tools.clone();
         let mut tick_state = |state: &mut pane::State| match state.tick(now) {
             Some(pane::Action::Chart(action)) => match action {
                 chart::Action::ErrorOccurred(err) => {
@@ -1479,10 +1508,12 @@ impl Dashboard {
             Some(pane::Action::ResolveContent) => match state.stream_pair_kind() {
                 Some(StreamPairKind::MultiSource(tickers)) => {
                     state.set_content_and_streams(tickers, state.content.kind());
+                    state.sync_favorite_drawing_tools(&favorite_drawing_tools);
                     streams_changed = true;
                 }
                 Some(StreamPairKind::SingleSource(ticker)) => {
                     state.set_content_and_streams(vec![ticker], state.content.kind());
+                    state.sync_favorite_drawing_tools(&favorite_drawing_tools);
                     streams_changed = true;
                 }
                 None => {}

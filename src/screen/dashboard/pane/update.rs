@@ -139,6 +139,11 @@ impl State {
                         }
                         return Some(Effect::RefreshStreams);
                     }
+                    if let chart::DrawingMessage::ToggleFavoriteTool(tool) = drawing
+                        && matches!(c.kind(), data::chart::KlineChartKind::Candles)
+                    {
+                        return Some(Effect::ToggleFavoriteDrawingTool(*tool));
+                    }
                     let focus_id = if matches!(drawing, chart::DrawingMessage::PointerPressed(_, _))
                     {
                         c.drawing_text_input_id()

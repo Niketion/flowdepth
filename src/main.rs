@@ -543,6 +543,10 @@ impl Flowsurface {
                 sidebar,
                 save_state_enabled,
                 theme: saved_state.theme,
+                favorite_drawing_tools:
+                    data::chart::kline::drawing::sanitize_favorite_drawing_tools(
+                        saved_state.favorite_drawing_tools,
+                    ),
             },
             market: app::state::MarketServices {
                 data_sources,
@@ -612,6 +616,11 @@ impl Flowsurface {
         if state.workspace.layout_manager.layouts.is_empty() {
             log::error!("No layouts available after loading state; creating a default layout");
             state.workspace.layout_manager = LayoutManager::new();
+        }
+
+        let favorite_drawing_tools = state.workspace.favorite_drawing_tools.clone();
+        for dashboard in state.workspace.layout_manager.iter_dashboards_mut() {
+            dashboard.sync_favorite_drawing_tools(&favorite_drawing_tools);
         }
 
         let active_layout_id = state

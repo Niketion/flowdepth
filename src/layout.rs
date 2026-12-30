@@ -49,6 +49,7 @@ pub struct SavedState {
     pub network: data::Network,
     pub debug_terminal_enabled: bool,
     pub cache_market_metadata: bool,
+    pub favorite_drawing_tools: Vec<data::chart::kline::drawing::DrawingTool>,
 }
 
 pub enum SavedStateLoadOutcome {
@@ -100,6 +101,7 @@ impl Default for SavedState {
             network: data::Network::default(),
             debug_terminal_enabled: false,
             cache_market_metadata: false,
+            favorite_drawing_tools: Vec::new(),
         }
     }
 }
@@ -798,6 +800,7 @@ fn saved_state_from_config(state: data::State) -> SavedState {
         network,
         debug_terminal_enabled: state.debug_terminal_enabled,
         cache_market_metadata: state.cache_market_metadata,
+        favorite_drawing_tools: state.favorite_drawing_tools,
     }
 }
 

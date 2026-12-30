@@ -46,6 +46,7 @@ pub(crate) struct WorkspaceState {
     pub(crate) sidebar: Sidebar,
     pub(crate) save_state_enabled: bool,
     pub(crate) theme: data::Theme,
+    pub(crate) favorite_drawing_tools: Vec<data::chart::kline::drawing::DrawingTool>,
 }
 
 pub(crate) struct MarketServices {
@@ -110,6 +111,11 @@ impl WorkspaceState {
         if let Err(err) = self.layout_manager.set_active_layout(layout_uid) {
             log::error!("Failed to set active layout: {}", err);
             return Task::none();
+        }
+
+        let favorites = self.favorite_drawing_tools.clone();
+        if let Some(layout) = self.layout_manager.get_mut(layout_uid) {
+            layout.dashboard.sync_favorite_drawing_tools(&favorites);
         }
 
         self.layout_manager
