@@ -22,6 +22,7 @@ mod screen;
 mod style;
 #[cfg(test)]
 mod ui_verification;
+pub mod update;
 mod version;
 mod widget;
 mod window;
