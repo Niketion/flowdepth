@@ -154,12 +154,8 @@ fn heatmap_pane(market: &MarketBundle) -> pane::State {
         layout: ViewConfig::default(),
         studies: Vec::new(),
     };
-    let mut state = pane::State::from_config(
-        content,
-        Vec::new(),
-        data::layout::pane::Settings::default(),
-        None,
-    );
+    let mut state =
+        pane::State::from_config(content, Vec::new(), data::layout::pane::Settings::default());
     state.streams = ResolvedStream::Ready(vec![market.depth_stream, market.trade_stream_original]);
     state
 }
@@ -184,12 +180,8 @@ fn kline_pane(market: &MarketBundle) -> pane::State {
         kind: KlineChartKind::Candles,
         drawings: Vec::new(),
     };
-    let mut state = pane::State::from_config(
-        content,
-        Vec::new(),
-        data::layout::pane::Settings::default(),
-        None,
-    );
+    let mut state =
+        pane::State::from_config(content, Vec::new(), data::layout::pane::Settings::default());
     state.streams = ResolvedStream::Ready(vec![market.kline_stream, market.trade_stream_original]);
     state
 }
@@ -814,12 +806,8 @@ fn shader_heatmap_pane(market: &MarketBundle) -> pane::State {
         indicators: Vec::new(),
         studies: Vec::new(),
     };
-    let mut state = pane::State::from_config(
-        content,
-        Vec::new(),
-        data::layout::pane::Settings::default(),
-        None,
-    );
+    let mut state =
+        pane::State::from_config(content, Vec::new(), data::layout::pane::Settings::default());
     state.streams = ResolvedStream::Ready(vec![market.depth_stream, market.trade_stream_original]);
     state
 }

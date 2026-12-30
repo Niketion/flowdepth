@@ -841,6 +841,102 @@ fn invalid_json_is_corrupt_and_backed_up_without_overwrite() {
 }
 
 #[test]
+fn legacy_link_group_values_deserialize_and_sanitize_to_none() {
+    let groups = ["A", "B", "C", "D", "E", "F", "G", "H", "I"];
+    for group in groups {
+        let pane: crate::Pane = serde_json::from_value(serde_json::json!({
+            "Starter": { "link_group": group }
+        }))
+        .unwrap_or_else(|err| panic!("legacy link_group {group} must deserialize: {err}"));
+        let crate::Pane::Starter {
+            link_group: Some(parsed),
+        } = pane
+        else {
+            panic!("legacy link_group {group} must deserialize into a LinkGroup");
+        };
+        assert_eq!(
+            serde_json::to_value(parsed).unwrap(),
+            serde_json::json!(group)
+        );
+    }
+
+    let symbols = [
+        "BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "BNBUSDT", "DOGEUSDT", "AVAXUSDT", "LINKUSDT",
+        "ADAUSDT",
+    ];
+    let popout = groups
+        .iter()
+        .copied()
+        .zip(symbols)
+        .map(|(group, symbol)| {
+            serde_json::json!([
+                {
+                    "KlineChart": {
+                        "layout": { "splits": [], "autoscale": null },
+                        "kind": "Candles",
+                        "drawings": [],
+                        "stream_type": [
+                            { "Kline": { "ticker": format!("BinanceLinear:{symbol}"), "timeframe": "M15" } }
+                        ],
+                        "settings": { "selected_basis": { "Time": "M15" } },
+                        "indicators": ["Volume"],
+                        "link_group": group
+                    }
+                },
+                { "width": 800.0, "height": 600.0, "pos_x": 0.0, "pos_y": 0.0 }
+            ])
+        })
+        .collect::<Vec<_>>();
+    let path = temp_state_path("saved-state.json");
+    let value = serde_json::json!({
+        "saved_state_version": CURRENT_SAVED_STATE_VERSION,
+        "layout_manager": {
+            "layouts": [{
+                "name": "Legacy Link Groups",
+                "dashboard": {
+                    "pane": { "Starter": {} },
+                    "popout": popout
+                }
+            }],
+            "active_layout": "Legacy Link Groups"
+        }
+    });
+    std::fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+
+    let StateLoadOutcome::Loaded(state) = load_saved_state_from_path(&path) else {
+        panic!("legacy link_group saved state must load cleanly");
+    };
+    let dashboard = &state.layout_manager.layouts[0].dashboard;
+    assert_eq!(dashboard.popout.len(), groups.len());
+    for (index, (pane, window)) in dashboard.popout.iter().enumerate() {
+        assert_eq!(window.width, 800.0);
+        let crate::Pane::KlineChart {
+            stream_type,
+            settings,
+            indicators,
+            link_group,
+            ..
+        } = pane
+        else {
+            panic!("legacy pane {} must be preserved", groups[index]);
+        };
+        assert!(
+            link_group.is_none(),
+            "legacy link_group {} must be cleared",
+            groups[index]
+        );
+        assert!(settings.selected_basis.is_some());
+        assert_eq!(indicators.len(), 1);
+        assert!(indicators.contains(&crate::chart::indicator::KlineIndicator::Volume));
+        let crate::stream::PersistStreamKind::Kline { ticker, timeframe } = &stream_type[0] else {
+            panic!("legacy kline stream must be preserved");
+        };
+        assert_eq!(ticker.to_string(), symbols[index]);
+        assert_eq!(*timeframe, exchange::Timeframe::M15);
+    }
+}
+
+#[test]
 fn atomic_save_creates_final_file_and_rolling_backup() {
     let path = temp_state_path("saved-state.json");
     std::fs::write(&path, "previous").unwrap();

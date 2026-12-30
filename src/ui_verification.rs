@@ -1,5 +1,5 @@
 //! Deterministic UI/UX integration checks: legacy saved-state compatibility,
-//! linked market isolation, and cross-resolution view construction.
+//! independent-pane market isolation, and cross-resolution view construction.
 
 use crate::{
     connector::{ResolvedStream, fetcher::InfoKind},
@@ -28,7 +28,7 @@ use data::{
 };
 use exchange::{
     Ticker, TickerInfo, TickerStats, Timeframe,
-    adapter::{AdapterHandles, Exchange, Venue},
+    adapter::{AdapterHandles, Exchange, StreamKind, Venue},
     unit::{Price, Qty},
 };
 use iced::{
@@ -159,6 +159,10 @@ fn legacy_heatmap_config() -> Value {
 }
 
 fn legacy_kline_pane() -> Value {
+    legacy_kline_pane_with_group("A")
+}
+
+fn legacy_kline_pane_with_group(link_group: &str) -> Value {
     json!({
         "KlineChart": {
             "layout": { "splits": [0.8], "autoscale": "FitToVisible" },
@@ -178,7 +182,7 @@ fn legacy_kline_pane() -> Value {
                 }
             },
             "indicators": ["Volume", "GexLevels"],
-            "link_group": "A"
+            "link_group": link_group
         }
     })
 }
@@ -249,7 +253,7 @@ fn legacy_comparison_pane() -> Value {
                 { "Kline": { "ticker": "BinanceLinear:ETHUSDT", "timeframe": "M15" } }
             ],
             "settings": {},
-            "link_group": "I"
+            "link_group": "E"
         }
     })
 }
@@ -274,7 +278,7 @@ fn legacy_time_and_sales_pane() -> Value {
                 { "Trades": { "ticker": "BinanceLinear:SOLUSDT" } }
             ],
             "settings": {},
-            "link_group": null
+            "link_group": "G"
         }
     })
 }
@@ -317,13 +321,25 @@ fn legacy_saved_state_payload(selected_theme: Value, custom_theme: Option<Value>
         ),
     );
 
+    let popout_pane_h = legacy_kline_pane_with_group("H");
+    let popout_pane_i = legacy_kline_pane_with_group("I");
+    let popout = vec![
+        json!([
+            popout_pane_h,
+            { "width": 800.0, "height": 600.0, "pos_x": 0.0, "pos_y": 0.0 }
+        ]),
+        json!([
+            popout_pane_i,
+            { "width": 800.0, "height": 600.0, "pos_x": 0.0, "pos_y": 0.0 }
+        ]),
+    ];
     let mut payload = json!({
         "saved_state_version": 1,
         "layout_manager": {
             "layouts": [
                 {
                     "name": "Legacy M14",
-                    "dashboard": { "pane": pane, "popout": [] }
+                    "dashboard": { "pane": pane, "popout": popout }
                 }
             ],
             "active_layout": "Legacy M14"
@@ -403,8 +419,35 @@ fn pane_link_group(pane: &data::Pane) -> Option<LinkGroup> {
     }
 }
 
+fn pane_stream_tickers(pane: &data::Pane) -> Vec<Ticker> {
+    let streams = match pane {
+        data::Pane::KlineChart { stream_type, .. }
+        | data::Pane::ShaderHeatmap { stream_type, .. }
+        | data::Pane::HeatmapChart { stream_type, .. }
+        | data::Pane::ComparisonChart { stream_type, .. }
+        | data::Pane::TimeAndSales { stream_type, .. }
+        | data::Pane::Ladder { stream_type, .. } => stream_type,
+        _ => return Vec::new(),
+    };
+    streams.iter().map(PersistStreamKind::ticker).collect()
+}
+
 #[test]
 fn legacy_saved_state_v1_preserves_themes_classic_gex_and_heatmap_defaults() {
+    for group in ["A", "B", "C", "D", "E", "F", "G", "H", "I"] {
+        let pane: data::Pane = serde_json::from_value(json!({
+            "Starter": { "link_group": group }
+        }))
+        .unwrap_or_else(|err| panic!("legacy link_group {group} must deserialize: {err}"));
+        let data::Pane::Starter {
+            link_group: Some(parsed),
+        } = pane
+        else {
+            panic!("legacy link_group {group} must deserialize into a LinkGroup");
+        };
+        assert_eq!(serde_json::to_value(parsed).unwrap(), json!(group));
+    }
+
     let legacy_palette =
         serde_json::to_value(Theme::Dark.seed()).expect("legacy palette serializes");
     let custom_json = json!({ "name": "custom", "palette": legacy_palette });
@@ -520,21 +563,68 @@ fn legacy_saved_state_v1_preserves_themes_classic_gex_and_heatmap_defaults() {
         ]
     );
 
-    for (kind, expected_group) in [
-        ("KlineChart", Some(LinkGroup::A)),
-        ("ShaderHeatmap", Some(LinkGroup::B)),
-        ("HeatmapChart", Some(LinkGroup::C)),
-        ("GexChart", Some(LinkGroup::D)),
-        ("ComparisonChart", Some(LinkGroup::I)),
-        ("Ladder", Some(LinkGroup::F)),
-        ("TimeAndSales", None),
-        ("NewsTracker", None),
+    for kind in [
+        "KlineChart",
+        "ShaderHeatmap",
+        "HeatmapChart",
+        "GexChart",
+        "ComparisonChart",
+        "Ladder",
+        "TimeAndSales",
+        "NewsTracker",
     ] {
         let pane = leaves
             .iter()
             .find(|pane| pane_kind(pane) == kind)
             .expect("legacy pane kind must survive load");
-        assert_eq!(pane_link_group(pane), expected_group, "{kind} link group");
+        assert!(
+            pane_link_group(pane).is_none(),
+            "{kind} obsolete link group must be cleared"
+        );
+    }
+
+    for (kind, expected_ticker) in [
+        ("KlineChart", market_info("BTCUSDT").ticker),
+        ("ShaderHeatmap", market_info("BTCUSDT").ticker),
+        ("HeatmapChart", market_info("BTCUSDT").ticker),
+        ("ComparisonChart", market_info("ETHUSDT").ticker),
+        ("Ladder", market_info("SOLUSDT").ticker),
+        ("TimeAndSales", market_info("SOLUSDT").ticker),
+    ] {
+        let pane = leaves
+            .iter()
+            .find(|pane| pane_kind(pane) == kind)
+            .expect("legacy pane kind must survive load");
+        let markets = pane_stream_tickers(pane);
+        assert!(
+            !markets.is_empty(),
+            "{kind} must preserve its market stream"
+        );
+        assert!(
+            markets.iter().all(|ticker| *ticker == expected_ticker),
+            "{kind} market selection must be preserved"
+        );
+    }
+    let data::Pane::GexChart { underlying, .. } = leaves
+        .iter()
+        .find(|pane| pane_kind(pane) == "GexChart")
+        .copied()
+        .expect("GexChart pane")
+    else {
+        panic!("expected GexChart pane");
+    };
+    assert_eq!(*underlying, exchange::options::OptionsUnderlying::Btc);
+    assert_eq!(layout.dashboard.popout.len(), 2);
+    for (pane, _) in &layout.dashboard.popout {
+        assert_eq!(pane_kind(pane), "KlineChart");
+        assert!(
+            pane_link_group(pane).is_none(),
+            "popout obsolete link group must be cleared"
+        );
+        assert_eq!(
+            pane_stream_tickers(pane),
+            vec![market_info("BTCUSDT").ticker]
+        );
     }
 
     let data::Pane::KlineChart {
@@ -563,10 +653,7 @@ fn legacy_saved_state_v1_preserves_themes_classic_gex_and_heatmap_defaults() {
     assert_eq!(levels.heatmap_intensity, 1.0);
     assert!(levels.show_heatmap_legend);
 
-    for (kind, expected_group) in [
-        ("ShaderHeatmap", Some(LinkGroup::B)),
-        ("HeatmapChart", Some(LinkGroup::C)),
-    ] {
+    for kind in ["ShaderHeatmap", "HeatmapChart"] {
         let (settings, link_group) = leaves
             .iter()
             .find_map(|pane| match pane {
@@ -583,7 +670,10 @@ fn legacy_saved_state_v1_preserves_themes_classic_gex_and_heatmap_defaults() {
                 _ => None,
             })
             .expect("legacy heatmap pane");
-        assert_eq!(*link_group, expected_group);
+        assert!(
+            link_group.is_none(),
+            "{kind} obsolete link group must be cleared"
+        );
         let heatmap = settings
             .visual_config
             .as_ref()
@@ -607,29 +697,33 @@ fn legacy_saved_state_v1_preserves_themes_classic_gex_and_heatmap_defaults() {
     assert_eq!(
         serde_json::to_value(&roundtrip).expect("round-trip state serializes"),
         serde_json::to_value(&state).expect("state serializes"),
-        "round-trip save/load must preserve themes, panes, link groups and defaults"
+        "round-trip save/load must preserve themes, panes and defaults"
     );
     let roundtrip_leaves = leaf_panes(&roundtrip.layout_manager.layouts[0].dashboard.pane);
     assert_eq!(roundtrip_leaves.len(), leaves.len());
-    for (kind, expected_group) in [
-        ("KlineChart", Some(LinkGroup::A)),
-        ("ShaderHeatmap", Some(LinkGroup::B)),
-        ("HeatmapChart", Some(LinkGroup::C)),
-        ("GexChart", Some(LinkGroup::D)),
-        ("ComparisonChart", Some(LinkGroup::I)),
-        ("Ladder", Some(LinkGroup::F)),
-        ("TimeAndSales", None),
-        ("NewsTracker", None),
+    for kind in [
+        "KlineChart",
+        "ShaderHeatmap",
+        "HeatmapChart",
+        "GexChart",
+        "ComparisonChart",
+        "Ladder",
+        "TimeAndSales",
+        "NewsTracker",
     ] {
         let pane = roundtrip_leaves
             .iter()
             .find(|pane| pane_kind(pane) == kind)
             .expect("round-trip pane kind preserved");
-        assert_eq!(
-            pane_link_group(pane),
-            expected_group,
-            "{kind} link group after round trip"
+        assert!(
+            pane_link_group(pane).is_none(),
+            "{kind} obsolete link group must stay cleared after round trip"
         );
+    }
+    let roundtrip_popout = &roundtrip.layout_manager.layouts[0].dashboard.popout;
+    assert_eq!(roundtrip_popout.len(), 2);
+    for (pane, _) in roundtrip_popout {
+        assert!(pane_link_group(pane).is_none());
     }
 
     let persistence_dir = TempDir::new("legacy-v1-theme-persistence");
@@ -702,35 +796,19 @@ fn pane_ticker(state: &pane::State) -> Option<Ticker> {
     }
 }
 
-fn find_pane(dashboard: &Dashboard, group: Option<LinkGroup>, ticker: Ticker) -> pane_grid::Pane {
+fn pane_ids_for_ticker(dashboard: &Dashboard, ticker: Ticker) -> Vec<pane_grid::Pane> {
     dashboard
         .panes
         .iter()
-        .find_map(|(pane_id, state)| {
-            (state.link_group == group && pane_ticker(state) == Some(ticker)).then_some(*pane_id)
-        })
-        .expect("pane with expected link group and ticker")
-}
-
-fn tickers_in_group(dashboard: &Dashboard, group: Option<LinkGroup>) -> Vec<Ticker> {
-    dashboard
-        .panes
-        .iter()
-        .filter_map(|(_, state)| {
-            (state.link_group == group)
-                .then(|| pane_ticker(state))
-                .flatten()
-        })
+        .filter_map(|(pane_id, state)| (pane_ticker(state) == Some(ticker)).then_some(*pane_id))
         .collect()
 }
 
 #[test]
-fn linked_market_switch_never_modifies_independent_or_other_group_panes() {
+fn independent_pane_market_switch_isolates_other_panes_and_preserves_stream_deduplication() {
     let btc = market_info("BTCUSDT");
     let eth = market_info("ETHUSDT");
     let sol = market_info("SOLUSDT");
-    let avax = market_info("AVAXUSDT");
-    let doge = market_info("DOGEUSDT");
 
     let data_dashboard = data::Dashboard {
         pane: split(
@@ -742,95 +820,127 @@ fn linked_market_switch_never_modifies_independent_or_other_group_panes() {
                 kline_pane(btc.ticker, Some(LinkGroup::A)),
                 kline_pane(btc.ticker, Some(LinkGroup::A)),
             ),
-            split(
-                Axis::Vertical,
-                0.5,
-                kline_pane(eth.ticker, None),
-                kline_pane(sol.ticker, Some(LinkGroup::B)),
-            ),
+            kline_pane(eth.ticker, Some(LinkGroup::A)),
         ),
         popout: vec![],
     };
     let mut dashboard = crate::layout::dashboard_from_data(data_dashboard, Uuid::new_v4());
-    assert_eq!(dashboard.panes.len(), 4);
+    assert_eq!(dashboard.panes.len(), 3);
 
     let main_window = window::Id::unique();
     let handles =
         AdapterHandles::spawn_venues(&reqwest::Client::new(), std::iter::empty::<Venue>(), None);
 
-    let pane_a = find_pane(&dashboard, Some(LinkGroup::A), btc.ticker);
-    let pane_b = dashboard
+    let metadata = [btc, eth];
+    let resolved = dashboard
         .panes
         .iter()
-        .find_map(|(pane_id, state)| {
-            (state.link_group == Some(LinkGroup::A) && *pane_id != pane_a).then_some(*pane_id)
+        .map(|(_, state)| {
+            let streams = state
+                .streams
+                .clone()
+                .into_waiting()
+                .into_iter()
+                .flat_map(|stream| {
+                    stream
+                        .into_stream_kinds(|ticker| {
+                            metadata.iter().copied().find(|info| info.ticker == *ticker)
+                        })
+                        .expect("legacy stream metadata")
+                })
+                .collect::<Vec<_>>();
+            (state.unique_id(), streams)
         })
-        .expect("second link group A pane");
-    let pane_c = find_pane(&dashboard, None, eth.ticker);
-    let pane_d = find_pane(&dashboard, Some(LinkGroup::B), sol.ticker);
+        .collect::<Vec<_>>();
+    for (pane_id, streams) in resolved {
+        let _ = dashboard.resolve_streams(main_window, pane_id, streams);
+    }
+
+    let btc_panes = pane_ids_for_ticker(&dashboard, btc.ticker);
+    assert_eq!(btc_panes.len(), 2);
+    let pane_one = btc_panes[0];
+    let pane_two = btc_panes[1];
+    let eth_panes = pane_ids_for_ticker(&dashboard, eth.ticker);
+    assert_eq!(eth_panes.len(), 1);
+    let pane_three = eth_panes[0];
+
+    let btc_kline = StreamKind::Kline {
+        ticker_info: btc,
+        timeframe: Timeframe::M15,
+    };
+    let sol_kline = StreamKind::Kline {
+        ticker_info: sol,
+        timeframe: Timeframe::M15,
+    };
+    let kline_count = |streams: &[StreamKind], ticker: Ticker| {
+        streams
+            .iter()
+            .filter(|stream| {
+                matches!(
+                    stream,
+                    StreamKind::Kline {
+                        ticker_info,
+                        timeframe,
+                    } if ticker_info.ticker == ticker && *timeframe == Timeframe::M15
+                )
+            })
+            .count()
+    };
+
+    let streams = dashboard.pane_streams();
     assert_eq!(
-        pane_ticker(dashboard.panes.get(pane_b).unwrap()),
-        Some(btc.ticker)
+        kline_count(&streams, btc.ticker),
+        1,
+        "both BTCUSDT panes must share one deduplicated kline stream"
+    );
+    assert!(streams.contains(&btc_kline));
+    assert_eq!(dashboard.subscriber_count_for_bench(&btc_kline), 2);
+
+    dashboard.focus = Some((main_window, pane_one));
+    let _ = dashboard.switch_active_pane_ticker(&handles, main_window, sol);
+    assert_eq!(
+        pane_ticker(dashboard.panes.get(pane_one).unwrap()),
+        Some(sol.ticker)
     );
     assert_eq!(
-        pane_ticker(dashboard.panes.get(pane_c).unwrap()),
+        pane_ticker(dashboard.panes.get(pane_two).unwrap()),
+        Some(btc.ticker),
+        "switching one pane must not change another pane from the same legacy link group"
+    );
+    assert_eq!(
+        pane_ticker(dashboard.panes.get(pane_three).unwrap()),
+        Some(eth.ticker),
+        "switching one pane must not change unrelated panes"
+    );
+
+    let streams = dashboard.pane_streams();
+    assert_eq!(kline_count(&streams, sol.ticker), 1);
+    assert_eq!(kline_count(&streams, btc.ticker), 1);
+    assert_eq!(kline_count(&streams, eth.ticker), 1);
+
+    dashboard.focus = Some((main_window, pane_two));
+    let _ = dashboard.switch_active_pane_ticker(&handles, main_window, sol);
+    assert_eq!(
+        pane_ticker(dashboard.panes.get(pane_two).unwrap()),
+        Some(sol.ticker)
+    );
+    assert_eq!(
+        pane_ticker(dashboard.panes.get(pane_three).unwrap()),
         Some(eth.ticker)
     );
+    let streams = dashboard.pane_streams();
     assert_eq!(
-        pane_ticker(dashboard.panes.get(pane_d).unwrap()),
-        Some(sol.ticker)
-    );
-
-    dashboard.focus = Some((main_window, pane_a));
-    let _ = dashboard.switch_tickers_in_group(&handles, main_window, avax);
-    assert_eq!(
-        tickers_in_group(&dashboard, Some(LinkGroup::A)),
-        vec![avax.ticker, avax.ticker]
+        kline_count(&streams, sol.ticker),
+        1,
+        "both SOLUSDT panes must share one deduplicated kline stream"
     );
     assert_eq!(
-        dashboard.panes.get(pane_a).unwrap().content.kind(),
-        ContentKind::CandlestickChart
+        kline_count(&streams, btc.ticker),
+        0,
+        "BTCUSDT stream must be removed after its last pane switched"
     );
-    assert_eq!(
-        pane_ticker(dashboard.panes.get(pane_b).unwrap()),
-        Some(avax.ticker)
-    );
-    assert_eq!(
-        tickers_in_group(&dashboard, None),
-        vec![eth.ticker],
-        "independent pane must not follow link group A"
-    );
-    assert_eq!(
-        tickers_in_group(&dashboard, Some(LinkGroup::B)),
-        vec![sol.ticker],
-        "link group B must not follow link group A"
-    );
-
-    dashboard.focus = Some((main_window, pane_c));
-    let _ = dashboard.switch_tickers_in_group(&handles, main_window, doge);
-    assert_eq!(
-        pane_ticker(dashboard.panes.get(pane_c).unwrap()),
-        Some(doge.ticker)
-    );
-    assert_eq!(
-        tickers_in_group(&dashboard, None),
-        vec![doge.ticker],
-        "independent switch must only update the focused pane"
-    );
-    assert_eq!(
-        tickers_in_group(&dashboard, Some(LinkGroup::A)),
-        vec![avax.ticker, avax.ticker],
-        "independent switch must not touch link group A"
-    );
-    assert_eq!(
-        tickers_in_group(&dashboard, Some(LinkGroup::B)),
-        vec![sol.ticker],
-        "independent switch must not touch link group B"
-    );
-    assert_eq!(
-        pane_ticker(dashboard.panes.get(pane_d).unwrap()),
-        Some(sol.ticker)
-    );
+    assert_eq!(dashboard.subscriber_count_for_bench(&sol_kline), 2);
+    assert_eq!(dashboard.subscriber_count_for_bench(&btc_kline), 0);
 }
 
 #[derive(Clone, Copy)]
@@ -940,7 +1050,8 @@ fn views_construct_cleanly_across_resolutions_dpi_themes_and_data_states() {
                         assert!(health.pane_count > 0, "preset must expose pane health");
                         let header = shell::header_view(shell::HeaderContext {
                             layout_name: preset.name(),
-                            active_market: Some((btc, Some(LinkGroup::A))),
+                            active_market: Some(btc),
+                            active_pane_title: Some("Candlestick"),
                             ticker_stats,
                             connectivity_phase: phase,
                             connected_streams: if phase == ConnectivityPhase::Offline {
@@ -2053,7 +2164,8 @@ fn visual_render_settings_page(
     let health = dashboard.health_summary(main_window.id);
     let header = shell::header_view(shell::HeaderContext {
         layout_name: "Full Workspace",
-        active_market: Some((market_info("BTCUSDT"), Some(LinkGroup::A))),
+        active_market: Some(market_info("BTCUSDT")),
+        active_pane_title: Some("Candlestick"),
         ticker_stats: Some(stats),
         connectivity_phase: ConnectivityPhase::Online,
         connected_streams: 12,
@@ -2177,7 +2289,8 @@ fn visual_render_full_workspace(
     let health = dashboard.health_summary(main_window.id);
     let header = shell::header_view(shell::HeaderContext {
         layout_name: "Full Workspace",
-        active_market: Some((market_info("BTCUSDT"), Some(LinkGroup::A))),
+        active_market: Some(market_info("BTCUSDT")),
+        active_pane_title: Some("Candlestick"),
         ticker_stats: Some(stats),
         connectivity_phase: ConnectivityPhase::Online,
         connected_streams: 12,

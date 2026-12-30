@@ -237,12 +237,7 @@ fn heatmap_state(
         },
         _ => unreachable!("heatmap kind expected"),
     };
-    pane::State::from_config(
-        content,
-        Vec::new(),
-        data::layout::pane::Settings::default(),
-        None,
-    )
+    pane::State::from_config(content, Vec::new(), data::layout::pane::Settings::default())
 }
 
 #[test]

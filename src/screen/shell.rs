@@ -8,7 +8,6 @@ use crate::{
     screen::dashboard::{self, DashboardHealthSummary},
     style::{self, UiTokens, icon_text, radius, sizing, spacing, text_size},
 };
-use data::layout::pane::LinkGroup;
 use exchange::{
     TickerInfo, TickerStats,
     adapter::{MarketKind, Venue},
@@ -28,9 +27,11 @@ const BRAND_MARK_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width
 pub struct HeaderContext<'a> {
     /// Name of the active workspace layout.
     pub layout_name: &'a str,
-    /// Active market selected from the focused/linked panes, with its exact
-    /// link group (`None` means the pane is intentionally independent).
-    pub active_market: Option<(TickerInfo, Option<LinkGroup>)>,
+    /// Active market selected from the focused compatible pane, or the first
+    /// compatible pane for display when no pane is focused.
+    pub active_market: Option<TickerInfo>,
+    /// Component title of the pane that supplies `active_market`.
+    pub active_pane_title: Option<&'static str>,
     /// Real cached ticker stats for the active market, when available.
     pub ticker_stats: Option<TickerStats>,
     pub connectivity_phase: ConnectivityPhase,
@@ -171,16 +172,6 @@ pub fn format_market_tag(market_kind: MarketKind) -> &'static str {
     match market_kind {
         MarketKind::Spot => "SPOT",
         MarketKind::LinearPerps | MarketKind::InversePerps => "PERP",
-    }
-}
-
-/// Formats the pane link state explicitly; independent panes are never
-/// presented as linked to a group.
-#[allow(dead_code)]
-pub fn format_link_label(link_group: Option<LinkGroup>) -> String {
-    match link_group {
-        Some(group) => format!("Link {group}"),
-        None => "Independent".to_string(),
     }
 }
 
@@ -338,6 +329,7 @@ pub fn header_view<'a>(ctx: HeaderContext<'a>) -> Element<'a, crate::Message> {
     let HeaderContext {
         layout_name,
         active_market,
+        active_pane_title,
         ticker_stats,
         connectivity_phase,
         connected_streams,
@@ -380,7 +372,7 @@ pub fn header_view<'a>(ctx: HeaderContext<'a>) -> Element<'a, crate::Message> {
     let market_group: Option<(
         Element<'a, crate::Message>,
         Option<Element<'a, crate::Message>>,
-    )> = active_market.map(|(ticker_info, _link_group)| {
+    )> = active_market.map(|ticker_info| {
         let (symbol, market_kind) = ticker_info.ticker.display_symbol_and_type();
         let venue = ticker_info.ticker.exchange.venue();
         let market_tag = format_market_tag(market_kind);
@@ -414,7 +406,19 @@ pub fn header_view<'a>(ctx: HeaderContext<'a>) -> Element<'a, crate::Message> {
         .height(Length::Fixed(sizing::CONTROL_MD))
         .padding(padding::left(spacing::SM).right(spacing::SM))
         .style(style::controls::standard_button)
-        .on_press(toggle_markets_message())
+        .on_press(toggle_markets_message());
+
+        let market_tooltip = active_pane_title
+            .map(|title| format!("Switch market for {title} (active pane)"))
+            .unwrap_or_else(|| "Switch market for active pane".to_string());
+        let market_button = crate::widget::tooltip::SmartTooltip::new(
+            market_button,
+            container(text(market_tooltip))
+                .style(style::tooltip)
+                .padding(8),
+            iced::widget::tooltip::Position::Bottom,
+        )
+        .delay(crate::widget::DEFAULT_TOOLTIP_DELAY)
         .into();
 
         let price_readout = ticker_stats.map(|stats| {
@@ -872,14 +876,10 @@ mod tests {
     }
 
     #[test]
-    fn market_tag_and_link_label_are_explicit() {
+    fn market_tag_is_explicit() {
         assert_eq!(format_market_tag(MarketKind::Spot), "SPOT");
         assert_eq!(format_market_tag(MarketKind::LinearPerps), "PERP");
         assert_eq!(format_market_tag(MarketKind::InversePerps), "PERP");
-
-        assert_eq!(format_link_label(Some(LinkGroup::A)), "Link 1");
-        assert_eq!(format_link_label(Some(LinkGroup::I)), "Link 9");
-        assert_eq!(format_link_label(None), "Independent");
     }
 
     #[test]
@@ -922,7 +922,8 @@ mod tests {
 
         let _header = header_view(HeaderContext {
             layout_name: "Workspace",
-            active_market: Some((ticker_info, Some(LinkGroup::A))),
+            active_market: Some(ticker_info),
+            active_pane_title: Some("Candlestick"),
             ticker_stats: None,
             connectivity_phase: ConnectivityPhase::Connecting,
             connected_streams: 2,
@@ -931,6 +932,7 @@ mod tests {
         let _header_without_market = header_view(HeaderContext {
             layout_name: "Workspace",
             active_market: None,
+            active_pane_title: None,
             ticker_stats: None,
             connectivity_phase: ConnectivityPhase::Offline,
             connected_streams: 0,

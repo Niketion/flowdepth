@@ -296,6 +296,7 @@ pub struct Config {
     pub show_gamma_vega_panel: bool,
     pub show_gamma_liquidity_panel: bool,
     pub liquidity_depth_bps: f32,
+    #[serde(default)]
     pub liquidity_reference_follow_link_group: bool,
 }
 

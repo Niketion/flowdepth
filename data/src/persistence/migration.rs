@@ -62,8 +62,10 @@ pub(super) fn sanitize_state(state: &mut State, warnings: &mut Vec<String>) {
 
     for layout in &mut state.layout_manager.layouts {
         migrate_legacy_heatmap_iceberg_indicator(&mut layout.dashboard.pane);
+        clear_legacy_link_group(&mut layout.dashboard.pane);
         for (pane, _) in &mut layout.dashboard.popout {
             migrate_legacy_heatmap_iceberg_indicator(pane);
+            clear_legacy_link_group(pane);
         }
     }
 
@@ -97,6 +99,26 @@ pub fn migrate_legacy_heatmap_iceberg_indicator(pane: &mut crate::layout::pane::
             }
         }
         _ => {}
+    }
+}
+
+fn clear_legacy_link_group(pane: &mut crate::layout::pane::Pane) {
+    use crate::layout::pane::Pane;
+
+    match pane {
+        Pane::Split { a, b, .. } => {
+            clear_legacy_link_group(a);
+            clear_legacy_link_group(b);
+        }
+        Pane::Starter { link_group }
+        | Pane::HeatmapChart { link_group, .. }
+        | Pane::ShaderHeatmap { link_group, .. }
+        | Pane::KlineChart { link_group, .. }
+        | Pane::GexChart { link_group, .. }
+        | Pane::ComparisonChart { link_group, .. }
+        | Pane::TimeAndSales { link_group, .. }
+        | Pane::Ladder { link_group, .. } => *link_group = None,
+        Pane::NewsTracker { .. } => {}
     }
 }
 
@@ -217,6 +239,13 @@ pub(super) fn sanitize_pane(value: &mut serde_json::Value, warnings: &mut Vec<St
     }
 
     let tag = object.keys().next().cloned().unwrap_or_default();
+    if tag != "Split"
+        && let Some(pane) = object
+            .get_mut(&tag)
+            .and_then(serde_json::Value::as_object_mut)
+    {
+        pane.insert("link_group".to_string(), serde_json::Value::Null);
+    }
     match tag.as_str() {
         "Split" => {
             let Some(split) = object

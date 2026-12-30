@@ -87,7 +87,6 @@ impl State {
             self.content = Content::placeholder(kind);
             self.settings = Settings::default();
             self.status = Status::Ready;
-            self.link_group = None;
             self.streams = ResolvedStream::Ready(Vec::new());
             self.modal = None;
             return Some(Effect::RefreshStreams);
@@ -633,7 +632,7 @@ impl State {
                 }
             }
             crate::modal::pane::mini_tickers_list::RowSelection::Switch(ti) => {
-                return Some(Effect::SwitchTickersInGroup(ti));
+                return Some(Effect::SwitchFocusedPaneTicker(ti));
             }
         }
         None

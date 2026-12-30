@@ -274,22 +274,6 @@ where
     .into()
 }
 
-pub fn button_with_tooltip<'a, M: Clone + 'a>(
-    content: impl Into<Element<'a, M>>,
-    message: M,
-    tooltip_text: Option<&'a str>,
-    tooltip_pos: crate::TooltipPosition,
-    style_fn: impl Fn(&Theme, button::Status) -> button::Style + 'static,
-) -> Element<'a, M> {
-    let btn = button(content).style(style_fn).on_press(message);
-
-    if let Some(text) = tooltip_text {
-        tooltip(btn, Some(text), tooltip_pos)
-    } else {
-        btn.into()
-    }
-}
-
 pub fn dragger_row<'a, Message>(
     content: Element<'a, Message>,
     is_enabled: bool,
@@ -415,62 +399,6 @@ where
         .spacing(4)
         .align_y(iced::Alignment::Center)
         .into()
-}
-
-pub fn link_group_button<'a, Message, F>(
-    id: iced::widget::pane_grid::Pane,
-    link_group: Option<data::layout::pane::LinkGroup>,
-    on_press: F,
-) -> Element<'a, Message>
-where
-    Message: Clone + 'static,
-    F: Fn(iced::widget::pane_grid::Pane) -> Message + 'static,
-{
-    let is_active = link_group.is_some();
-
-    let link_icon =
-        style::icons::ui_icon_styled(style::icons::UiIcon::Link, 13, move |theme: &Theme| {
-            let tokens = style::UiTokens::from_theme(theme);
-            if is_active {
-                tokens.accent
-            } else {
-                tokens.text_muted
-            }
-        });
-
-    let content: Element<'a, Message> = if let Some(group) = link_group {
-        row![
-            link_icon,
-            text(group.to_string())
-                .size(style::text_size::TINY)
-                .font(style::UI_FONT_MEDIUM)
-                .style(|theme: &Theme| iced::widget::text::Style {
-                    color: Some(style::UiTokens::from_theme(theme).accent),
-                }),
-        ]
-        .spacing(style::spacing::XXS)
-        .align_y(Center)
-        .into()
-    } else {
-        link_icon.into()
-    };
-
-    let btn = button(content)
-        .style(move |theme: &Theme, status| style::controls::ghost_button(theme, status, is_active))
-        .on_press(on_press(id))
-        .padding([0.0, style::spacing::XS])
-        .height(PANE_CONTROL_BTN_HEIGHT)
-        .width(34);
-
-    tooltip(
-        btn,
-        Some(if is_active {
-            "Linked pane (click to change link group)"
-        } else {
-            "Independent pane (click to link)"
-        }),
-        Position::Bottom,
-    )
 }
 
 #[macro_export]

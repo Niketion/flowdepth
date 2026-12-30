@@ -374,7 +374,7 @@ mod redocking_tests {
         screen::dashboard::{Dashboard, pane},
         window,
     };
-    use data::layout::{WindowSpec, pane::LinkGroup};
+    use data::layout::WindowSpec;
     use exchange::{TickerInfo, adapter::StreamKind};
     use iced::widget::pane_grid::{self, Axis, Edge, Node};
 
@@ -385,8 +385,15 @@ mod redocking_tests {
         let receiving_main = window::Id::unique();
         let mut source = Dashboard::empty(uuid::Uuid::new_v4());
         let mut destination = Dashboard::empty(uuid::Uuid::new_v4());
-        let mut pane = pane::State::new();
-        pane.link_group = Some(LinkGroup::C);
+        let basis = data::chart::Basis::Time(exchange::Timeframe::M1);
+        let pane = pane::State::from_config(
+            pane::Content::Ladder(None),
+            Vec::new(),
+            data::layout::pane::Settings {
+                selected_basis: Some(basis),
+                ..Default::default()
+            },
+        );
         let unrelated = add_popout(&mut source, pane::State::new()).0;
         let (popup, _) = add_popout(&mut source, pane);
 
@@ -400,8 +407,13 @@ mod redocking_tests {
         let (focused_window, focused_pane) = destination.focus.unwrap();
         assert_eq!(focused_window, receiving_main);
         assert_eq!(
-            destination.panes.get(focused_pane).unwrap().link_group,
-            Some(LinkGroup::C)
+            destination
+                .panes
+                .get(focused_pane)
+                .unwrap()
+                .settings
+                .selected_basis,
+            Some(basis)
         );
         assert!(matches!(
             destination.panes.layout(),
@@ -418,8 +430,16 @@ mod redocking_tests {
     fn docking_receipt_keeps_a_popout_edited_after_export() {
         let main = window::Id::unique();
         let mut dashboard = Dashboard::empty(uuid::Uuid::new_v4());
-        let (popup, pane) = add_popout(&mut dashboard, pane::State::new());
+        let (popup, pane) = add_popout(
+            &mut dashboard,
+            pane::State::from_config(
+                pane::Content::Ladder(None),
+                Vec::new(),
+                data::layout::pane::Settings::default(),
+            ),
+        );
         let (id, snapshot) = dashboard.export_docking_pane(popup).unwrap();
+        let edited_basis = data::chart::Basis::Time(exchange::Timeframe::M1);
         dashboard
             .popout
             .get_mut(&popup)
@@ -427,12 +447,17 @@ mod redocking_tests {
             .0
             .get_mut(pane)
             .unwrap()
-            .link_group = Some(LinkGroup::B);
+            .settings
+            .selected_basis = Some(edited_basis);
 
         assert!(dashboard.close_exported_pane(main, id, &snapshot).is_none());
         assert_eq!(
-            dashboard.get_pane(main, popup, pane).unwrap().link_group,
-            Some(LinkGroup::B)
+            dashboard
+                .get_pane(main, popup, pane)
+                .unwrap()
+                .settings
+                .selected_basis,
+            Some(edited_basis)
         );
     }
 
@@ -453,7 +478,6 @@ mod redocking_tests {
         let id = pane.unique_id();
         let basis = data::chart::Basis::Time(exchange::Timeframe::M1);
         pane.settings.selected_basis = Some(basis);
-        pane.link_group = Some(LinkGroup::C);
         let stream = StreamKind::Trades {
             ticker_info: TickerInfo::new(
                 exchange::Ticker::new("BTCUSDT", exchange::adapter::Exchange::BinanceLinear),
@@ -474,7 +498,6 @@ mod redocking_tests {
         let docked = dashboard.panes.get(destination).unwrap();
         assert_eq!(docked.unique_id(), id);
         assert_eq!(docked.settings.selected_basis, Some(basis));
-        assert_eq!(docked.link_group, Some(LinkGroup::C));
         assert_eq!(
             docked
                 .streams
@@ -532,8 +555,7 @@ mod redocking_tests {
     fn docking_serializes_the_pane_once_in_the_receiving_grid() {
         let main = window::Id::unique();
         let mut dashboard = Dashboard::empty(uuid::Uuid::new_v4());
-        let mut pane = pane::State::new();
-        pane.link_group = Some(LinkGroup::B);
+        let pane = pane::State::new();
         let (source, _) = add_popout(&mut dashboard, pane);
         assert!(
             dashboard
@@ -548,7 +570,7 @@ mod redocking_tests {
         assert!(matches!(saved.pane, SavedPane::Split {
             axis: SavedAxis::Horizontal, a, b, ..
         } if matches!(*a, SavedPane::Starter { link_group: None })
-            && matches!(*b, SavedPane::Starter { link_group: Some(LinkGroup::B) })));
+            && matches!(*b, SavedPane::Starter { link_group: None })));
     }
 
     #[test]

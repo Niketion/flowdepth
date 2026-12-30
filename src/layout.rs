@@ -420,9 +420,7 @@ impl From<&pane::State> for data::Pane {
             pane::Content::News(news) => data::Pane::NewsTracker {
                 config: news.config.clone(),
             },
-            pane::Content::Starter => data::Pane::Starter {
-                link_group: pane.link_group,
-            },
+            pane::Content::Starter => data::Pane::Starter { link_group: None },
             pane::Content::Heatmap {
                 chart,
                 indicators,
@@ -445,7 +443,7 @@ impl From<&pane::State> for data::Pane {
                     studies: chart
                         .as_ref()
                         .map_or(studies.clone(), |c| c.studies.clone()),
-                    link_group: pane.link_group,
+                    link_group: None,
                 }
             }
             pane::Content::ShaderHeatmap {
@@ -465,7 +463,7 @@ impl From<&pane::State> for data::Pane {
                     studies: studies.clone(),
                     indicators: indicators.clone(),
                     settings,
-                    link_group: pane.link_group,
+                    link_group: None,
                 }
             }
             pane::Content::Kline {
@@ -482,7 +480,7 @@ impl From<&pane::State> for data::Pane {
                 stream_type: streams,
                 settings: pane.settings.clone(),
                 indicators: indicators.clone(),
-                link_group: pane.link_group,
+                link_group: None,
             },
             pane::Content::Gex {
                 chart,
@@ -503,18 +501,18 @@ impl From<&pane::State> for data::Pane {
                         .and_then(crate::chart::gex::GexChart::liquidity_reference)
                         .or(*liquidity_reference),
                     settings,
-                    link_group: pane.link_group,
+                    link_group: None,
                 }
             }
             pane::Content::TimeAndSales(_) => data::Pane::TimeAndSales {
                 stream_type: streams,
                 settings: pane.settings.clone(),
-                link_group: pane.link_group,
+                link_group: None,
             },
             pane::Content::Ladder(_) => data::Pane::Ladder {
                 stream_type: streams,
                 settings: pane.settings.clone(),
-                link_group: pane.link_group,
+                link_group: None,
             },
             pane::Content::Comparison(chart) => {
                 let settings = data::layout::pane::Settings {
@@ -527,7 +525,7 @@ impl From<&pane::State> for data::Pane {
                 data::Pane::ComparisonChart {
                     stream_type: streams,
                     settings,
-                    link_group: pane.link_group,
+                    link_group: None,
                 }
             }
         }
@@ -549,20 +547,18 @@ pub fn configuration(pane: data::Pane) -> Configuration<pane::State> {
             pane::Content::News(crate::chart::news::NewsTracker::new(config)),
             vec![],
             data::layout::pane::Settings::default(),
-            None,
         )),
-        data::Pane::Starter { link_group } => Configuration::Pane(pane::State::from_config(
+        data::Pane::Starter { .. } => Configuration::Pane(pane::State::from_config(
             pane::Content::Starter,
             vec![],
             data::layout::pane::Settings::default(),
-            link_group,
         )),
         data::Pane::ShaderHeatmap {
             stream_type,
             settings,
             mut indicators,
             studies,
-            link_group,
+            link_group: _,
         } => {
             if let Some(data::layout::pane::VisualConfig::Heatmap(config)) = &settings.visual_config
                 && config.iceberg_detector.enabled
@@ -576,12 +572,7 @@ pub fn configuration(pane: data::Pane) -> Configuration<pane::State> {
                 studies,
             };
 
-            Configuration::Pane(pane::State::from_config(
-                content,
-                stream_type,
-                settings,
-                link_group,
-            ))
+            Configuration::Pane(pane::State::from_config(content, stream_type, settings))
         }
         data::Pane::HeatmapChart {
             layout,
@@ -589,7 +580,7 @@ pub fn configuration(pane: data::Pane) -> Configuration<pane::State> {
             stream_type,
             settings,
             mut indicators,
-            link_group,
+            link_group: _,
         } => {
             if let Some(data::layout::pane::VisualConfig::Heatmap(config)) = &settings.visual_config
                 && config.iceberg_detector.enabled
@@ -604,12 +595,7 @@ pub fn configuration(pane: data::Pane) -> Configuration<pane::State> {
                 studies,
             };
 
-            Configuration::Pane(pane::State::from_config(
-                content,
-                stream_type,
-                settings,
-                link_group,
-            ))
+            Configuration::Pane(pane::State::from_config(content, stream_type, settings))
         }
         data::Pane::KlineChart {
             layout,
@@ -618,7 +604,7 @@ pub fn configuration(pane: data::Pane) -> Configuration<pane::State> {
             stream_type,
             settings,
             indicators,
-            link_group,
+            link_group: _,
         } => {
             let content = pane::Content::Kline {
                 chart: None,
@@ -628,18 +614,13 @@ pub fn configuration(pane: data::Pane) -> Configuration<pane::State> {
                 drawings,
             };
 
-            Configuration::Pane(pane::State::from_config(
-                content,
-                stream_type,
-                settings,
-                link_group,
-            ))
+            Configuration::Pane(pane::State::from_config(content, stream_type, settings))
         }
         data::Pane::GexChart {
             underlying,
             liquidity_reference,
             settings,
-            link_group,
+            link_group: _,
         } => {
             let config = settings
                 .visual_config
@@ -657,54 +638,34 @@ pub fn configuration(pane: data::Pane) -> Configuration<pane::State> {
                     .map(|_| pane::GexLiquidityReferenceSource::Persisted),
                 unsupported: false,
             };
-            Configuration::Pane(pane::State::from_config(
-                content,
-                vec![],
-                settings,
-                link_group,
-            ))
+            Configuration::Pane(pane::State::from_config(content, vec![], settings))
         }
         data::Pane::ComparisonChart {
             stream_type,
             settings,
-            link_group,
+            link_group: _,
         } => {
             let content = pane::Content::Comparison(None);
 
-            Configuration::Pane(pane::State::from_config(
-                content,
-                stream_type,
-                settings,
-                link_group,
-            ))
+            Configuration::Pane(pane::State::from_config(content, stream_type, settings))
         }
         data::Pane::TimeAndSales {
             stream_type,
             settings,
-            link_group,
+            link_group: _,
         } => {
             let content = pane::Content::TimeAndSales(None);
 
-            Configuration::Pane(pane::State::from_config(
-                content,
-                stream_type,
-                settings,
-                link_group,
-            ))
+            Configuration::Pane(pane::State::from_config(content, stream_type, settings))
         }
         data::Pane::Ladder {
             stream_type,
             settings,
-            link_group,
+            link_group: _,
         } => {
             let content = pane::Content::Ladder(None);
 
-            Configuration::Pane(pane::State::from_config(
-                content,
-                stream_type,
-                settings,
-                link_group,
-            ))
+            Configuration::Pane(pane::State::from_config(content, stream_type, settings))
         }
     }
 }
@@ -1048,10 +1009,162 @@ mod market_layout_tests {
         replace(&mut expected, &serde_json::to_value(sol.ticker).unwrap());
         assert_eq!(actual, expected);
         assert_eq!(serde_json::to_value(&source).unwrap(), original);
+        let data::Pane::Split { a, .. } = &copied.pane else {
+            panic!("expected split layout");
+        };
+        let data::Pane::KlineChart { link_group, .. } = &**a else {
+            panic!("expected kline pane");
+        };
+        assert_eq!(*link_group, Some(LinkGroup::A));
+        let data::Pane::HeatmapChart { link_group, .. } = &copied.popout[0].0 else {
+            panic!("expected popout heatmap pane");
+        };
+        assert_eq!(*link_group, Some(LinkGroup::B));
+
         let restored = dashboard_from_data(copied.clone(), Uuid::new_v4());
         let reserialized = data::Dashboard::from(&restored);
         assert_eq!(reserialized.popout.len(), 1);
         assert_eq!(reserialized.popout[0].1.width, 900.0);
+
+        fn assert_no_link_group(value: &serde_json::Value) {
+            match value {
+                serde_json::Value::Object(object) => {
+                    for (key, value) in object {
+                        if key == "link_group" {
+                            assert!(value.is_null(), "legacy link group must be cleared");
+                        } else {
+                            assert_no_link_group(value);
+                        }
+                    }
+                }
+                serde_json::Value::Array(values) => {
+                    for value in values {
+                        assert_no_link_group(value);
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_no_link_group(&serde_json::to_value(&reserialized).unwrap());
+
+        fn assert_split(pane: &data::Pane) -> (&data::Pane, &data::Pane) {
+            let data::Pane::Split { axis, ratio, a, b } = pane else {
+                panic!("expected split layout");
+            };
+            assert!(matches!(axis, Axis::Vertical));
+            assert_eq!(*ratio, 0.35);
+            (&**a, &**b)
+        }
+
+        let expected_streams = streams(sol.ticker);
+        let expected_basis = Some(Basis::Time(Timeframe::M5));
+        let expected_tick_multiply = Some(exchange::TickMultiplier(10));
+
+        let (kline, rest) = assert_split(&reserialized.pane);
+        let data::Pane::KlineChart {
+            layout,
+            kind,
+            drawings,
+            stream_type,
+            settings,
+            indicators,
+            link_group,
+        } = kline
+        else {
+            panic!("expected kline pane");
+        };
+        assert_eq!(layout.splits, vec![0.7]);
+        assert_eq!(*kind, data::chart::KlineChartKind::Candles);
+        assert!(drawings.is_empty());
+        assert_eq!(stream_type, &expected_streams);
+        assert_eq!(settings.selected_basis, expected_basis);
+        assert_eq!(settings.tick_multiply, expected_tick_multiply);
+        assert_eq!(
+            indicators,
+            &vec![data::chart::indicator::KlineIndicator::Volume]
+        );
+        assert_eq!(*link_group, None);
+
+        let (shader, rest) = assert_split(rest);
+        let data::Pane::ShaderHeatmap {
+            studies,
+            stream_type,
+            settings,
+            indicators,
+            link_group,
+        } = shader
+        else {
+            panic!("expected shader heatmap pane");
+        };
+        assert!(studies.is_empty());
+        assert_eq!(stream_type, &expected_streams);
+        assert_eq!(settings.selected_basis, expected_basis);
+        assert_eq!(settings.tick_multiply, expected_tick_multiply);
+        assert!(indicators.is_empty());
+        assert_eq!(*link_group, None);
+
+        let (ladder, rest) = assert_split(rest);
+        let data::Pane::Ladder {
+            stream_type,
+            settings,
+            link_group,
+        } = ladder
+        else {
+            panic!("expected ladder pane");
+        };
+        assert_eq!(stream_type, &expected_streams);
+        assert_eq!(settings.selected_basis, expected_basis);
+        assert_eq!(settings.tick_multiply, expected_tick_multiply);
+        assert_eq!(*link_group, None);
+
+        let (time_and_sales, gex) = assert_split(rest);
+        let data::Pane::TimeAndSales {
+            stream_type,
+            settings,
+            link_group,
+        } = time_and_sales
+        else {
+            panic!("expected time and sales pane");
+        };
+        assert_eq!(stream_type, &expected_streams);
+        assert_eq!(settings.selected_basis, expected_basis);
+        assert_eq!(settings.tick_multiply, expected_tick_multiply);
+        assert_eq!(*link_group, None);
+
+        let data::Pane::GexChart {
+            underlying,
+            liquidity_reference,
+            settings,
+            link_group,
+        } = gex
+        else {
+            panic!("expected gex pane");
+        };
+        assert_eq!(*underlying, OptionsUnderlying::Sol);
+        assert_eq!(liquidity_reference, &Some(sol));
+        assert_eq!(settings.selected_basis, None);
+        assert_eq!(settings.tick_multiply, None);
+        assert_eq!(*link_group, None);
+
+        let data::Pane::HeatmapChart {
+            layout,
+            studies,
+            stream_type,
+            settings,
+            indicators,
+            link_group,
+        } = &reserialized.popout[0].0
+        else {
+            panic!("expected popout heatmap pane");
+        };
+        assert!(layout.splits.is_empty());
+        assert!(layout.autoscale.is_none());
+        assert!(studies.is_empty());
+        assert_eq!(stream_type, &expected_streams);
+        assert_eq!(settings.selected_basis, expected_basis);
+        assert_eq!(settings.tick_multiply, expected_tick_multiply);
+        assert!(indicators.is_empty());
+        assert_eq!(*link_group, None);
     }
 
     #[test]

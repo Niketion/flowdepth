@@ -14,7 +14,6 @@ pub enum Modal {
     GexLiquidityReference(mini_tickers_list::MiniPanel),
     Settings,
     Indicators,
-    LinkGroup,
     Controls,
 }
 

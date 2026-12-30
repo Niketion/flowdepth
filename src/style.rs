@@ -363,38 +363,6 @@ pub mod button {
         }
     }
 
-    pub fn menu_body(theme: &Theme, status: Status, is_selected: bool) -> Style {
-        let tokens = UiTokens::from_theme(theme);
-
-        Style {
-            text_color: if status == Status::Disabled {
-                tokens.text_disabled
-            } else {
-                tokens.text_primary
-            },
-            border: Border {
-                radius: radius::SM.into(),
-                width: 1.0,
-                color: if is_selected {
-                    tokens.highlight
-                } else if status == Status::Hovered {
-                    tokens.border_strong
-                } else {
-                    tokens.border_default
-                },
-            },
-            background: match status {
-                Status::Active if is_selected => Some(tokens.selection_bg.into()),
-                Status::Active => Some(tokens.panel_bg.into()),
-                Status::Pressed => Some(tokens.selection_bg.into()),
-                Status::Hovered => Some(tokens.accent_subtle.into()),
-                Status::Disabled if is_selected => None,
-                Status::Disabled => Some(tokens.input_bg.into()),
-            },
-            ..Default::default()
-        }
-    }
-
     pub fn ticker_card(theme: &Theme, status: Status) -> Style {
         let tokens = UiTokens::from_theme(theme);
 

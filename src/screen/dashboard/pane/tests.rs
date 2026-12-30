@@ -91,7 +91,6 @@ fn restored_tape_keeps_its_primary_and_retries_unavailable_secondaries() {
         Content::TimeAndSales(None),
         configured.clone(),
         Settings::default(),
-        None,
     );
 
     assert!(
@@ -133,7 +132,6 @@ fn removed_unavailable_ticker_is_not_readded_by_a_queued_retry() {
         Content::TimeAndSales(None),
         configured.clone(),
         Settings::default(),
-        None,
     );
     assert_eq!(
         state.restore_tape_sources(configured.clone(), |ticker| (*ticker == primary.ticker)
@@ -172,7 +170,6 @@ fn gex_state(config: data::chart::gex::Config) -> State {
         },
         Vec::new(),
         Settings::default(),
-        None,
     )
 }
 
@@ -687,7 +684,6 @@ fn xaut_proxy_keeps_target_spot_depth_stream_when_liquidity_panel_is_hidden() {
         },
         Vec::new(),
         Settings::default(),
-        None,
     );
     state.reconcile_gex_liquidity_stream();
     let depth_references = state
@@ -950,25 +946,25 @@ fn pane_action_count_tracks_content_panes_and_popout_mode() {
 
     let mut candlestick = State::default();
     candlestick.set_content_and_streams(vec![ticker()], ContentKind::CandlestickChart);
-    assert_eq!(candlestick.pane_action_count(1, false, false), 3);
-    assert_eq!(candlestick.pane_action_count(1, false, true), 3);
-    assert_eq!(candlestick.pane_action_count(1, true, false), 3);
-    assert_eq!(candlestick.pane_action_count(1, true, true), 4);
-    assert_eq!(candlestick.pane_action_count(2, false, false), 5);
-    assert_eq!(candlestick.pane_action_count(2, false, true), 6);
-    assert_eq!(candlestick.pane_action_count(2, true, true), 6);
+    assert_eq!(candlestick.pane_action_count(1, false, false), 2);
+    assert_eq!(candlestick.pane_action_count(1, false, true), 2);
+    assert_eq!(candlestick.pane_action_count(1, true, false), 2);
+    assert_eq!(candlestick.pane_action_count(1, true, true), 3);
+    assert_eq!(candlestick.pane_action_count(2, false, false), 4);
+    assert_eq!(candlestick.pane_action_count(2, false, true), 5);
+    assert_eq!(candlestick.pane_action_count(2, true, true), 5);
 
     let mut heatmap = State::default();
     heatmap.set_content_and_streams(vec![ticker()], ContentKind::HeatmapChart);
-    assert_eq!(heatmap.pane_action_count(1, false, false), 3);
-    assert_eq!(heatmap.pane_action_count(2, false, true), 6);
+    assert_eq!(heatmap.pane_action_count(1, false, false), 2);
+    assert_eq!(heatmap.pane_action_count(2, false, true), 5);
 
     let mut gex = State::default();
     gex.set_content_and_streams(vec![ticker()], ContentKind::GexChart);
-    assert_eq!(gex.pane_action_count(1, false, false), 2);
-    assert_eq!(gex.pane_action_count(1, true, true), 3);
-    assert_eq!(gex.pane_action_count(2, false, false), 4);
-    assert_eq!(gex.pane_action_count(2, false, true), 5);
+    assert_eq!(gex.pane_action_count(1, false, false), 1);
+    assert_eq!(gex.pane_action_count(1, true, true), 2);
+    assert_eq!(gex.pane_action_count(2, false, false), 3);
+    assert_eq!(gex.pane_action_count(2, false, true), 4);
 }
 
 #[test]
@@ -1051,7 +1047,6 @@ fn gex_header_width_grows_for_longer_references_and_wider_asset_selector() {
         },
         Vec::new(),
         Settings::default(),
-        None,
     );
     assert!(long.gex_header_left_width(500.0) > short.gex_header_left_width(500.0));
     assert!(short.gex_header_left_width(300.0) > short.gex_header_left_width(299.0));

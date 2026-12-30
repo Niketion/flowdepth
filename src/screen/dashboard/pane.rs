@@ -22,7 +22,7 @@ use crate::{
 };
 use data::{
     chart::indicator::UiIndicator,
-    layout::pane::{ContentKind, LinkGroup, Settings, VisualConfig},
+    layout::pane::{ContentKind, Settings, VisualConfig},
     stream::PersistStreamKind,
 };
 use exchange::TickerInfo;
@@ -33,7 +33,7 @@ use std::time::Instant;
 pub enum Effect {
     RefreshStreams,
     RequestFetch(Vec<FetchSpec>),
-    SwitchTickersInGroup(TickerInfo),
+    SwitchFocusedPaneTicker(TickerInfo),
     FocusWidget(iced::widget::Id),
     ScrollNews(iced::widget::Id),
 }
@@ -74,7 +74,6 @@ pub enum Message {
     Restore,
     Popout,
     Merge(pane_grid::Pane),
-    SwitchLinkGroup(pane_grid::Pane, Option<LinkGroup>),
     VisualConfigChanged(pane_grid::Pane, VisualConfig, bool),
     PaneEvent(pane_grid::Pane, Event),
 }
@@ -111,7 +110,6 @@ pub struct State {
     pub notifications: Vec<Toast>,
     pub streams: ResolvedStream,
     pub status: Status,
-    pub link_group: Option<LinkGroup>,
     gex_liquidity_missing_logged: bool,
 }
 
@@ -143,13 +141,11 @@ impl State {
         content: Content,
         streams: Vec<PersistStreamKind>,
         settings: Settings,
-        link_group: Option<LinkGroup>,
     ) -> Self {
         let mut state = Self {
             content,
             settings,
             streams: ResolvedStream::waiting(streams),
-            link_group,
             ..Default::default()
         };
         if matches!(state.content, Content::Gex { .. } | Content::News(_)) {
@@ -300,7 +296,6 @@ impl Default for State {
             streams: ResolvedStream::waiting(vec![]),
             notifications: vec![],
             status: Status::Ready,
-            link_group: None,
             gex_liquidity_missing_logged: false,
         }
     }

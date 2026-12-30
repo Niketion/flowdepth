@@ -356,7 +356,7 @@ pub(crate) fn handle_sidebar(
                         kind,
                     )
                 } else {
-                    workspace.active_dashboard_mut().switch_tickers_in_group(
+                    workspace.active_dashboard_mut().switch_active_pane_ticker(
                         &handles,
                         main_window_id,
                         ticker_info,
@@ -409,7 +409,7 @@ pub(crate) fn handle_command_palette(
             let main_window = window_state.main_window.id;
             workspace
                 .active_dashboard_mut()
-                .switch_tickers_in_group(&data_sources.exchange, main_window, ticker_info)
+                .switch_active_pane_ticker(&data_sources.exchange, main_window, ticker_info)
                 .map(|event| Message::Dashboard {
                     layout_id: None,
                     event,

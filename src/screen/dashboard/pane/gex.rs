@@ -16,7 +16,6 @@ use super::{Content, Event, Message, State};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GexLiquidityReferenceSource {
     Persisted,
-    LinkGroup,
     SingleCompatible,
     Manual,
 }
@@ -71,7 +70,6 @@ impl State {
         &self,
     ) -> Option<(
         exchange::options::OptionsUnderlying,
-        bool,
         Option<TickerInfo>,
         Option<GexLiquidityReferenceSource>,
     )> {
@@ -87,9 +85,6 @@ impl State {
         };
         Some((
             *underlying,
-            chart
-                .as_ref()
-                .is_some_and(|chart| chart.config().liquidity_reference_follow_link_group),
             chart
                 .as_ref()
                 .and_then(GexChart::liquidity_reference)

@@ -811,11 +811,6 @@ pub fn gex_cfg_view<'a>(
             cfg.liquidity_depth_bps
         )),
         liquidity_depth,
-        toggle(
-            "Follow selected/link-group ticker",
-            cfg.liquidity_reference_follow_link_group,
-            |c, v| c.liquidity_reference_follow_link_group = v
-        ),
         toggle("Show call GEX", cfg.show_call_gex, |c, v| c.show_call_gex =
             v),
         toggle("Show put GEX", cfg.show_put_gex, |c, v| c.show_put_gex = v),

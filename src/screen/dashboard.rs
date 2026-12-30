@@ -179,6 +179,17 @@ impl Dashboard {
     }
 
     #[cfg(test)]
+    pub(crate) fn pane_streams(&self) -> Vec<StreamKind> {
+        let mut streams = self
+            .stream_index
+            .iter_streams()
+            .copied()
+            .collect::<Vec<_>>();
+        streams.sort_by_key(|stream| format!("{stream:?}"));
+        streams
+    }
+
+    #[cfg(test)]
     pub(crate) fn last_live_watermark_count_for_bench(&self) -> usize {
         self.backfill.watermark_count()
     }
@@ -509,25 +520,6 @@ impl Dashboard {
                     return (self.refresh_streams(main_window.id), None);
                 }
             }
-            pane::Message::SwitchLinkGroup(pane, group) => {
-                let group_is_none = group.is_none();
-                let link_task = layout::switch_link_group(
-                    &mut self.panes,
-                    &mut self.popout,
-                    &mut self.streams,
-                    handles,
-                    main_window.id,
-                    *layout_id,
-                    window,
-                    pane,
-                    group,
-                );
-                self.reconcile_gex_liquidity_references(main_window.id);
-                if group_is_none {
-                    return (self.refresh_streams(main_window.id), None);
-                }
-                return (link_task.chain(self.refresh_streams(main_window.id)), None);
-            }
             pane::Message::Popout => {
                 for (pane_window, _, state) in self.iter_all_panes_mut(main_window.id) {
                     if pane_window == window
@@ -618,8 +610,8 @@ impl Dashboard {
                     &mut pending_trade_fetches,
                 )
                 .chain(self.refresh_streams(main_window.id)),
-                Some(pane::Effect::SwitchTickersInGroup(ticker_info)) => {
-                    self.switch_tickers_in_group(handles, main_window.id, ticker_info)
+                Some(pane::Effect::SwitchFocusedPaneTicker(ticker_info)) => {
+                    self.switch_active_pane_ticker(handles, main_window.id, ticker_info)
                 }
                 Some(pane::Effect::ScrollNews(id)) => iced::widget::operation::snap_to(
                     id,
@@ -1076,11 +1068,6 @@ impl Dashboard {
             state.settings.visual_config = None;
         }
 
-        let previous_ticker = state.stream_pair();
-        if previous_ticker.is_some() && previous_ticker != Some(ticker_info) {
-            state.link_group = None;
-        }
-
         let streams = state.set_content_and_streams(vec![ticker_info], content_kind);
 
         if let Some((_, studies, clusters)) = &synced {
@@ -1118,7 +1105,7 @@ impl Dashboard {
                 state.stream_pair().or_else(|| {
                     state
                         .gex_liquidity_resolution()
-                        .and_then(|(_, _, reference, _)| reference)
+                        .and_then(|(_, reference, _)| reference)
                 })
             })
         });
@@ -1181,65 +1168,58 @@ impl Dashboard {
         task
     }
 
-    pub fn switch_tickers_in_group(
+    pub fn switch_active_pane_ticker(
         &mut self,
         handles: &AdapterHandles,
         main_window: window::Id,
         ticker_info: TickerInfo,
     ) -> Task<Message> {
-        if self.focus.is_none()
-            && self.panes.len() == 1
-            && let Some((pane_id, _)) = self.panes.iter().next()
-        {
-            self.focus = Some((main_window, *pane_id));
-        }
-
-        let link_group = self.focus.and_then(|(window, pane)| {
-            self.get_pane(main_window, window, pane)
-                .and_then(|state| state.link_group)
-        });
-
-        if let Some(group) = link_group {
-            let pane_infos: Vec<(window::Id, pane_grid::Pane, ContentKind)> = self
-                .iter_all_panes_mut(main_window)
+        if self.focus.is_none() {
+            let compatible = self
+                .iter_all_panes(main_window)
                 .filter_map(|(window, pane, state)| {
-                    if state.link_group == Some(group) {
-                        Some((window, pane, state.content.kind()))
-                    } else {
-                        None
-                    }
+                    let kind = state.content.kind();
+                    (!matches!(kind, ContentKind::NewsTracker | ContentKind::Starter))
+                        .then_some((window, pane, kind))
                 })
-                .collect();
-
-            let tasks: Vec<Task<Message>> = pane_infos
-                .iter()
-                .map(|(window, pane, content_kind)| {
-                    self.init_pane(
-                        handles,
-                        main_window,
-                        *window,
-                        *pane,
-                        ticker_info,
-                        *content_kind,
-                    )
-                })
-                .collect();
-            self.reconcile_gex_liquidity_references(main_window);
-            Task::batch(tasks).chain(self.refresh_streams(main_window))
-        } else if let Some((window, pane)) = self.focus {
-            if let Some(state) = self.get_mut_pane(main_window, window, pane) {
-                let content_kind = state.content.kind();
-                self.init_focused_pane(handles, main_window, ticker_info, content_kind)
-            } else {
-                Task::done(Message::Notification(Toast::warn(
-                    "Couldn't get focused pane's content".to_string(),
-                )))
+                .collect::<Vec<_>>();
+            let total_panes = self.iter_all_panes(main_window).count();
+            if compatible.len() == 1 {
+                let (window, pane, kind) = compatible[0];
+                self.focus = Some((window, pane));
+                return self.init_focused_pane(handles, main_window, ticker_info, kind);
             }
-        } else {
-            Task::done(Message::Notification(Toast::warn(
-                "No link group or focused pane found".to_string(),
-            )))
+            let message = if total_panes > 1 {
+                "Select a pane first to switch its market"
+            } else {
+                "Select a market-compatible pane to switch its ticker"
+            };
+            return Task::done(Message::Notification(Toast::warn(message.to_string())));
         }
+
+        let Some((window, pane)) = self.focus else {
+            return Task::done(Message::Notification(Toast::warn(
+                "Select a pane first to switch its market".to_string(),
+            )));
+        };
+        let Some(content_kind) = self
+            .get_pane(main_window, window, pane)
+            .map(|state| state.content.kind())
+        else {
+            return Task::done(Message::Notification(Toast::warn(
+                "Couldn't get focused pane's content".to_string(),
+            )));
+        };
+        if matches!(
+            content_kind,
+            ContentKind::NewsTracker | ContentKind::Starter
+        ) {
+            return Task::done(Message::Notification(Toast::warn(
+                "Select a market-compatible pane to switch its ticker".to_string(),
+            )));
+        }
+
+        self.init_focused_pane(handles, main_window, ticker_info, content_kind)
     }
 
     pub fn toggle_trade_fetch(&mut self, is_enabled: bool, main_window: &Window) {
@@ -2074,12 +2054,8 @@ mod stream_invalidation_tests {
                 }
             }
         };
-        let mut state = pane::State::from_config(
-            content,
-            Vec::new(),
-            data::layout::pane::Settings::default(),
-            None,
-        );
+        let mut state =
+            pane::State::from_config(content, Vec::new(), data::layout::pane::Settings::default());
         state.streams = ResolvedStream::Ready(vec![StreamKind::Trades { ticker_info: info }]);
         state
     }
@@ -2373,7 +2349,6 @@ mod stream_invalidation_tests {
                 },
                 Vec::new(),
                 data::layout::pane::Settings::default(),
-                None,
             )
         } else {
             trade_pane(TradePaneKind::Heatmap, info)

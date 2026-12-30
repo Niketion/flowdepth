@@ -7,7 +7,7 @@ use data::{
         indicator::{HeatmapIndicator, KlineIndicator},
         kline::{ClusterKind, ClusterScaling, Config as KlineConfig, KlineChartKind},
     },
-    layout::pane::{Axis, ContentKind, LinkGroup, PaneSetup, Settings, VisualConfig},
+    layout::pane::{Axis, ContentKind, PaneSetup, Settings, VisualConfig},
     news,
     stream::{PersistDepth, PersistStreamKind},
 };
@@ -50,7 +50,7 @@ impl WorkspacePreset {
     pub fn summary(&self) -> &'static str {
         match self {
             Self::ScalpingOrderFlow => {
-                "Candlestick, footprint, heatmap, DOM and tape on one linked market."
+                "Candlestick, footprint, heatmap, DOM and tape on one market."
             }
             Self::MarketStructure => "Price structure, liquidity heatmap, comparison and news.",
             Self::OptionsIntelligence => "GEX overlay, standalone GEX chart, DOM and news.",
@@ -61,82 +61,68 @@ impl WorkspacePreset {
     pub fn build_dashboard(&self, ticker: Option<TickerInfo>) -> Dashboard {
         let ticker = ticker.unwrap_or_else(default_ticker);
         let pane = match self {
-            Self::ScalpingOrderFlow => {
-                let link_group = Some(LinkGroup::A);
+            Self::ScalpingOrderFlow => split(
+                Axis::Horizontal,
+                0.62,
                 split(
-                    Axis::Horizontal,
-                    0.62,
-                    split(
-                        Axis::Vertical,
-                        0.55,
-                        candlestick(ticker, false, false, link_group),
-                        footprint(ticker, link_group),
-                    ),
-                    split(
-                        Axis::Vertical,
-                        0.58,
-                        shader_heatmap(ticker, link_group),
-                        split(
-                            Axis::Horizontal,
-                            0.5,
-                            ladder(ticker, link_group),
-                            time_and_sales(ticker, link_group),
-                        ),
-                    ),
-                )
-            }
-            Self::MarketStructure => {
-                let link_group = Some(LinkGroup::A);
+                    Axis::Vertical,
+                    0.55,
+                    candlestick(ticker, false, false),
+                    footprint(ticker),
+                ),
                 split(
-                    Axis::Horizontal,
-                    0.68,
+                    Axis::Vertical,
+                    0.58,
+                    shader_heatmap(ticker),
                     split(
-                        Axis::Vertical,
-                        0.6,
-                        candlestick(ticker, false, false, link_group),
-                        shader_heatmap(ticker, link_group),
+                        Axis::Horizontal,
+                        0.5,
+                        ladder(ticker),
+                        time_and_sales(ticker),
                     ),
-                    split(Axis::Vertical, 0.5, comparison(ticker, link_group), news()),
-                )
-            }
-            Self::OptionsIntelligence => {
-                let link_group = Some(LinkGroup::A);
+                ),
+            ),
+            Self::MarketStructure => split(
+                Axis::Horizontal,
+                0.68,
                 split(
-                    Axis::Horizontal,
-                    0.64,
-                    split(
-                        Axis::Vertical,
-                        0.58,
-                        candlestick(ticker, true, false, link_group),
-                        ladder(ticker, link_group),
-                    ),
-                    split(Axis::Vertical, 0.55, gex(ticker, link_group), news()),
-                )
-            }
+                    Axis::Vertical,
+                    0.6,
+                    candlestick(ticker, false, false),
+                    shader_heatmap(ticker),
+                ),
+                split(Axis::Vertical, 0.5, comparison(ticker), news()),
+            ),
+            Self::OptionsIntelligence => split(
+                Axis::Horizontal,
+                0.64,
+                split(
+                    Axis::Vertical,
+                    0.58,
+                    candlestick(ticker, true, false),
+                    ladder(ticker),
+                ),
+                split(Axis::Vertical, 0.55, gex(ticker), news()),
+            ),
             Self::FullWorkspace => {
-                let link_group = Some(LinkGroup::A);
                 let left_column = split(
                     Axis::Horizontal,
                     0.72,
-                    shader_heatmap_with_basis(
-                        ticker,
-                        link_group,
-                        Some(Basis::Time(Timeframe::MS500)),
-                    ),
-                    time_and_sales(ticker, link_group),
+                    shader_heatmap_with_basis(ticker, Some(Basis::Time(Timeframe::MS500))),
+                    time_and_sales(ticker),
                 );
                 let center_column = split(
                     Axis::Horizontal,
                     0.42,
-                    candlestick(ticker, false, true, link_group),
+                    candlestick(ticker, false, true),
                     split(
                         Axis::Horizontal,
                         0.60,
-                        footprint(ticker, link_group),
-                        comparison(ticker, link_group),
+                        footprint(ticker),
+                        comparison(ticker),
                     ),
                 );
-                let right_column = split(Axis::Horizontal, 0.52, gex(ticker, link_group), news());
+                let right_column = split(Axis::Horizontal, 0.52, gex(ticker), news());
                 split(
                     Axis::Vertical,
                     0.27,
@@ -145,12 +131,7 @@ impl WorkspacePreset {
                         Axis::Vertical,
                         0.384,
                         center_column,
-                        split(
-                            Axis::Vertical,
-                            0.378,
-                            ladder(ticker, link_group),
-                            right_column,
-                        ),
+                        split(Axis::Vertical, 0.378, ladder(ticker), right_column),
                     ),
                 )
             }
@@ -238,12 +219,7 @@ fn kline_layout() -> ViewConfig {
     }
 }
 
-fn candlestick(
-    ticker: TickerInfo,
-    gex_overlay: bool,
-    vwap: bool,
-    link_group: Option<LinkGroup>,
-) -> Pane {
+fn candlestick(ticker: TickerInfo, gex_overlay: bool, vwap: bool) -> Pane {
     let kind = ContentKind::CandlestickChart;
     let setup = pane_setup(kind, ticker);
     let mut indicators = vec![KlineIndicator::Volume];
@@ -268,11 +244,11 @@ fn candlestick(
         stream_type: streams_for(&setup, kind),
         settings,
         indicators,
-        link_group,
+        link_group: None,
     }
 }
 
-fn footprint(ticker: TickerInfo, link_group: Option<LinkGroup>) -> Pane {
+fn footprint(ticker: TickerInfo) -> Pane {
     let kind = ContentKind::FootprintChart;
     let setup = pane_setup(kind, ticker);
     let mut settings = settings_for(&setup);
@@ -292,19 +268,15 @@ fn footprint(ticker: TickerInfo, link_group: Option<LinkGroup>) -> Pane {
         stream_type: streams_for(&setup, kind),
         settings,
         indicators: vec![KlineIndicator::Volume],
-        link_group,
+        link_group: None,
     }
 }
 
-fn shader_heatmap(ticker: TickerInfo, link_group: Option<LinkGroup>) -> Pane {
-    shader_heatmap_with_basis(ticker, link_group, None)
+fn shader_heatmap(ticker: TickerInfo) -> Pane {
+    shader_heatmap_with_basis(ticker, None)
 }
 
-fn shader_heatmap_with_basis(
-    ticker: TickerInfo,
-    link_group: Option<LinkGroup>,
-    basis: Option<Basis>,
-) -> Pane {
+fn shader_heatmap_with_basis(ticker: TickerInfo, basis: Option<Basis>) -> Pane {
     let kind = ContentKind::ShaderHeatmap;
     let setup = pane_setup_with_basis(kind, ticker, basis);
 
@@ -313,11 +285,11 @@ fn shader_heatmap_with_basis(
         stream_type: streams_for(&setup, kind),
         settings: settings_for(&setup),
         indicators: vec![HeatmapIndicator::Volume],
-        link_group,
+        link_group: None,
     }
 }
 
-fn ladder(ticker: TickerInfo, link_group: Option<LinkGroup>) -> Pane {
+fn ladder(ticker: TickerInfo) -> Pane {
     let kind = ContentKind::Ladder;
     let setup = pane_setup(kind, ticker);
     let mut settings = settings_for(&setup);
@@ -329,33 +301,33 @@ fn ladder(ticker: TickerInfo, link_group: Option<LinkGroup>) -> Pane {
     Pane::Ladder {
         stream_type: streams_for(&setup, kind),
         settings,
-        link_group,
+        link_group: None,
     }
 }
 
-fn time_and_sales(ticker: TickerInfo, link_group: Option<LinkGroup>) -> Pane {
+fn time_and_sales(ticker: TickerInfo) -> Pane {
     let kind = ContentKind::TimeAndSales;
     let setup = pane_setup(kind, ticker);
 
     Pane::TimeAndSales {
         stream_type: streams_for(&setup, kind),
         settings: settings_for(&setup),
-        link_group,
+        link_group: None,
     }
 }
 
-fn comparison(ticker: TickerInfo, link_group: Option<LinkGroup>) -> Pane {
+fn comparison(ticker: TickerInfo) -> Pane {
     let kind = ContentKind::ComparisonChart;
     let setup = pane_setup(kind, ticker);
 
     Pane::ComparisonChart {
         stream_type: streams_for(&setup, kind),
         settings: settings_for(&setup),
-        link_group,
+        link_group: None,
     }
 }
 
-fn gex(ticker: TickerInfo, link_group: Option<LinkGroup>) -> Pane {
+fn gex(ticker: TickerInfo) -> Pane {
     let kind = ContentKind::GexChart;
     let setup = pane_setup(kind, ticker);
     let underlying = OptionsUnderlying::Btc;
@@ -367,7 +339,7 @@ fn gex(ticker: TickerInfo, link_group: Option<LinkGroup>) -> Pane {
         underlying,
         liquidity_reference,
         settings: settings_for(&setup),
-        link_group,
+        link_group: None,
     }
 }
 
@@ -480,7 +452,7 @@ mod tests {
     }
 
     #[test]
-    fn workspace_panes_have_streams_basis_multiplier_and_link_group() {
+    fn workspace_panes_have_streams_basis_and_multiplier() {
         let ticker = market("ETHUSDT");
         for preset in [
             WorkspacePreset::ScalpingOrderFlow,
@@ -501,7 +473,7 @@ mod tests {
                         assert_eq!(stream_type.len(), 2);
                         assert!(settings.selected_basis.is_some());
                         assert!(settings.tick_multiply.is_some());
-                        assert_eq!(*link_group, Some(LinkGroup::A));
+                        assert!(link_group.is_none());
                     }
                     Pane::KlineChart {
                         stream_type,
@@ -511,7 +483,7 @@ mod tests {
                     } => {
                         assert!(!stream_type.is_empty());
                         assert!(settings.selected_basis.is_some());
-                        assert_eq!(*link_group, Some(LinkGroup::A));
+                        assert!(link_group.is_none());
                     }
                     Pane::ShaderHeatmap {
                         stream_type,
@@ -522,7 +494,7 @@ mod tests {
                         assert_eq!(stream_type.len(), 2);
                         assert!(settings.selected_basis.is_some());
                         assert!(settings.tick_multiply.is_some());
-                        assert_eq!(*link_group, Some(LinkGroup::A));
+                        assert!(link_group.is_none());
                     }
                     Pane::Ladder {
                         stream_type,
@@ -532,7 +504,7 @@ mod tests {
                         assert_eq!(stream_type.len(), 2);
                         assert!(settings.selected_basis.is_some());
                         assert!(settings.tick_multiply.is_some());
-                        assert_eq!(*link_group, Some(LinkGroup::A));
+                        assert!(link_group.is_none());
                     }
                     Pane::TimeAndSales {
                         stream_type,
@@ -540,7 +512,7 @@ mod tests {
                         ..
                     } => {
                         assert!(!stream_type.is_empty());
-                        assert_eq!(*link_group, Some(LinkGroup::A));
+                        assert!(link_group.is_none());
                     }
                     Pane::ComparisonChart {
                         stream_type,
@@ -549,7 +521,7 @@ mod tests {
                     } => {
                         assert!(!stream_type.is_empty());
                         assert!(settings.selected_basis.is_some());
-                        assert_eq!(*link_group, Some(LinkGroup::A));
+                        assert!(link_group.is_none());
                     }
                     Pane::GexChart {
                         underlying,
@@ -557,7 +529,7 @@ mod tests {
                         ..
                     } => {
                         assert_eq!(*underlying, OptionsUnderlying::Btc);
-                        assert_eq!(*link_group, Some(LinkGroup::A));
+                        assert!(link_group.is_none());
                     }
                     Pane::NewsTracker { .. } => {}
                     Pane::HeatmapChart { .. } | Pane::Starter { .. } | Pane::Split { .. } => {

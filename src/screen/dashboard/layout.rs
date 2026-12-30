@@ -10,18 +10,11 @@ use super::{
     stream_index::StreamIndex,
     streams::StreamCache,
 };
-use crate::{
-    connector::{ResolvedStream, fetcher},
-    window,
-    windowing::WindowingMode,
-};
-use data::layout::{
-    WindowSpec,
-    pane::{LinkGroup, VisualConfig},
-};
+use crate::{connector::ResolvedStream, window, windowing::WindowingMode};
+use data::layout::{WindowSpec, pane::VisualConfig};
 use exchange::{
     TickerInfo,
-    adapter::{AdapterHandles, StreamKind, UniqueStreams},
+    adapter::{StreamKind, UniqueStreams},
 };
 use iced::{
     Task,
@@ -58,7 +51,8 @@ pub struct DashboardHealthSummary {
     pub stale_panes: usize,
     pub blocked_panes: usize,
     pub pending_backfills: usize,
-    pub active_market: Option<(TickerInfo, Option<LinkGroup>)>,
+    pub active_market: Option<TickerInfo>,
+    pub active_pane_title: Option<&'static str>,
 }
 
 pub(super) struct LoadLayoutOutcome {
@@ -322,67 +316,6 @@ pub(super) fn new_pane(
         .map(|(new_pane, _)| (main_window, new_pane))
 }
 
-pub(super) fn switch_link_group(
-    panes: &mut pane_grid::State<pane::State>,
-    popout: &mut HashMap<window::Id, (pane_grid::State<pane::State>, WindowSpec)>,
-    unique_streams: &mut UniqueStreams,
-    handles: &AdapterHandles,
-    main_window: window::Id,
-    layout_id: uuid::Uuid,
-    window: window::Id,
-    pane: pane_grid::Pane,
-    group: Option<LinkGroup>,
-) -> Task<Message> {
-    if group.is_none() {
-        if let Some(state) = get_mut_pane(panes, popout, main_window, window, pane) {
-            state.link_group = None;
-        }
-        return Task::none();
-    }
-
-    let maybe_ticker_info = iter_all_panes(panes, popout, main_window)
-        .filter(|(w, p, _)| !(*w == window && *p == pane))
-        .find_map(|(_, _, other_state)| {
-            if other_state.link_group == group {
-                other_state.stream_pair()
-            } else {
-                None
-            }
-        });
-
-    let mut link_task = Task::none();
-    if let Some(state) = get_mut_pane(panes, popout, main_window, window, pane) {
-        state.link_group = group;
-        state.modal = None;
-
-        if let Some(ticker_info) = maybe_ticker_info
-            && state.stream_pair() != Some(ticker_info)
-        {
-            let pane_id = state.unique_id();
-            let content_kind = state.content.kind();
-
-            let streams = state.set_content_and_streams(vec![ticker_info], content_kind);
-            unique_streams.extend(streams.iter());
-
-            for stream in &streams {
-                if let StreamKind::Kline { .. } = stream {
-                    link_task = fetcher::kline_fetch_task(
-                        handles.clone(),
-                        layout_id,
-                        pane_id,
-                        *stream,
-                        None,
-                        None,
-                    )
-                    .map(Message::from);
-                    break;
-                }
-            }
-        }
-    }
-    link_task
-}
-
 pub(super) fn apply_visual_config(
     panes: &mut pane_grid::State<pane::State>,
     popout: &mut HashMap<window::Id, (pane_grid::State<pane::State>, WindowSpec)>,
@@ -522,27 +455,20 @@ pub(super) fn health_summary(
         get_pane(panes, popout, main_window, window, pane).and_then(|state| {
             state
                 .stream_pair()
-                .map(|ticker_info| (ticker_info, state.link_group))
+                .map(|ticker_info| (ticker_info, state.pane_component_title()))
         })
-    });
-
-    let first_linked = iter_all_panes(panes, popout, main_window).find_map(|(_, _, state)| {
-        if state.link_group.is_some() {
-            state
-                .stream_pair()
-                .map(|ticker_info| (ticker_info, state.link_group))
-        } else {
-            None
-        }
     });
 
     let first_market = iter_all_panes(panes, popout, main_window).find_map(|(_, _, state)| {
         state
             .stream_pair()
-            .map(|ticker_info| (ticker_info, state.link_group))
+            .map(|ticker_info| (ticker_info, state.pane_component_title()))
     });
 
-    summary.active_market = focused.or(first_linked).or(first_market);
+    if let Some((ticker_info, pane_title)) = focused.or(first_market) {
+        summary.active_market = Some(ticker_info);
+        summary.active_pane_title = pane_title;
+    }
     summary
 }
 
@@ -637,7 +563,6 @@ mod startup_load_status_tests {
             pane::Content::TimeAndSales(None),
             Vec::new(),
             data::layout::pane::Settings::default(),
-            None,
         );
         pane.streams = ResolvedStream::Blocked {
             streams: Vec::new(),

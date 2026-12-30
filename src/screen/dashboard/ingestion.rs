@@ -1994,7 +1994,6 @@ mod backfill_trade_tests {
             },
             Vec::new(),
             data::layout::pane::Settings::default(),
-            None,
         )
     }
 
@@ -2106,12 +2105,8 @@ mod stream_routing_tests {
     }
 
     fn pane_with_content(content: pane::Content, stream: StreamKind) -> pane::State {
-        let mut state = pane::State::from_config(
-            content,
-            Vec::new(),
-            data::layout::pane::Settings::default(),
-            None,
-        );
+        let mut state =
+            pane::State::from_config(content, Vec::new(), data::layout::pane::Settings::default());
         state.streams = ResolvedStream::Ready(vec![stream]);
         state
     }

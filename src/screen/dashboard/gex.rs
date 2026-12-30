@@ -18,11 +18,9 @@ enum GexReferenceMissingReason {
 
 fn resolve_gex_liquidity_reference(
     underlying: exchange::options::OptionsUnderlying,
-    follow_link_group: bool,
-    link_group: Option<data::layout::pane::LinkGroup>,
     current: Option<TickerInfo>,
     current_source: Option<pane::GexLiquidityReferenceSource>,
-    candidates: &[(Option<data::layout::pane::LinkGroup>, TickerInfo)],
+    candidates: &[TickerInfo],
 ) -> Result<(TickerInfo, pane::GexLiquidityReferenceSource), GexReferenceMissingReason> {
     let compatible = |ticker: TickerInfo| {
         exchange::options::resolve_gex_source(ticker.ticker)
@@ -38,19 +36,6 @@ fn resolve_gex_liquidity_reference(
         (compatible_tickers.len() == 1).then(|| compatible_tickers[0])
     };
 
-    if follow_link_group
-        && let Some(group) = link_group
-        && let Some(ticker) = unique(
-            candidates
-                .iter()
-                .filter_map(|(candidate_group, ticker)| {
-                    (*candidate_group == Some(group)).then_some(*ticker)
-                })
-                .collect(),
-        )
-    {
-        return Ok((ticker, pane::GexLiquidityReferenceSource::LinkGroup));
-    }
     if let Some(ticker) = current.filter(|ticker| {
         matches!(
             current_source,
@@ -65,7 +50,7 @@ fn resolve_gex_liquidity_reference(
     }
     let all_compatible = candidates
         .iter()
-        .map(|(_, ticker)| *ticker)
+        .copied()
         .filter(|ticker| compatible(*ticker))
         .collect::<Vec<_>>();
     if let Some(ticker) = unique(all_compatible.clone()) {
@@ -115,24 +100,16 @@ pub(super) fn reconcile_gex_liquidity_references(
     main_window: window::Id,
 ) -> bool {
     let candidates = iter_all_panes(panes, popout, main_window)
-        .filter_map(|(_, _, state)| state.stream_pair().map(|ticker| (state.link_group, ticker)))
+        .filter_map(|(_, _, state)| state.stream_pair())
         .collect::<Vec<_>>();
     let mut changed = false;
 
     for (_, _, state) in iter_all_panes_mut(panes, popout, main_window) {
-        let Some((underlying, follow_link_group, current, current_source)) =
-            state.gex_liquidity_resolution()
-        else {
+        let Some((underlying, current, current_source)) = state.gex_liquidity_resolution() else {
             continue;
         };
-        let resolution = resolve_gex_liquidity_reference(
-            underlying,
-            follow_link_group,
-            state.link_group,
-            current,
-            current_source,
-            &candidates,
-        );
+        let resolution =
+            resolve_gex_liquidity_reference(underlying, current, current_source, &candidates);
         let (reference, source) = resolution
             .as_ref()
             .map_or((None, None), |(ticker, source)| {
@@ -150,7 +127,6 @@ pub(super) fn reconcile_gex_liquidity_references(
                     ticker.exchange(),
                     match source {
                         pane::GexLiquidityReferenceSource::Persisted => "persisted",
-                        pane::GexLiquidityReferenceSource::LinkGroup => "link_group",
                         pane::GexLiquidityReferenceSource::SingleCompatible => "single_compatible",
                         pane::GexLiquidityReferenceSource::Manual => "manual",
                     }
@@ -472,7 +448,6 @@ pub(super) fn sync_gex(
 mod gex_liquidity_reference_tests {
     use super::*;
     use crate::screen::dashboard::pane;
-    use data::layout::pane::LinkGroup;
     use exchange::{
         Ticker,
         adapter::{Exchange, StreamKind},
@@ -490,30 +465,11 @@ mod gex_liquidity_reference_tests {
         assert_eq!(
             resolve_gex_liquidity_reference(
                 OptionsUnderlying::Btc,
-                false,
-                None,
                 Some(persisted),
                 Some(pane::GexLiquidityReferenceSource::Persisted),
-                &[(None, other)],
+                &[other],
             ),
             Ok((persisted, pane::GexLiquidityReferenceSource::Persisted))
-        );
-    }
-
-    #[test]
-    fn compatible_link_group_ticker_has_priority_and_incompatible_is_ignored() {
-        let btc = ticker("BTCUSDT", Exchange::BybitLinear);
-        let eth = ticker("ETHUSDT", Exchange::BinanceLinear);
-        assert_eq!(
-            resolve_gex_liquidity_reference(
-                OptionsUnderlying::Btc,
-                true,
-                Some(LinkGroup::A),
-                None,
-                None,
-                &[(Some(LinkGroup::A), eth), (Some(LinkGroup::A), btc)],
-            ),
-            Ok((btc, pane::GexLiquidityReferenceSource::LinkGroup))
         );
     }
 
@@ -522,25 +478,11 @@ mod gex_liquidity_reference_tests {
         let first = ticker("BTCUSDT", Exchange::BinanceLinear);
         let second = ticker("BTCUSDT", Exchange::BybitLinear);
         assert_eq!(
-            resolve_gex_liquidity_reference(
-                OptionsUnderlying::Btc,
-                false,
-                None,
-                None,
-                None,
-                &[(None, first)],
-            ),
+            resolve_gex_liquidity_reference(OptionsUnderlying::Btc, None, None, &[first],),
             Ok((first, pane::GexLiquidityReferenceSource::SingleCompatible))
         );
         assert_eq!(
-            resolve_gex_liquidity_reference(
-                OptionsUnderlying::Btc,
-                false,
-                None,
-                None,
-                None,
-                &[(None, first), (None, second)],
-            ),
+            resolve_gex_liquidity_reference(OptionsUnderlying::Btc, None, None, &[first, second],),
             Err(GexReferenceMissingReason::AmbiguousTickers)
         );
     }
@@ -551,8 +493,6 @@ mod gex_liquidity_reference_tests {
         assert_eq!(
             resolve_gex_liquidity_reference(
                 OptionsUnderlying::Btc,
-                false,
-                None,
                 Some(eth),
                 Some(pane::GexLiquidityReferenceSource::Persisted),
                 &[],
@@ -562,7 +502,7 @@ mod gex_liquidity_reference_tests {
     }
 
     #[test]
-    fn linked_ticker_change_updates_reference_and_replaces_stream() {
+    fn manual_ticker_change_updates_reference_and_replaces_stream() {
         let first = ticker("BTCUSDT", Exchange::BinanceLinear);
         let second = ticker("BTCUSDT", Exchange::BybitLinear);
         let mut state = pane::State::from_config(
@@ -579,22 +519,25 @@ mod gex_liquidity_reference_tests {
             },
             Vec::new(),
             data::layout::pane::Settings::default(),
-            Some(LinkGroup::A),
         );
         for expected in [first, second] {
+            state.set_gex_liquidity_reference(
+                Some(expected),
+                Some(pane::GexLiquidityReferenceSource::Manual),
+            );
             let (reference, source) = resolve_gex_liquidity_reference(
                 OptionsUnderlying::Btc,
-                true,
-                Some(LinkGroup::A),
                 state
                     .gex_liquidity_resolution()
-                    .and_then(|(_, _, reference, _)| reference),
+                    .and_then(|(_, reference, _)| reference),
                 state
                     .gex_liquidity_resolution()
-                    .and_then(|(_, _, _, source)| source),
-                &[(Some(LinkGroup::A), expected)],
+                    .and_then(|(_, _, source)| source),
+                &[expected],
             )
-            .expect("compatible linked ticker");
+            .expect("compatible manual ticker");
+            assert_eq!(reference, expected);
+            assert_eq!(source, pane::GexLiquidityReferenceSource::Manual);
             state.set_gex_liquidity_reference(Some(reference), Some(source));
             let depth = state
                 .streams

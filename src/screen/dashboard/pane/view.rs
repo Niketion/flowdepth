@@ -19,8 +19,8 @@ use crate::{
         panel::{self, ladder::Ladder, timeandsales::TimeAndSales},
         tickers_table::TickersTable,
     },
-    style::{self, Icon, icon_text, icons::UiIcon},
-    widget::{self, button_with_tooltip, chart::heatmap::HeatmapShader, link_group_button},
+    style::{self, icons::UiIcon},
+    widget::{self, chart::heatmap::HeatmapShader},
     window::{self, Window},
 };
 use data::{
@@ -29,7 +29,7 @@ use data::{
         Basis, KlineChartKind,
         indicator::{HeatmapIndicator, KlineIndicator},
     },
-    layout::pane::{ContentKind, LinkGroup},
+    layout::pane::ContentKind,
     stream::PersistStreamKind,
 };
 use exchange::{
@@ -79,7 +79,7 @@ impl State {
         )
     }
 
-    pub(super) fn pane_component_title(&self) -> Option<&'static str> {
+    pub(crate) fn pane_component_title(&self) -> Option<&'static str> {
         match self.content.kind() {
             ContentKind::ShaderHeatmap | ContentKind::HeatmapChart => Some("Liquidity Heatmap"),
             ContentKind::CandlestickChart => Some("Candlestick"),
@@ -726,9 +726,6 @@ impl State {
             matches!(&self.content, Content::Starter) || !self.content.initialized();
         let mut count = 0;
 
-        if !matches!(self.content, Content::Starter) && !is_news {
-            count += 1;
-        }
         if !treat_as_starter && !is_news {
             count += 1;
         }
@@ -1110,11 +1107,6 @@ impl State {
 
         let show_modal = |modal: Modal| Message::PaneEvent(pane, Event::ShowModal(modal));
 
-        if !matches!(self.content, Content::Starter) && !matches!(self.content, Content::News(_)) {
-            buttons = buttons.push(link_group_button(pane, self.link_group, |id| {
-                Message::PaneEvent(id, Event::ShowModal(Modal::LinkGroup))
-            }));
-        }
         if !treat_as_starter && !matches!(self.content, Content::News(_)) {
             buttons = buttons.push(pane_control_button(
                 UiIcon::Sliders,
@@ -1197,17 +1189,6 @@ impl State {
         let on_blur = Message::PaneEvent(pane, Event::HideModal);
 
         match &self.modal {
-            Some(Modal::LinkGroup) => {
-                let content = link_group_modal(pane, self.link_group);
-
-                stack_modal(
-                    base,
-                    content,
-                    on_blur,
-                    padding::right(12).left(4),
-                    Alignment::Start,
-                )
-            }
             Some(Modal::StreamModifier(modifier)) => stack_modal(
                 base,
                 modifier.view(self.stream_pair_kind()).map(move |message| {
@@ -1327,87 +1308,6 @@ impl State {
             None => base,
         }
     }
-}
-
-fn link_group_modal<'a>(
-    pane: pane_grid::Pane,
-    selected_group: Option<LinkGroup>,
-) -> Element<'a, Message> {
-    let mut grid = column![].spacing(style::spacing::XS);
-    let rows = LinkGroup::ALL.chunks(3);
-
-    for row_groups in rows {
-        let mut button_row = row![].spacing(style::spacing::XS);
-
-        for &group in row_groups {
-            let is_selected = selected_group == Some(group);
-            let btn_content: Element<'a, Message> = if is_selected {
-                row![
-                    icon_text(Icon::Checkmark, 10),
-                    style::mono_text(group.to_string()),
-                ]
-                .spacing(style::spacing::XXS)
-                .align_y(Alignment::Center)
-                .into()
-            } else {
-                style::mono_text(group.to_string())
-                    .align_x(Alignment::Center)
-                    .into()
-            };
-
-            let btn = if is_selected {
-                button_with_tooltip(
-                    btn_content,
-                    Message::SwitchLinkGroup(pane, None),
-                    Some("Unlink"),
-                    tooltip::Position::Bottom,
-                    move |theme, status| style::button::menu_body(theme, status, true),
-                )
-            } else {
-                button(btn_content)
-                    .on_press(Message::SwitchLinkGroup(pane, Some(group)))
-                    .style(move |theme, status| style::button::menu_body(theme, status, false))
-                    .into()
-            };
-
-            button_row = button_row.push(btn);
-        }
-
-        grid = grid.push(button_row);
-    }
-
-    let independent_selected = selected_group.is_none();
-    let independent_btn = button(
-        row![
-            icon_text(
-                if independent_selected {
-                    Icon::Checkmark
-                } else {
-                    Icon::Link
-                },
-                10,
-            ),
-            text("Independent (Unlinked)").size(style::text_size::SMALL),
-        ]
-        .spacing(style::spacing::XS)
-        .align_y(Alignment::Center),
-    )
-    .on_press(Message::SwitchLinkGroup(pane, None))
-    .style(move |theme, status| style::button::menu_body(theme, status, independent_selected))
-    .width(Length::Fill);
-
-    container(
-        column![
-            text("Link group").size(style::text_size::SECTION),
-            grid,
-            independent_btn,
-        ]
-        .spacing(style::spacing::SM),
-    )
-    .width(Length::Fit.max(240))
-    .padding(style::spacing::LG)
-    .style(style::chart_modal)
-    .into()
 }
 
 fn ticksize_modifier<'a>(

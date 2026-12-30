@@ -1263,7 +1263,7 @@ impl Flowsurface {
 
             let health = dashboard.health_summary(self.window.main_window.id);
             let active_market = health.active_market;
-            let ticker_stats = active_market.and_then(|(ticker_info, _)| {
+            let ticker_stats = active_market.and_then(|ticker_info| {
                 self.workspace
                     .sidebar
                     .tickers_table
@@ -1278,6 +1278,7 @@ impl Flowsurface {
             let header = screen::shell::header_view(screen::shell::HeaderContext {
                 layout_name,
                 active_market,
+                active_pane_title: health.active_pane_title,
                 ticker_stats,
                 connectivity_phase: self.market.market_connectivity.phase(),
                 connected_streams: self.market.market_connectivity.connected_count(),
@@ -1335,8 +1336,7 @@ impl Flowsurface {
                 expected_streams: self.market.market_connectivity.expected_count(),
                 offline_reason: self.market.market_connectivity.last_reason(),
                 debug_terminal_enabled: self.modals.debug_terminal.enabled(),
-                active_venue: active_market
-                    .map(|(ticker_info, _)| ticker_info.ticker.exchange.venue()),
+                active_venue: active_market.map(|ticker_info| ticker_info.ticker.exchange.venue()),
                 now_utc: None,
             });
 
