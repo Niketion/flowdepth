@@ -41,6 +41,10 @@ pub struct State {
     pub automatic_update_checks: bool,
     #[serde(default)]
     pub dismissed_update_version: Option<String>,
+    #[serde(default = "default_true")]
+    pub auto_save_workspaces: bool,
+    #[serde(default = "default_true")]
+    pub restore_last_workspace: bool,
 }
 
 impl Default for State {
@@ -60,6 +64,8 @@ impl Default for State {
             cache_market_metadata: false,
             automatic_update_checks: true,
             dismissed_update_version: None,
+            auto_save_workspaces: true,
+            restore_last_workspace: true,
             favorite_drawing_tools: Vec::new(),
         }
     }
@@ -94,8 +100,20 @@ impl State {
             cache_market_metadata,
             automatic_update_checks: true,
             dismissed_update_version: None,
+            auto_save_workspaces: true,
+            restore_last_workspace: true,
             favorite_drawing_tools: Vec::new(),
         }
+    }
+
+    pub fn with_workspace_preferences(
+        mut self,
+        auto_save_workspaces: bool,
+        restore_last_workspace: bool,
+    ) -> Self {
+        self.auto_save_workspaces = auto_save_workspaces;
+        self.restore_last_workspace = restore_last_workspace;
+        self
     }
 
     pub fn with_update_preferences(

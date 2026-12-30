@@ -15,6 +15,8 @@ pub mod presets;
 
 pub struct Layout {
     pub id: LayoutId,
+    pub market: Option<exchange::Ticker>,
+    pub template_source: Option<data::layout::WorkspaceTemplateId>,
     pub dashboard: Dashboard,
 }
 
@@ -51,6 +53,8 @@ pub struct SavedState {
     pub cache_market_metadata: bool,
     pub automatic_update_checks: bool,
     pub dismissed_update_version: Option<String>,
+    pub auto_save_workspaces: bool,
+    pub restore_last_workspace: bool,
     pub favorite_drawing_tools: Vec<data::chart::kline::drawing::DrawingTool>,
 }
 
@@ -105,6 +109,8 @@ impl Default for SavedState {
             cache_market_metadata: false,
             automatic_update_checks: true,
             dismissed_update_version: None,
+            auto_save_workspaces: true,
+            restore_last_workspace: true,
             favorite_drawing_tools: Vec::new(),
         }
     }
@@ -119,20 +125,71 @@ pub fn dashboard_from_data(dashboard: data::Dashboard, layout_id: Uuid) -> Dashb
     Dashboard::from_config(configuration(dashboard.pane), popout_windows, layout_id)
 }
 
-/// Retarget a copied layout without carrying market data or price drawings from
-/// the source market. Returns whether any GEX pane needed the BTC fallback.
-pub fn retarget_dashboard(
-    dashboard: &mut data::Dashboard,
-    market: exchange::TickerInfo,
-    btc_reference: Option<exchange::TickerInfo>,
-) -> bool {
-    fn retarget_pane(
-        pane: &mut data::Pane,
-        market: exchange::TickerInfo,
-        btc_reference: Option<exchange::TickerInfo>,
-    ) -> bool {
-        use data::layout::pane::{ContentKind, PaneSetup, VisualConfig};
-        use exchange::options::{OptionsUnderlying, resolve_gex_source};
+/// Retarget workspace-following panes to `market` without carrying market data
+/// or drawings from the source market. Independent panes stay untouched.
+/// Returns whether any workspace-following GEX pane is unsupported for `market`.
+pub fn retarget_dashboard(dashboard: &mut data::Dashboard, market: exchange::TickerInfo) -> bool {
+    use data::layout::pane::{ContentKind, MarketSource, PaneSetup};
+    use exchange::options::{OptionsUnderlying, resolve_gex_source};
+
+    fn retarget_pane(pane: &mut data::Pane, market: exchange::TickerInfo) -> bool {
+        if let data::Pane::Split { a, b, .. } = pane {
+            let a_unsupported = retarget_pane(a, market);
+            let b_unsupported = retarget_pane(b, market);
+            return a_unsupported || b_unsupported;
+        }
+
+        let follows_workspace = match pane {
+            data::Pane::HeatmapChart { settings, .. }
+            | data::Pane::ShaderHeatmap { settings, .. }
+            | data::Pane::KlineChart { settings, .. }
+            | data::Pane::GexChart { settings, .. }
+            | data::Pane::ComparisonChart { settings, .. }
+            | data::Pane::TimeAndSales { settings, .. }
+            | data::Pane::Ladder { settings, .. } => {
+                settings.market_source == MarketSource::Workspace
+            }
+            data::Pane::NewsTracker { config } => config.market_source == MarketSource::Workspace,
+            data::Pane::Starter { .. } | data::Pane::Split { .. } => false,
+        };
+        if !follows_workspace {
+            return false;
+        }
+
+        match pane {
+            data::Pane::Starter { .. } | data::Pane::Split { .. } => return false,
+            data::Pane::NewsTracker { config } => {
+                let (symbol, _) = market.ticker.display_symbol_and_type();
+                config.workspace_asset = Some(data::news::normalize_asset(&symbol));
+                return false;
+            }
+            data::Pane::GexChart {
+                underlying,
+                liquidity_reference,
+                unsupported,
+                ..
+            } => {
+                if let Some(source) = resolve_gex_source(market.ticker) {
+                    *underlying = source.source_underlying();
+                    *liquidity_reference = Some(market);
+                    *unsupported = false;
+                    return false;
+                }
+                *underlying = OptionsUnderlying::Btc;
+                *liquidity_reference = None;
+                *unsupported = true;
+                return true;
+            }
+            data::Pane::ComparisonChart {
+                stream_type,
+                settings,
+                ..
+            } => {
+                retarget_comparison(stream_type, settings, market);
+                return false;
+            }
+            _ => {}
+        }
 
         let content_kind = match pane {
             data::Pane::HeatmapChart { .. } => ContentKind::HeatmapChart,
@@ -142,72 +199,20 @@ pub fn retarget_dashboard(
                 ..
             } => ContentKind::FootprintChart,
             data::Pane::KlineChart { .. } => ContentKind::CandlestickChart,
-            data::Pane::ComparisonChart { .. } => ContentKind::ComparisonChart,
             data::Pane::TimeAndSales { .. } => ContentKind::TimeAndSales,
             data::Pane::Ladder { .. } => ContentKind::Ladder,
-            _ => ContentKind::Starter,
+            _ => return false,
         };
         let (streams, settings) = match pane {
-            data::Pane::Split { a, b, .. } => {
-                let a_fallback = retarget_pane(a, market, btc_reference);
-                let b_fallback = retarget_pane(b, market, btc_reference);
-                return a_fallback || b_fallback;
-            }
-            data::Pane::Starter { .. } | data::Pane::NewsTracker { .. } => return false,
-            data::Pane::GexChart {
-                underlying,
-                liquidity_reference,
-                ..
-            } => {
-                if let Some(source) = resolve_gex_source(market.ticker) {
-                    *underlying = source.source_underlying();
-                    *liquidity_reference = Some(market);
-                    return false;
-                }
-                *underlying = OptionsUnderlying::Btc;
-                *liquidity_reference = liquidity_reference
-                    .filter(|reference| {
-                        resolve_gex_source(reference.ticker).is_some_and(|source| {
-                            source.source_underlying() == OptionsUnderlying::Btc
-                        })
-                    })
-                    .or(btc_reference);
-                return true;
-            }
             data::Pane::KlineChart {
                 stream_type,
                 drawings,
+                drawings_by_ticker,
                 settings,
                 ..
             } => {
-                if stream_type
-                    .iter()
-                    .any(|stream| stream_ticker(stream) != market.ticker)
-                {
-                    drawings.retain(|drawing| matches!(
-                        drawing.geometry,
-                        data::chart::kline::drawing::DrawingGeometry::VerticalLine { .. }
-                            | data::chart::kline::drawing::DrawingGeometry::FixedRangeVolumeProfile { .. }
-                    ));
-                }
-                (stream_type, settings)
-            }
-            data::Pane::ComparisonChart {
-                stream_type,
-                settings,
-                ..
-            } => {
-                if let Some(VisualConfig::Comparison(config)) = &mut settings.visual_config {
-                    // Keep the series color, but let the new symbol supply its name.
-                    config.colors = config
-                        .colors
-                        .first()
-                        .map(|(_, color)| {
-                            vec![(exchange::SerTicker::from_parts(market.ticker), *color)]
-                        })
-                        .unwrap_or_default();
-                    config.names.clear();
-                }
+                drawings.clear();
+                drawings_by_ticker.clear();
                 (stream_type, settings)
             }
             data::Pane::HeatmapChart {
@@ -230,6 +235,7 @@ pub fn retarget_dashboard(
                 settings,
                 ..
             } => (stream_type, settings),
+            _ => return false,
         };
         let previous_exchange = streams.first().map(|stream| stream_ticker(stream).exchange);
         let tick_multiplier = if previous_exchange
@@ -286,11 +292,118 @@ pub fn retarget_dashboard(
         false
     }
 
-    let mut used_fallback = retarget_pane(&mut dashboard.pane, market, btc_reference);
+    let mut unsupported_gex = retarget_pane(&mut dashboard.pane, market);
     for (pane, _) in &mut dashboard.popout {
-        used_fallback |= retarget_pane(pane, market, btc_reference);
+        unsupported_gex |= retarget_pane(pane, market);
     }
-    used_fallback
+    unsupported_gex
+}
+
+fn retarget_comparison(
+    stream_type: &mut Vec<data::stream::PersistStreamKind>,
+    settings: &mut data::layout::pane::Settings,
+    market: exchange::TickerInfo,
+) {
+    use data::layout::pane::{ContentKind, PaneSetup, VisualConfig};
+
+    let Some(old_primary) = stream_type.first().map(stream_ticker) else {
+        return;
+    };
+    let target = market.ticker;
+    if old_primary == target {
+        return;
+    }
+
+    let target_is_secondary = stream_type
+        .iter()
+        .any(|stream| stream_ticker(stream) == target);
+    let previous_exchange = old_primary.exchange;
+
+    for stream in stream_type.iter_mut() {
+        match stream {
+            data::stream::PersistStreamKind::Kline { ticker, timeframe } => {
+                if *ticker == old_primary {
+                    *ticker = target;
+                } else if target_is_secondary && *ticker == target {
+                    *ticker = old_primary;
+                }
+                if *ticker == target && !market.exchange().supports_kline_timeframe(*timeframe) {
+                    let basis = data::chart::Basis::default_kline_time(Some(market), *timeframe);
+                    if let data::chart::Basis::Time(supported) = basis {
+                        *timeframe = supported;
+                    }
+                }
+            }
+            data::stream::PersistStreamKind::Trades { ticker } => {
+                if *ticker == old_primary {
+                    *ticker = target;
+                } else if target_is_secondary && *ticker == target {
+                    *ticker = old_primary;
+                }
+            }
+            data::stream::PersistStreamKind::Depth(depth)
+            | data::stream::PersistStreamKind::DepthAndTrades(depth) => {
+                if depth.ticker == old_primary {
+                    depth.ticker = target;
+                } else if target_is_secondary && depth.ticker == target {
+                    depth.ticker = old_primary;
+                }
+            }
+        }
+    }
+    let mut retargeted = Vec::with_capacity(stream_type.len());
+    for stream in std::mem::take(stream_type) {
+        if !retargeted.contains(&stream) {
+            retargeted.push(stream);
+        }
+    }
+    *stream_type = retargeted;
+
+    let setup = PaneSetup::new(
+        ContentKind::ComparisonChart,
+        market,
+        None,
+        settings.selected_basis,
+        settings.tick_multiply,
+    );
+    if previous_exchange != market.exchange() {
+        settings.selected_basis = setup.basis;
+        settings.tick_multiply = setup.tick_multiplier;
+    }
+
+    if let Some(VisualConfig::Comparison(config)) = &mut settings.visual_config {
+        let old_ser = exchange::SerTicker::from_parts(old_primary);
+        let target_ser = exchange::SerTicker::from_parts(target);
+        for (key, _) in &mut config.colors {
+            if *key == old_ser {
+                *key = target_ser.clone();
+            } else if target_is_secondary && *key == target_ser {
+                *key = old_ser.clone();
+            }
+        }
+        config
+            .names
+            .retain(|(key, _)| *key != old_ser && !(target_is_secondary && *key == target_ser));
+
+        let mut seen_colors = Vec::new();
+        config.colors.retain(|(key, _)| {
+            if seen_colors.contains(key) {
+                false
+            } else {
+                seen_colors.push(key.clone());
+                true
+            }
+        });
+        let mut seen_names = Vec::new();
+        config.names.retain(|(key, _)| {
+            if seen_names.contains(key) {
+                false
+            } else {
+                seen_names.push(key.clone());
+                true
+            }
+        });
+    }
 }
 
 fn stream_ticker(stream: &data::stream::PersistStreamKind) -> exchange::Ticker {
@@ -307,7 +420,10 @@ pub fn export_template(layout: &Layout) -> Result<Vec<u8>, String> {
         format: TEMPLATE_FORMAT.to_string(),
         version: TEMPLATE_VERSION,
         layout: data::Layout {
+            id: None,
             name: layout.id.name.clone(),
+            market: layout.market.map(exchange::SerTicker::from_parts),
+            template_source: layout.template_source,
             dashboard: data::Dashboard::from(&layout.dashboard),
         },
     };
@@ -337,7 +453,9 @@ pub fn import_template(bytes: &[u8]) -> Result<data::Layout, String> {
         ));
     }
     validate_template_layout(&file.layout)?;
-    Ok(file.layout)
+    let mut layout = file.layout;
+    data::migrate_legacy_workspace_market_context(&mut layout);
+    Ok(layout)
 }
 
 fn validate_raw_template(value: &serde_json::Value) -> Result<(), String> {
@@ -478,20 +596,42 @@ impl From<&pane::State> for data::Pane {
                 kind,
                 layout,
                 drawings,
-                ..
-            } => data::Pane::KlineChart {
-                layout: chart.as_ref().map_or(layout.clone(), |c| c.chart_layout()),
-                kind: kind.clone(),
-                drawings: chart.as_ref().map_or(drawings.clone(), |c| c.drawings()),
-                stream_type: streams,
-                settings: pane.settings.clone(),
-                indicators: indicators.clone(),
-                link_group: None,
-            },
+                drawings_by_ticker,
+            } => {
+                let active_drawings = match chart.as_ref() {
+                    Some(chart) if matches!(chart.kind(), data::chart::KlineChartKind::Candles) => {
+                        chart.drawings()
+                    }
+                    _ => drawings.clone(),
+                };
+                let active_ticker = chart
+                    .as_ref()
+                    .map(|chart| chart.ticker_info().ticker)
+                    .or_else(|| streams.first().map(stream_ticker));
+                let mut drawings_by_ticker: Vec<_> = drawings_by_ticker
+                    .iter()
+                    .filter(|(ticker, _)| Some(**ticker) != active_ticker)
+                    .map(|(ticker, drawings)| {
+                        (exchange::SerTicker::from_parts(*ticker), drawings.clone())
+                    })
+                    .collect();
+                drawings_by_ticker.sort_by_key(|(ticker, _)| ticker.to_string());
+                data::Pane::KlineChart {
+                    layout: chart.as_ref().map_or(layout.clone(), |c| c.chart_layout()),
+                    kind: kind.clone(),
+                    drawings: active_drawings,
+                    drawings_by_ticker,
+                    stream_type: streams,
+                    settings: pane.settings.clone(),
+                    indicators: indicators.clone(),
+                    link_group: None,
+                }
+            }
             pane::Content::Gex {
                 chart,
                 underlying,
                 liquidity_reference,
+                unsupported,
                 ..
             } => {
                 let settings = data::layout::pane::Settings {
@@ -506,6 +646,7 @@ impl From<&pane::State> for data::Pane {
                         .as_ref()
                         .and_then(crate::chart::gex::GexChart::liquidity_reference)
                         .or(*liquidity_reference),
+                    unsupported: *unsupported,
                     settings,
                     link_group: None,
                 }
@@ -607,17 +748,23 @@ pub fn configuration(pane: data::Pane) -> Configuration<pane::State> {
             layout,
             kind,
             drawings,
+            drawings_by_ticker,
             stream_type,
             settings,
             indicators,
             link_group: _,
         } => {
+            let drawings_by_ticker: rustc_hash::FxHashMap<_, _> = drawings_by_ticker
+                .into_iter()
+                .map(|(ticker, drawings)| (ticker.ticker, drawings))
+                .collect();
             let content = pane::Content::Kline {
                 chart: None,
                 indicators: indicators.clone(),
                 layout,
                 kind,
                 drawings,
+                drawings_by_ticker,
             };
 
             Configuration::Pane(pane::State::from_config(content, stream_type, settings))
@@ -625,6 +772,7 @@ pub fn configuration(pane: data::Pane) -> Configuration<pane::State> {
         data::Pane::GexChart {
             underlying,
             liquidity_reference,
+            unsupported,
             settings,
             link_group: _,
         } => {
@@ -633,16 +781,14 @@ pub fn configuration(pane: data::Pane) -> Configuration<pane::State> {
                 .as_ref()
                 .and_then(data::layout::pane::VisualConfig::gex);
             let content = pane::Content::Gex {
-                chart: Some(crate::chart::gex::GexChart::new(
-                    underlying,
-                    config,
-                    liquidity_reference,
-                )),
+                chart: (!unsupported).then(|| {
+                    crate::chart::gex::GexChart::new(underlying, config, liquidity_reference)
+                }),
                 underlying,
                 liquidity_reference,
                 liquidity_reference_source: liquidity_reference
                     .map(|_| pane::GexLiquidityReferenceSource::Persisted),
-                unsupported: false,
+                unsupported,
             };
             Configuration::Pane(pane::State::from_config(content, vec![], settings))
         }
@@ -720,56 +866,56 @@ pub fn load_saved_state() -> SavedStateLoadOutcome {
 }
 
 fn saved_state_from_config(state: data::State) -> SavedState {
-    let mut de_layouts = vec![];
+    let restore_last_workspace = state.restore_last_workspace;
+    let mut layouts = Vec::with_capacity(state.layout_manager.layouts.len());
 
     for layout in &state.layout_manager.layouts {
-        let mut popout_windows = Vec::new();
-
-        for (pane, window_spec) in &layout.dashboard.popout {
-            let configuration = configuration(pane.clone());
-            popout_windows.push((configuration, *window_spec));
-        }
-
-        let layout_id = Uuid::new_v4();
-
+        let popout_windows = layout
+            .dashboard
+            .popout
+            .iter()
+            .map(|(pane, window_spec)| (configuration(pane.clone()), *window_spec))
+            .collect();
+        let layout_id = layout
+            .id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .unwrap_or_else(Uuid::new_v4);
         let dashboard = Dashboard::from_config(
             configuration(layout.dashboard.pane.clone()),
             popout_windows,
             layout_id,
         );
-
-        de_layouts.push((layout.name.clone(), layout_id, dashboard));
+        layouts.push(Layout {
+            id: LayoutId {
+                unique: layout_id,
+                name: layout.name.clone(),
+            },
+            market: layout.market.as_ref().map(|ticker| ticker.ticker),
+            template_source: layout.template_source,
+            dashboard,
+        });
     }
 
-    let layout_manager = {
-        let mut layouts = Vec::with_capacity(de_layouts.len());
-
-        for (name, layout_id, dashboard) in de_layouts {
-            let id = LayoutId {
-                unique: layout_id,
-                name,
-            };
-            layouts.push(Layout { id, dashboard });
-        }
-
-        if layouts.is_empty() {
-            log::error!("Saved state contained no layouts. Starting with a default layout.");
-            LayoutManager::new()
+    let layout_manager = if layouts.is_empty() {
+        log::error!("Saved state contained no layouts. Starting with a default layout.");
+        LayoutManager::new()
+    } else {
+        let active_layout = if restore_last_workspace {
+            state
+                .layout_manager
+                .active_layout
+                .as_ref()
+                .and_then(|target_name| {
+                    layouts
+                        .iter()
+                        .find(|layout| layout.id.name == *target_name)
+                        .map(|layout| layout.id.clone())
+                })
         } else {
-            let active_layout =
-                state
-                    .layout_manager
-                    .active_layout
-                    .as_ref()
-                    .and_then(|target_name| {
-                        layouts
-                            .iter()
-                            .find(|layout| layout.id.name == *target_name)
-                            .map(|layout| layout.id.clone())
-                    });
-
-            LayoutManager::from_config(layouts, active_layout)
-        }
+            None
+        };
+        LayoutManager::from_config(layouts, active_layout)
     };
 
     let mut network = state.network.clone();
@@ -806,6 +952,8 @@ fn saved_state_from_config(state: data::State) -> SavedState {
         cache_market_metadata: state.cache_market_metadata,
         automatic_update_checks: state.automatic_update_checks,
         dismissed_update_version: state.dismissed_update_version,
+        auto_save_workspaces: state.auto_save_workspaces,
+        restore_last_workspace: state.restore_last_workspace,
         favorite_drawing_tools: state.favorite_drawing_tools,
     }
 }
@@ -822,6 +970,8 @@ mod template_tests {
                 unique: id,
                 name: "Scalping".to_string(),
             },
+            market: None,
+            template_source: None,
             dashboard: Dashboard::empty(id),
         };
 
@@ -829,10 +979,63 @@ mod template_tests {
         let imported = import_template(&encoded).expect("import template");
 
         assert_eq!(imported.name, "Scalping");
+        assert!(imported.id.is_none());
+        assert!(imported.market.is_none());
+        assert!(imported.template_source.is_none());
         assert!(matches!(
             imported.dashboard.pane,
             data::Pane::Starter { .. }
         ));
+    }
+
+    #[test]
+    fn template_round_trip_preserves_market_context_and_source() {
+        let id = Uuid::new_v4();
+        let btc = exchange::TickerInfo::new(
+            exchange::Ticker::new("BTCUSDT", exchange::adapter::Exchange::BinanceLinear),
+            0.01,
+            0.001,
+            None,
+        );
+        let layout = Layout {
+            id: LayoutId {
+                unique: id,
+                name: "Options".to_string(),
+            },
+            market: Some(btc.ticker),
+            template_source: Some(data::layout::WorkspaceTemplateId::OptionsIntelligence),
+            dashboard: Dashboard::empty(id),
+        };
+
+        let encoded = export_template(&layout).expect("export template");
+        let imported = import_template(&encoded).expect("import template");
+
+        assert_eq!(
+            imported.market,
+            Some(exchange::SerTicker::from_parts(btc.ticker))
+        );
+        assert_eq!(
+            imported.template_source,
+            Some(data::layout::WorkspaceTemplateId::OptionsIntelligence)
+        );
+        assert!(imported.id.is_none());
+    }
+
+    #[test]
+    fn legacy_template_without_market_context_imports_with_defaults() {
+        let legacy = br#"{
+            "format": "flowsurface-dashboard-template",
+            "version": 1,
+            "layout": {
+                "name": "Legacy",
+                "dashboard": { "pane": { "Starter": { "layout": { "splits": [], "autoscale": null } } }, "popout": [] }
+            }
+        }"#;
+        let imported = import_template(legacy).expect("import legacy template");
+        assert_eq!(imported.name, "Legacy");
+        assert!(imported.id.is_none());
+        assert!(imported.market.is_none());
+        assert!(imported.template_source.is_none());
     }
 
     #[test]
@@ -843,6 +1046,8 @@ mod template_tests {
                 unique: id,
                 name: "Broken".to_string(),
             },
+            market: None,
+            template_source: None,
             dashboard: Dashboard::empty(id),
         };
         let encoded = export_template(&layout).expect("export template");
@@ -867,7 +1072,7 @@ mod market_layout_tests {
         Basis, ViewConfig,
         kline::drawing::{Drawing, DrawingGeometry},
     };
-    use data::layout::pane::{LinkGroup, Settings, VisualConfig};
+    use data::layout::pane::{LinkGroup, MarketSource, Settings, VisualConfig};
     use data::stream::{PersistDepth, PersistStreamKind};
     use exchange::options::OptionsUnderlying;
     use exchange::{Ticker, TickerInfo, Timeframe, adapter::Exchange};
@@ -909,9 +1114,15 @@ mod market_layout_tests {
         data::Pane::GexChart {
             underlying,
             liquidity_reference: reference,
+            unsupported: false,
             settings: Settings::default(),
             link_group: Some(LinkGroup::A),
         }
+    }
+
+    fn independent(mut settings: Settings) -> Settings {
+        settings.market_source = MarketSource::Independent;
+        settings
     }
 
     #[test]
@@ -937,6 +1148,19 @@ mod market_layout_tests {
                 style: Default::default(),
                 visible: true,
             }],
+            drawings_by_ticker: vec![(
+                exchange::SerTicker::from_parts(btc.ticker),
+                vec![Drawing {
+                    id: 2,
+                    geometry: DrawingGeometry::VerticalLine {
+                        x: data::chart::kline::drawing::DrawingX::Time(exchange::UnixMs::new(
+                            1_000,
+                        )),
+                    },
+                    style: Default::default(),
+                    visible: true,
+                }],
+            )],
             stream_type: streams(btc.ticker),
             settings: settings.clone(),
             indicators: vec![data::chart::indicator::KlineIndicator::Volume],
@@ -987,7 +1211,7 @@ mod market_layout_tests {
         };
         let original = serde_json::to_value(&source).unwrap();
         let mut copied = source.clone();
-        assert!(!retarget_dashboard(&mut copied, sol, Some(btc)));
+        assert!(!retarget_dashboard(&mut copied, sol));
         let actual = serde_json::to_value(&copied).unwrap();
         let mut expected = original.clone();
         fn replace(value: &mut serde_json::Value, ticker: &serde_json::Value) {
@@ -996,7 +1220,7 @@ mod market_layout_tests {
                     for (key, value) in object {
                         if key == "ticker" {
                             *value = ticker.clone();
-                        } else if key == "drawings" {
+                        } else if key == "drawings" || key == "drawings_by_ticker" {
                             *value = serde_json::json!([]);
                         } else if key == "GexChart" {
                             value["underlying"] = serde_json::json!("Sol");
@@ -1016,6 +1240,29 @@ mod market_layout_tests {
             }
         }
         replace(&mut expected, &serde_json::to_value(sol.ticker).unwrap());
+        fn strip_empty_drawings_by_ticker(value: &mut serde_json::Value) {
+            match value {
+                serde_json::Value::Object(object) => {
+                    if object
+                        .get("drawings_by_ticker")
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(Vec::is_empty)
+                    {
+                        object.remove("drawings_by_ticker");
+                    }
+                    for value in object.values_mut() {
+                        strip_empty_drawings_by_ticker(value);
+                    }
+                }
+                serde_json::Value::Array(values) => {
+                    for value in values {
+                        strip_empty_drawings_by_ticker(value);
+                    }
+                }
+                _ => {}
+            }
+        }
+        strip_empty_drawings_by_ticker(&mut expected);
         assert_eq!(actual, expected);
         assert_eq!(serde_json::to_value(&source).unwrap(), original);
         let data::Pane::Split { a, .. } = &copied.pane else {
@@ -1074,6 +1321,7 @@ mod market_layout_tests {
             layout,
             kind,
             drawings,
+            drawings_by_ticker,
             stream_type,
             settings,
             indicators,
@@ -1085,6 +1333,7 @@ mod market_layout_tests {
         assert_eq!(layout.splits, vec![0.7]);
         assert_eq!(*kind, data::chart::KlineChartKind::Candles);
         assert!(drawings.is_empty());
+        assert!(drawings_by_ticker.is_empty());
         assert_eq!(stream_type, &expected_streams);
         assert_eq!(settings.selected_basis, expected_basis);
         assert_eq!(settings.tick_multiply, expected_tick_multiply);
@@ -1143,6 +1392,7 @@ mod market_layout_tests {
         let data::Pane::GexChart {
             underlying,
             liquidity_reference,
+            unsupported,
             settings,
             link_group,
         } = gex
@@ -1151,6 +1401,7 @@ mod market_layout_tests {
         };
         assert_eq!(*underlying, OptionsUnderlying::Sol);
         assert_eq!(liquidity_reference, &Some(sol));
+        assert!(!unsupported);
         assert_eq!(settings.selected_basis, None);
         assert_eq!(settings.tick_multiply, None);
         assert_eq!(*link_group, None);
@@ -1177,27 +1428,23 @@ mod market_layout_tests {
     }
 
     #[test]
-    fn market_layout_updates_supported_gex_and_resets_unsupported_gex_to_btc() {
+    fn market_layout_updates_supported_gex_and_marks_unsupported_gex() {
         for (symbol, expected) in [
             ("BTCUSDT", OptionsUnderlying::Btc),
             ("ETHUSDT", OptionsUnderlying::Eth),
             ("XAUTUSDT", OptionsUnderlying::Gld),
             ("SOLUSDT", OptionsUnderlying::Sol),
-            ("XRPUSDT", OptionsUnderlying::Btc),
         ] {
             let target = market(symbol);
-            let btc = market("BTCUSDT");
             let mut copied = data::Dashboard {
                 pane: gex(OptionsUnderlying::Eth, Some(market("ETHUSDT"))),
                 ..data::Dashboard::default()
             };
-            assert_eq!(
-                retarget_dashboard(&mut copied, target, Some(btc)),
-                symbol == "XRPUSDT"
-            );
+            assert!(!retarget_dashboard(&mut copied, target));
             let data::Pane::GexChart {
                 underlying,
                 liquidity_reference,
+                unsupported,
                 link_group,
                 ..
             } = copied.pane
@@ -1205,25 +1452,28 @@ mod market_layout_tests {
                 panic!("GEX pane lost")
             };
             assert_eq!(underlying, expected);
-            assert_eq!(
-                liquidity_reference,
-                Some(if symbol == "XRPUSDT" { btc } else { target })
-            );
+            assert_eq!(liquidity_reference, Some(target));
+            assert!(!unsupported);
             assert_eq!(link_group, Some(LinkGroup::A));
         }
+
         let mut copied = data::Dashboard {
             pane: gex(OptionsUnderlying::Eth, Some(market("ETHUSDT"))),
             ..Default::default()
         };
-        assert!(retarget_dashboard(&mut copied, market("XRPUSDT"), None));
-        assert!(matches!(
-            copied.pane,
-            data::Pane::GexChart {
-                underlying: OptionsUnderlying::Btc,
-                liquidity_reference: None,
-                ..
-            }
-        ));
+        assert!(retarget_dashboard(&mut copied, market("XRPUSDT")));
+        let data::Pane::GexChart {
+            underlying,
+            liquidity_reference,
+            unsupported,
+            ..
+        } = copied.pane
+        else {
+            panic!("GEX pane lost")
+        };
+        assert_eq!(underlying, OptionsUnderlying::Btc);
+        assert_eq!(liquidity_reference, None);
+        assert!(unsupported);
     }
 
     #[test]
@@ -1251,7 +1501,7 @@ mod market_layout_tests {
             },
             ..Default::default()
         };
-        assert!(!retarget_dashboard(&mut copied, sol, None));
+        assert!(!retarget_dashboard(&mut copied, sol));
         let data::Pane::ComparisonChart {
             stream_type,
             settings,
@@ -1260,7 +1510,10 @@ mod market_layout_tests {
         else {
             panic!("Comparison pane lost")
         };
-        assert_eq!(stream_type, streams(sol.ticker));
+        assert_eq!(
+            stream_type,
+            [streams(sol.ticker), streams(eth.ticker)].concat()
+        );
         let Some(VisualConfig::Comparison(config)) = settings.visual_config else {
             panic!("Comparison settings lost")
         };
@@ -1269,6 +1522,86 @@ mod market_layout_tests {
             config.colors,
             vec![(exchange::SerTicker::from_parts(sol.ticker), color)]
         );
+    }
+
+    #[test]
+    fn market_layout_swaps_comparison_secondary_without_duplicates() {
+        let btc = market("BTCUSDT");
+        let eth = market("ETHUSDT");
+        let sol = market("SOLUSDT");
+        let red = iced::Color::from_rgb(1.0, 0.0, 0.0);
+        let blue = iced::Color::from_rgb(0.0, 0.0, 1.0);
+        let green = iced::Color::from_rgb(0.0, 1.0, 0.0);
+        let ser = exchange::SerTicker::from_parts;
+        let mut copied = data::Dashboard {
+            pane: data::Pane::ComparisonChart {
+                stream_type: [
+                    streams(btc.ticker),
+                    streams(eth.ticker),
+                    streams(sol.ticker),
+                ]
+                .concat(),
+                settings: Settings {
+                    visual_config: Some(VisualConfig::Comparison(
+                        data::chart::comparison::Config {
+                            colors: vec![
+                                (ser(btc.ticker), red),
+                                (ser(eth.ticker), blue),
+                                (ser(sol.ticker), green),
+                            ],
+                            names: vec![
+                                (ser(btc.ticker), "BTC".into()),
+                                (ser(eth.ticker), "ETH".into()),
+                                (ser(sol.ticker), "SOL".into()),
+                            ],
+                        },
+                    )),
+                    ..Default::default()
+                },
+                link_group: None,
+            },
+            ..Default::default()
+        };
+        assert!(!retarget_dashboard(&mut copied, eth));
+        let data::Pane::ComparisonChart {
+            stream_type,
+            settings,
+            ..
+        } = copied.pane
+        else {
+            panic!("Comparison pane lost")
+        };
+        assert_eq!(stream_type.len(), 9);
+        for ticker in [eth.ticker, btc.ticker, sol.ticker] {
+            assert_eq!(
+                stream_type
+                    .iter()
+                    .filter(|stream| stream_ticker(stream) == ticker)
+                    .count(),
+                3
+            );
+        }
+        assert_eq!(
+            stream_type,
+            [
+                streams(eth.ticker),
+                streams(btc.ticker),
+                streams(sol.ticker),
+            ]
+            .concat()
+        );
+        let Some(VisualConfig::Comparison(config)) = settings.visual_config else {
+            panic!("Comparison settings lost")
+        };
+        assert_eq!(
+            config.colors,
+            vec![
+                (ser(eth.ticker), red),
+                (ser(btc.ticker), blue),
+                (ser(sol.ticker), green),
+            ]
+        );
+        assert_eq!(config.names, vec![(ser(sol.ticker), "SOL".into())]);
     }
 
     #[test]
@@ -1285,6 +1618,7 @@ mod market_layout_tests {
                 layout: ViewConfig::default(),
                 kind: data::chart::KlineChartKind::Candles,
                 drawings: vec![],
+                drawings_by_ticker: vec![],
                 stream_type: vec![PersistStreamKind::Kline {
                     ticker: btc.ticker,
                     timeframe: Timeframe::M3,
@@ -1314,7 +1648,7 @@ mod market_layout_tests {
                 WindowSpec::default(),
             )],
         };
-        retarget_dashboard(&mut copied, sol, None);
+        retarget_dashboard(&mut copied, sol);
         let data::Pane::KlineChart {
             stream_type,
             settings,
@@ -1354,7 +1688,7 @@ mod market_layout_tests {
     }
 
     #[test]
-    fn market_layout_preserves_volume_profile_ranges_but_drops_old_price_levels() {
+    fn market_layout_clears_drawings_including_cached_tickers() {
         let profile = Drawing {
             id: 1,
             geometry: DrawingGeometry::FixedRangeVolumeProfile {
@@ -1372,11 +1706,16 @@ mod market_layout_tests {
             style: Default::default(),
             visible: true,
         };
+        let eth = market("ETHUSDT");
         let mut copied = data::Dashboard {
             pane: data::Pane::KlineChart {
                 layout: ViewConfig::default(),
                 kind: data::chart::KlineChartKind::Candles,
-                drawings: vec![profile.clone(), price_line],
+                drawings: vec![profile.clone(), price_line.clone()],
+                drawings_by_ticker: vec![(
+                    exchange::SerTicker::from_parts(eth.ticker),
+                    vec![price_line],
+                )],
                 stream_type: streams(market("BTCUSDT").ticker),
                 settings: Settings::default(),
                 indicators: vec![],
@@ -1384,11 +1723,115 @@ mod market_layout_tests {
             },
             ..Default::default()
         };
-        retarget_dashboard(&mut copied, market("SOLUSDT"), None);
-        let data::Pane::KlineChart { drawings, .. } = copied.pane else {
+        retarget_dashboard(&mut copied, market("SOLUSDT"));
+        let data::Pane::KlineChart {
+            drawings,
+            drawings_by_ticker,
+            ..
+        } = copied.pane
+        else {
             panic!("Kline pane lost")
         };
-        assert_eq!(drawings, vec![profile]);
+        assert!(drawings.is_empty());
+        assert!(drawings_by_ticker.is_empty());
+    }
+
+    #[test]
+    fn market_layout_preserves_independent_panes() {
+        let btc = market("BTCUSDT");
+        let eth = market("ETHUSDT");
+        let sol = market("SOLUSDT");
+        let independent = independent(Settings::default());
+        let mut copied = data::Dashboard {
+            pane: split(
+                data::Pane::KlineChart {
+                    layout: ViewConfig::default(),
+                    kind: data::chart::KlineChartKind::Candles,
+                    drawings: vec![Drawing {
+                        id: 1,
+                        geometry: DrawingGeometry::HorizontalLine {
+                            price: exchange::unit::Price::from_f64(60_000.0),
+                        },
+                        style: Default::default(),
+                        visible: true,
+                    }],
+                    drawings_by_ticker: vec![],
+                    stream_type: streams(btc.ticker),
+                    settings: independent.clone(),
+                    indicators: vec![],
+                    link_group: None,
+                },
+                split(
+                    data::Pane::GexChart {
+                        underlying: OptionsUnderlying::Eth,
+                        liquidity_reference: Some(eth),
+                        unsupported: false,
+                        settings: independent.clone(),
+                        link_group: None,
+                    },
+                    split(
+                        data::Pane::NewsTracker {
+                            config: data::news::Config {
+                                assets: "DOGE".to_string(),
+                                market_source: MarketSource::Independent,
+                                workspace_asset: Some("BTC".to_string()),
+                                ..data::news::Config::default()
+                            },
+                        },
+                        data::Pane::ComparisonChart {
+                            stream_type: [streams(btc.ticker), streams(eth.ticker)].concat(),
+                            settings: independent,
+                            link_group: None,
+                        },
+                    ),
+                ),
+            ),
+            ..Default::default()
+        };
+        let before = serde_json::to_value(&copied).unwrap();
+        assert!(!retarget_dashboard(&mut copied, sol));
+        assert_eq!(serde_json::to_value(&copied).unwrap(), before);
+    }
+
+    #[test]
+    fn market_layout_updates_news_workspace_asset_and_preserves_explicit_assets() {
+        let sol = market("SOLUSDT");
+        let mut copied = data::Dashboard {
+            pane: split(
+                data::Pane::NewsTracker {
+                    config: data::news::Config {
+                        workspace_asset: Some("BTC".to_string()),
+                        ..data::news::Config::default()
+                    },
+                },
+                data::Pane::NewsTracker {
+                    config: data::news::Config {
+                        assets: "DOGE,ETH".to_string(),
+                        workspace_asset: Some("BTC".to_string()),
+                        ..data::news::Config::default()
+                    },
+                },
+            ),
+            ..Default::default()
+        };
+        assert!(!retarget_dashboard(&mut copied, sol));
+        let data::Pane::Split { a, b, .. } = copied.pane else {
+            panic!("expected split")
+        };
+        let data::Pane::NewsTracker { config: a } = *a else {
+            panic!("expected news pane")
+        };
+        assert_eq!(a.workspace_asset.as_deref(), Some("SOL"));
+        assert!(a.assets.is_empty());
+        let data::Pane::NewsTracker { config: b } = *b else {
+            panic!("expected news pane")
+        };
+        assert_eq!(b.workspace_asset.as_deref(), Some("SOL"));
+        assert_eq!(b.assets, "DOGE,ETH");
+        assert_eq!(
+            data::news::effective_assets(&b),
+            vec!["DOGE".to_string(), "ETH".to_string()]
+        );
     }
 }
 

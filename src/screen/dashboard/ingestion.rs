@@ -1991,6 +1991,7 @@ mod backfill_trade_tests {
                 layout: ViewConfig::default(),
                 kind: KlineChartKind::Candles,
                 drawings: Vec::new(),
+                drawings_by_ticker: Default::default(),
             },
             Vec::new(),
             data::layout::pane::Settings::default(),
@@ -2316,6 +2317,7 @@ mod stream_routing_tests {
                     layout: ViewConfig::default(),
                     kind: KlineChartKind::Candles,
                     drawings: Vec::new(),
+                    drawings_by_ticker: Default::default(),
                 },
             ),
             ("ladder_uninitialized", pane::Content::Ladder(None)),
@@ -2337,6 +2339,7 @@ mod stream_routing_tests {
             layout: ViewConfig::default(),
             kind: KlineChartKind::Candles,
             drawings: Vec::new(),
+            drawings_by_ticker: Default::default(),
         };
         assert!(
             !is_expected_depth_consumer(&kline),

@@ -179,6 +179,7 @@ fn kline_pane(market: &MarketBundle) -> pane::State {
         layout: ViewConfig::default(),
         kind: KlineChartKind::Candles,
         drawings: Vec::new(),
+        drawings_by_ticker: Default::default(),
     };
     let mut state =
         pane::State::from_config(content, Vec::new(), data::layout::pane::Settings::default());

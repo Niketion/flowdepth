@@ -468,6 +468,10 @@ impl KlineChart {
         }
     }
 
+    pub fn ticker_info(&self) -> TickerInfo {
+        self.chart.ticker_info
+    }
+
     pub fn kind(&self) -> &KlineChartKind {
         &self.kind
     }

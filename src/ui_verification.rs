@@ -762,6 +762,7 @@ fn kline_pane(ticker: Ticker, link_group: Option<LinkGroup>) -> data::Pane {
         },
         kind: KlineChartKind::Candles,
         drawings: vec![],
+        drawings_by_ticker: Vec::new(),
         stream_type: vec![PersistStreamKind::Kline {
             ticker,
             timeframe: Timeframe::M15,
@@ -770,6 +771,7 @@ fn kline_pane(ticker: Ticker, link_group: Option<LinkGroup>) -> data::Pane {
             selected_basis: Some(Basis::Time(Timeframe::M15)),
             tick_multiply: None,
             visual_config: None,
+            market_source: Default::default(),
         },
         indicators: vec![KlineIndicator::Volume],
         link_group,
@@ -964,6 +966,7 @@ fn scenario_state(scenario: PaneScenario, ticker: TickerInfo) -> pane::State {
             },
             kind: KlineChartKind::Candles,
             drawings: vec![],
+            drawings_by_ticker: Default::default(),
         };
         state.streams = ResolvedStream::Blocked {
             streams: vec![PersistStreamKind::Kline {

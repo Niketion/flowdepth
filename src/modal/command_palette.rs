@@ -645,6 +645,8 @@ mod tests {
                     unique: first_id,
                     name: "Main Layout".to_string(),
                 },
+                market: None,
+                template_source: None,
                 dashboard: Dashboard::empty(first_id),
             },
             Layout {
@@ -652,6 +654,8 @@ mod tests {
                     unique: second_id,
                     name: "Options Layout".to_string(),
                 },
+                market: None,
+                template_source: None,
                 dashboard: Dashboard::empty(second_id),
             },
         ];

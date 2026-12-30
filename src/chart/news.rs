@@ -5,7 +5,7 @@ use visual::Icon as NewsIcon;
 
 use crate::style;
 use crate::widget::pick_list;
-use data::news::{Article, Config, asset_filter, classify, evidence};
+use data::news::{Article, Config, classify, effective_assets, evidence};
 use iced::{
     Element, Length, Subscription,
     widget::{button, checkbox, column, container, responsive, row, scrollable, text, text_input},
@@ -364,7 +364,7 @@ impl NewsTracker {
             Message::Macro(v) => self.config.exclude_macro = !v,
             Message::Comfortable(v) => self.config.comfortable = v,
             Message::AssetToggled(asset) => {
-                let mut selected = asset_filter(&self.config.assets);
+                let mut selected = effective_assets(&self.config);
                 if selected.contains(&asset) {
                     selected.retain(|s| s != &asset);
                 } else {
@@ -410,7 +410,11 @@ impl NewsTracker {
             Message::ToggleFilters => self.filters_open = !self.filters_open,
             Message::ToggleSources => self.sources_open = !self.sources_open,
             Message::ResetFilters => {
-                self.config = Config::default();
+                self.config = Config {
+                    market_source: self.config.market_source,
+                    workspace_asset: self.config.workspace_asset.clone(),
+                    ..Config::default()
+                };
                 self.selected = None;
             }
             Message::Scrolled(reading) => self.reading = reading,
@@ -846,7 +850,7 @@ impl NewsTracker {
                     _ => "7 days",
                 };
                 let mut assets = row![].spacing(style::spacing::XS);
-                let selected_assets = asset_filter(&self.config.assets);
+                let selected_assets = effective_assets(&self.config);
                 for symbol in ["BTC", "ETH", "SOL", "LINK"] {
                     let active = selected_assets.iter().any(|s| s == symbol);
                     let selection_mark: Element<'_, Message> = if active {

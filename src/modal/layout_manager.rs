@@ -81,6 +81,8 @@ impl LayoutManager {
         Self {
             layouts: vec![Layout {
                 id: default_layout.clone(),
+                market: None,
+                template_source: None,
                 dashboard: Dashboard::empty(default_layout.unique),
             }],
             active_layout_id: Some(default_layout.unique),
@@ -119,7 +121,22 @@ impl LayoutManager {
     }
 
     pub fn insert_layout(&mut self, id: LayoutId, dashboard: Dashboard) {
-        self.layouts.push(Layout { id, dashboard });
+        self.insert_layout_with_context(id, dashboard, None, None);
+    }
+
+    pub fn insert_layout_with_context(
+        &mut self,
+        id: LayoutId,
+        dashboard: Dashboard,
+        market: Option<exchange::Ticker>,
+        template_source: Option<data::layout::WorkspaceTemplateId>,
+    ) {
+        self.layouts.push(Layout {
+            id,
+            market,
+            template_source,
+            dashboard,
+        });
     }
 
     pub fn generate_unique_layout_name(&self) -> String {
@@ -374,7 +391,7 @@ impl LayoutManager {
                     column![
                         text("New layout for another market")
                             .size(crate::style::text_size::SECTION),
-                        text("Choose a market to copy the current dashboard. GEX defaults to BTC when the market is unsupported.")
+                        text("Choose a market to copy the current dashboard. GEX panes stay unsupported when the market has no options source.")
                             .size(crate::style::text_size::SMALL),
                         container(picker.view(tickers, None, None).map(Message::MarketPicker))
                             .height(260),

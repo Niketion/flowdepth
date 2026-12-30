@@ -7,7 +7,10 @@ use data::{
         indicator::{HeatmapIndicator, KlineIndicator},
         kline::{ClusterKind, ClusterScaling, Config as KlineConfig, KlineChartKind},
     },
-    layout::pane::{Axis, ContentKind, PaneSetup, Settings, VisualConfig},
+    layout::{
+        WorkspaceTemplateId,
+        pane::{Axis, ContentKind, MarketSource, PaneSetup, Settings, VisualConfig},
+    },
     news,
     stream::{PersistDepth, PersistStreamKind},
 };
@@ -44,6 +47,26 @@ impl WorkspacePreset {
             Self::MarketStructure => "Market Structure",
             Self::OptionsIntelligence => "Options Intelligence",
             Self::FullWorkspace => "Full Workspace",
+        }
+    }
+
+    pub fn template_id(&self) -> WorkspaceTemplateId {
+        match self {
+            Self::ScalpingOrderFlow => WorkspaceTemplateId::ScalpingOrderFlow,
+            Self::MarketStructure => WorkspaceTemplateId::MarketStructure,
+            Self::OptionsIntelligence => WorkspaceTemplateId::OptionsIntelligence,
+            Self::FullWorkspace => WorkspaceTemplateId::FullWorkspace,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn from_template_id(template: WorkspaceTemplateId) -> Option<Self> {
+        match template {
+            WorkspaceTemplateId::ScalpingOrderFlow => Some(Self::ScalpingOrderFlow),
+            WorkspaceTemplateId::MarketStructure => Some(Self::MarketStructure),
+            WorkspaceTemplateId::OptionsIntelligence => Some(Self::OptionsIntelligence),
+            WorkspaceTemplateId::FullWorkspace => Some(Self::FullWorkspace),
+            WorkspaceTemplateId::Blank => None,
         }
     }
 
@@ -91,7 +114,7 @@ impl WorkspacePreset {
                     candlestick(ticker, false, false),
                     shader_heatmap(ticker),
                 ),
-                split(Axis::Vertical, 0.5, comparison(ticker), news()),
+                split(Axis::Vertical, 0.5, comparison(ticker), news(ticker)),
             ),
             Self::OptionsIntelligence => split(
                 Axis::Horizontal,
@@ -102,7 +125,7 @@ impl WorkspacePreset {
                     candlestick(ticker, true, false),
                     ladder(ticker),
                 ),
-                split(Axis::Vertical, 0.55, gex(ticker), news()),
+                split(Axis::Vertical, 0.55, gex(ticker), news(ticker)),
             ),
             Self::FullWorkspace => {
                 let left_column = split(
@@ -122,7 +145,7 @@ impl WorkspacePreset {
                         comparison(ticker),
                     ),
                 );
-                let right_column = split(Axis::Horizontal, 0.52, gex(ticker), news());
+                let right_column = split(Axis::Horizontal, 0.52, gex(ticker), news(ticker));
                 split(
                     Axis::Vertical,
                     0.27,
@@ -144,7 +167,7 @@ impl WorkspacePreset {
     }
 }
 
-fn default_ticker() -> TickerInfo {
+pub fn default_ticker() -> TickerInfo {
     TickerInfo::new(
         Ticker::new("BTCUSDT", Exchange::BinanceLinear),
         0.01,
@@ -175,6 +198,7 @@ fn settings_for(setup: &PaneSetup) -> Settings {
         selected_basis: setup.basis,
         tick_multiply: setup.tick_multiplier,
         visual_config: None,
+        market_source: MarketSource::Workspace,
     }
 }
 
@@ -241,6 +265,7 @@ fn candlestick(ticker: TickerInfo, gex_overlay: bool, vwap: bool) -> Pane {
         layout: kline_layout(),
         kind: KlineChartKind::Candles,
         drawings: Vec::new(),
+        drawings_by_ticker: Vec::new(),
         stream_type: streams_for(&setup, kind),
         settings,
         indicators,
@@ -265,6 +290,7 @@ fn footprint(ticker: TickerInfo) -> Pane {
             studies: Vec::new(),
         },
         drawings: Vec::new(),
+        drawings_by_ticker: Vec::new(),
         stream_type: streams_for(&setup, kind),
         settings,
         indicators: vec![KlineIndicator::Volume],
@@ -330,22 +356,29 @@ fn comparison(ticker: TickerInfo) -> Pane {
 fn gex(ticker: TickerInfo) -> Pane {
     let kind = ContentKind::GexChart;
     let setup = pane_setup(kind, ticker);
-    let underlying = OptionsUnderlying::Btc;
-    let liquidity_reference = exchange::options::resolve_gex_source(setup.ticker_info.ticker)
-        .filter(|source| source.source_underlying() == underlying)
-        .map(|_| setup.ticker_info);
+    let (underlying, liquidity_reference, unsupported) =
+        match exchange::options::resolve_gex_source(setup.ticker_info.ticker) {
+            Some(source) => (source.source_underlying(), Some(setup.ticker_info), false),
+            None => (OptionsUnderlying::Btc, None, true),
+        };
 
     Pane::GexChart {
         underlying,
         liquidity_reference,
+        unsupported,
         settings: settings_for(&setup),
         link_group: None,
     }
 }
 
-fn news() -> Pane {
+fn news(ticker: TickerInfo) -> Pane {
+    let (symbol, _) = ticker.ticker.display_symbol_and_type();
     Pane::NewsTracker {
-        config: news::Config::default(),
+        config: news::Config {
+            market_source: MarketSource::Workspace,
+            workspace_asset: Some(news::normalize_asset(&symbol)),
+            ..news::Config::default()
+        },
     }
 }
 
@@ -528,7 +561,7 @@ mod tests {
                         link_group,
                         ..
                     } => {
-                        assert_eq!(*underlying, OptionsUnderlying::Btc);
+                        assert_eq!(*underlying, OptionsUnderlying::Eth);
                         assert!(link_group.is_none());
                     }
                     Pane::NewsTracker { .. } => {}
@@ -722,12 +755,98 @@ mod tests {
     }
 
     #[test]
+    fn presets_build_for_btc_eth_sol_and_unsupported_doge() {
+        for (symbol, expected_underlying, expected_unsupported) in [
+            ("BTCUSDT", OptionsUnderlying::Btc, false),
+            ("ETHUSDT", OptionsUnderlying::Eth, false),
+            ("SOLUSDT", OptionsUnderlying::Sol, false),
+            ("DOGEUSDT", OptionsUnderlying::Btc, true),
+        ] {
+            let ticker = market(symbol);
+            for preset in WorkspacePreset::ALL {
+                let dashboard = preset.build_dashboard(Some(ticker));
+                for pane in leaves(&dashboard) {
+                    match pane {
+                        Pane::KlineChart {
+                            settings,
+                            drawings_by_ticker,
+                            ..
+                        } => {
+                            assert_eq!(settings.market_source, MarketSource::Workspace);
+                            assert!(drawings_by_ticker.is_empty());
+                        }
+                        Pane::GexChart {
+                            underlying,
+                            liquidity_reference,
+                            unsupported,
+                            settings,
+                            ..
+                        } => {
+                            assert_eq!(*underlying, expected_underlying);
+                            assert_eq!(*unsupported, expected_unsupported);
+                            assert_eq!(
+                                *liquidity_reference,
+                                (!expected_unsupported).then_some(ticker)
+                            );
+                            assert_eq!(settings.market_source, MarketSource::Workspace);
+                        }
+                        Pane::NewsTracker { config } => {
+                            let (base, _) = ticker.ticker.display_symbol_and_type();
+                            assert_eq!(config.market_source, MarketSource::Workspace);
+                            assert_eq!(
+                                config.workspace_asset.as_deref(),
+                                Some(news::normalize_asset(&base).as_str())
+                            );
+                            assert!(config.assets.is_empty());
+                        }
+                        Pane::ComparisonChart {
+                            stream_type,
+                            settings,
+                            ..
+                        } => {
+                            assert_eq!(settings.market_source, MarketSource::Workspace);
+                            assert!(stream_type.iter().all(|stream| match stream {
+                                PersistStreamKind::Kline { ticker: t, .. }
+                                | PersistStreamKind::Trades { ticker: t } => *t == ticker.ticker,
+                                PersistStreamKind::Depth(depth)
+                                | PersistStreamKind::DepthAndTrades(depth) => {
+                                    depth.ticker == ticker.ticker
+                                }
+                            }));
+                        }
+                        Pane::HeatmapChart { settings, .. }
+                        | Pane::ShaderHeatmap { settings, .. }
+                        | Pane::TimeAndSales { settings, .. }
+                        | Pane::Ladder { settings, .. } => {
+                            assert_eq!(settings.market_source, MarketSource::Workspace);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn preset_template_ids_round_trip() {
+        for preset in WorkspacePreset::ALL {
+            assert_eq!(
+                WorkspacePreset::from_template_id(preset.template_id()),
+                Some(preset)
+            );
+        }
+        assert_eq!(
+            WorkspacePreset::from_template_id(WorkspaceTemplateId::Blank),
+            None
+        );
+    }
+
+    #[test]
     fn presets_retarget_to_another_market() {
         let sol = market("SOLUSDT");
-        let btc = default_ticker();
         for preset in WorkspacePreset::ALL {
             let mut dashboard = preset.build_dashboard(None);
-            let _ = crate::layout::retarget_dashboard(&mut dashboard, sol, Some(btc));
+            let _ = crate::layout::retarget_dashboard(&mut dashboard, sol);
             let decoded: Dashboard =
                 serde_json::from_value(serde_json::to_value(&dashboard).unwrap()).unwrap();
             let instantiated = crate::layout::dashboard_from_data(decoded, Uuid::new_v4());

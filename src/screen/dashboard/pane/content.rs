@@ -13,6 +13,7 @@ use data::{
     layout::pane::{ContentKind, Settings, VisualConfig},
 };
 use exchange::{TickerInfo, Timeframe};
+use rustc_hash::FxHashMap;
 
 use super::gex::GexLiquidityReferenceSource;
 
@@ -37,6 +38,7 @@ pub enum Content {
         layout: data::chart::ViewConfig,
         kind: data::chart::KlineChartKind,
         drawings: Vec<data::chart::kline::drawing::Drawing>,
+        drawings_by_ticker: FxHashMap<exchange::Ticker, Vec<data::chart::kline::drawing::Drawing>>,
     },
     TimeAndSales(Option<TimeAndSales>),
     Ladder(Option<Ladder>),
@@ -116,23 +118,47 @@ impl Content {
         settings: &Settings,
         step: exchange::unit::PriceStep,
     ) -> Self {
-        let (prev_indis, prev_layout, prev_kind_opt, prev_drawings) = if let Content::Kline {
-            chart,
-            indicators,
-            kind,
-            layout,
-            drawings,
-        } = current_content
-        {
-            (
-                Some(indicators.clone()),
-                Some(chart.as_ref().map_or(layout.clone(), |c| c.chart_layout())),
-                Some(chart.as_ref().map_or(kind.clone(), |c| c.kind().clone())),
-                chart.as_ref().map_or(drawings.clone(), |c| c.drawings()),
-            )
-        } else {
-            (None, None, None, vec![])
-        };
+        let (prev_indis, prev_layout, prev_kind_opt, target_drawings, drawings_by_ticker) =
+            if let Content::Kline {
+                chart,
+                indicators,
+                kind,
+                layout,
+                drawings,
+                drawings_by_ticker,
+            } = current_content
+            {
+                let mut stored = drawings_by_ticker.clone();
+                let active_drawings = match chart.as_ref() {
+                    Some(chart) if matches!(chart.kind(), data::chart::KlineChartKind::Candles) => {
+                        chart.drawings()
+                    }
+                    _ => drawings.clone(),
+                };
+                let target_drawings = match chart.as_ref().map(|chart| chart.ticker_info().ticker) {
+                    Some(previous_ticker) if previous_ticker == ticker_info.ticker => {
+                        stored.remove(&ticker_info.ticker);
+                        active_drawings
+                    }
+                    Some(previous_ticker) => {
+                        stored.insert(previous_ticker, active_drawings);
+                        stored.remove(&ticker_info.ticker).unwrap_or_default()
+                    }
+                    None => {
+                        stored.remove(&ticker_info.ticker);
+                        active_drawings
+                    }
+                };
+                (
+                    Some(indicators.clone()),
+                    Some(chart.as_ref().map_or(layout.clone(), |c| c.chart_layout())),
+                    Some(chart.as_ref().map_or(kind.clone(), |c| c.kind().clone())),
+                    target_drawings,
+                    stored,
+                )
+            } else {
+                (None, None, None, vec![], FxHashMap::default())
+            };
 
         let (default_tf, determined_chart_kind) = match content_kind {
             ContentKind::FootprintChart => (
@@ -208,7 +234,7 @@ impl Content {
             visual_config,
         );
         if matches!(determined_chart_kind, data::chart::KlineChartKind::Candles) {
-            chart.set_drawings(prev_drawings.clone());
+            chart.set_drawings(target_drawings.clone());
         }
 
         Content::Kline {
@@ -216,7 +242,8 @@ impl Content {
             indicators: enabled_indicators,
             layout,
             kind: determined_chart_kind,
-            drawings: prev_drawings,
+            drawings: target_drawings,
+            drawings_by_ticker,
         }
     }
 
@@ -235,6 +262,7 @@ impl Content {
                     autoscale: Some(data::chart::Autoscale::FitToVisible),
                 },
                 drawings: vec![],
+                drawings_by_ticker: FxHashMap::default(),
             },
             ContentKind::FootprintChart => Content::Kline {
                 chart: None,
@@ -249,6 +277,7 @@ impl Content {
                     autoscale: Some(data::chart::Autoscale::FitToVisible),
                 },
                 drawings: vec![],
+                drawings_by_ticker: FxHashMap::default(),
             },
             ContentKind::ShaderHeatmap => Content::ShaderHeatmap {
                 chart: None,

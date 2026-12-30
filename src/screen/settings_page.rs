@@ -2070,6 +2070,8 @@ mod tests {
             save_state_enabled: false,
             theme: data::Theme::default(),
             favorite_drawing_tools: Vec::new(),
+            auto_save_workspaces: true,
+            restore_last_workspace: true,
         };
 
         let snapshot = |workspace: &crate::app::state::WorkspaceState| {

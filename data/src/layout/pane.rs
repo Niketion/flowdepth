@@ -61,6 +61,11 @@ pub enum Pane {
         kind: KlineChartKind,
         #[serde(default)]
         drawings: Vec<crate::chart::kline::drawing::Drawing>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        drawings_by_ticker: Vec<(
+            exchange::SerTicker,
+            Vec<crate::chart::kline::drawing::Drawing>,
+        )>,
         #[serde(deserialize_with = "ok_or_default", default)]
         stream_type: Vec<PersistStreamKind>,
         #[serde(deserialize_with = "ok_or_default")]
@@ -74,6 +79,8 @@ pub enum Pane {
         underlying: exchange::options::OptionsUnderlying,
         #[serde(default)]
         liquidity_reference: Option<TickerInfo>,
+        #[serde(default)]
+        unsupported: bool,
         #[serde(deserialize_with = "ok_or_default")]
         settings: Settings,
         #[serde(deserialize_with = "ok_or_default", default)]
@@ -110,12 +117,21 @@ impl Default for Pane {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum MarketSource {
+    #[default]
+    Workspace,
+    Independent,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 #[serde(default)]
 pub struct Settings {
     pub tick_multiply: Option<exchange::TickMultiplier>,
     pub visual_config: Option<VisualConfig>,
     pub selected_basis: Option<Basis>,
+    #[serde(default)]
+    pub market_source: MarketSource,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
@@ -423,6 +439,7 @@ mod tests {
         let encoded = serde_json::to_string(&Pane::GexChart {
             underlying: exchange::options::OptionsUnderlying::Btc,
             liquidity_reference: Some(reference),
+            unsupported: false,
             settings: Settings::default(),
             link_group: Some(LinkGroup::A),
         })
@@ -432,8 +449,103 @@ mod tests {
             decoded,
             Pane::GexChart {
                 liquidity_reference: Some(value),
+                unsupported: false,
                 ..
             } if value == reference
+        ));
+    }
+
+    #[test]
+    fn gex_unsupported_flag_defaults_and_round_trips() {
+        let legacy: Pane = serde_json::from_str(
+            r#"{"GexChart":{"underlying":"Btc","settings":{},"link_group":null}}"#,
+        )
+        .expect("legacy GEX pane");
+        assert!(matches!(
+            legacy,
+            Pane::GexChart {
+                unsupported: false,
+                ..
+            }
+        ));
+
+        let pane = Pane::GexChart {
+            underlying: exchange::options::OptionsUnderlying::Btc,
+            liquidity_reference: None,
+            unsupported: true,
+            settings: Settings::default(),
+            link_group: None,
+        };
+        let encoded = serde_json::to_string(&pane).expect("serialize");
+        let decoded: Pane = serde_json::from_str(&encoded).expect("deserialize");
+        assert!(matches!(
+            decoded,
+            Pane::GexChart {
+                unsupported: true,
+                liquidity_reference: None,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn settings_market_source_defaults_to_workspace() {
+        let legacy: Settings = serde_json::from_str("{}").expect("legacy settings");
+        assert_eq!(legacy.market_source, MarketSource::Workspace);
+
+        for (source, encoded) in [
+            (MarketSource::Workspace, "\"Workspace\""),
+            (MarketSource::Independent, "\"Independent\""),
+        ] {
+            let json = serde_json::to_string(&Settings {
+                market_source: source,
+                ..Settings::default()
+            })
+            .expect("serialize");
+            assert!(json.contains(encoded));
+            let decoded: Settings = serde_json::from_str(&json).expect("deserialize");
+            assert_eq!(decoded.market_source, source);
+        }
+    }
+
+    #[test]
+    fn kline_drawings_by_ticker_round_trip_and_omit_when_empty() {
+        let ticker =
+            exchange::SerTicker::from_parts(Ticker::new("ETHUSDT", Exchange::BinanceLinear));
+        let drawing = crate::chart::kline::drawing::Drawing {
+            id: 7,
+            geometry: crate::chart::kline::drawing::DrawingGeometry::HorizontalLine {
+                price: exchange::unit::Price::from_f64(2_000.0),
+            },
+            style: Default::default(),
+            visible: true,
+        };
+        let make = |drawings_by_ticker| Pane::KlineChart {
+            layout: crate::chart::ViewConfig::default(),
+            kind: crate::chart::KlineChartKind::Candles,
+            drawings: Vec::new(),
+            drawings_by_ticker,
+            stream_type: vec![crate::stream::PersistStreamKind::Kline {
+                ticker: Ticker::new("BTCUSDT", Exchange::BinanceLinear),
+                timeframe: exchange::Timeframe::M5,
+            }],
+            settings: Settings::default(),
+            indicators: Vec::new(),
+            link_group: None,
+        };
+        let empty = serde_json::to_value(make(Vec::new())).expect("serialize");
+        assert!(empty["KlineChart"].get("drawings_by_ticker").is_none());
+
+        let pane = make(vec![(ticker.clone(), vec![drawing.clone()])]);
+        let decoded: Pane =
+            serde_json::from_value(serde_json::to_value(&pane).expect("serialize pane"))
+                .expect("deserialize pane");
+        assert!(matches!(
+            decoded,
+            Pane::KlineChart {
+                drawings_by_ticker,
+                ..
+            } if drawings_by_ticker == vec![(ticker, vec![drawing])]
         ));
     }
 }

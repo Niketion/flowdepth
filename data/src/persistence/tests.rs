@@ -1046,3 +1046,257 @@ fn favorite_drawing_tools_round_trip_and_sanitize() {
         _ => panic!("unexpected outcome"),
     }
 }
+
+#[test]
+fn legacy_saved_state_v1_missing_market_context_and_preferences_use_defaults() {
+    use crate::layout::pane::MarketSource;
+
+    let path = temp_state_path("saved-state.json");
+    let value = serde_json::json!({
+        "saved_state_version": 1,
+        "layout_manager": {
+            "layouts": [{
+                "name": "Legacy BTC",
+                "dashboard": {
+                    "pane": {
+                        "KlineChart": {
+                            "layout": { "splits": [0.7], "autoscale": null },
+                            "kind": "Candles",
+                            "stream_type": [{
+                                "Kline": {
+                                    "ticker": "BinanceLinear:BTCUSDT",
+                                    "timeframe": "M15"
+                                }
+                            }],
+                            "settings": {},
+                            "indicators": ["Volume"],
+                            "link_group": null
+                        }
+                    },
+                    "popout": []
+                }
+            }],
+            "active_layout": "Legacy BTC"
+        }
+    });
+    std::fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+
+    let StateLoadOutcome::Loaded(state) = load_saved_state_from_path(&path) else {
+        panic!("legacy v1 saved state must load without recovery");
+    };
+    let layout = &state.layout_manager.layouts[0];
+    assert!(layout.id.is_none());
+    assert!(layout.template_source.is_none());
+    assert_eq!(
+        layout.market_ticker(),
+        Some(exchange::Ticker::new(
+            "BTCUSDT",
+            exchange::adapter::Exchange::BinanceLinear
+        ))
+    );
+    let crate::Pane::KlineChart {
+        drawings_by_ticker,
+        settings,
+        ..
+    } = &layout.dashboard.pane
+    else {
+        panic!("expected KlineChart pane");
+    };
+    assert!(drawings_by_ticker.is_empty());
+    assert_eq!(settings.market_source, MarketSource::Workspace);
+    assert!(state.auto_save_workspaces);
+    assert!(state.restore_last_workspace);
+}
+
+#[test]
+fn legacy_mixed_market_workspace_migrates_market_and_pane_sources() {
+    use crate::layout::pane::MarketSource;
+
+    fn pane_market_source(pane: &crate::Pane) -> MarketSource {
+        match pane {
+            crate::Pane::HeatmapChart { settings, .. }
+            | crate::Pane::ShaderHeatmap { settings, .. }
+            | crate::Pane::KlineChart { settings, .. }
+            | crate::Pane::GexChart { settings, .. }
+            | crate::Pane::ComparisonChart { settings, .. }
+            | crate::Pane::TimeAndSales { settings, .. }
+            | crate::Pane::Ladder { settings, .. } => settings.market_source,
+            crate::Pane::NewsTracker { config } => config.market_source,
+            crate::Pane::Starter { .. } | crate::Pane::Split { .. } => {
+                panic!("pane has no market source")
+            }
+        }
+    }
+
+    let window = serde_json::json!({
+        "width": 800.0,
+        "height": 600.0,
+        "pos_x": 0.0,
+        "pos_y": 0.0
+    });
+    let value = serde_json::json!({
+        "saved_state_version": CURRENT_SAVED_STATE_VERSION,
+        "layout_manager": {
+            "layouts": [{
+                "name": "Mixed Markets",
+                "dashboard": {
+                    "pane": {
+                        "KlineChart": {
+                            "layout": { "splits": [0.7], "autoscale": null },
+                            "kind": "Candles",
+                            "stream_type": [{
+                                "Kline": {
+                                    "ticker": "BinanceLinear:BTCUSDT",
+                                    "timeframe": "M15"
+                                }
+                            }],
+                            "settings": {},
+                            "indicators": ["Volume"],
+                            "link_group": null
+                        }
+                    },
+                    "popout": [
+                        [
+                            {
+                                "ShaderHeatmap": {
+                                    "studies": [],
+                                    "stream_type": [{
+                                        "Kline": {
+                                            "ticker": "BinanceLinear:BTCUSDT",
+                                            "timeframe": "M15"
+                                        }
+                                    }],
+                                    "settings": {},
+                                    "indicators": [],
+                                    "link_group": null
+                                }
+                            },
+                            window
+                        ],
+                        [
+                            {
+                                "Ladder": {
+                                    "stream_type": [{
+                                        "Kline": {
+                                            "ticker": "BinanceLinear:ETHUSDT",
+                                            "timeframe": "M15"
+                                        }
+                                    }],
+                                    "settings": {},
+                                    "link_group": null
+                                }
+                            },
+                            window
+                        ],
+                        [
+                            {
+                                "TimeAndSales": {
+                                    "stream_type": [{
+                                        "Kline": {
+                                            "ticker": "BinanceSpot:BTCUSDT",
+                                            "timeframe": "M15"
+                                        }
+                                    }],
+                                    "settings": {},
+                                    "link_group": null
+                                }
+                            },
+                            window
+                        ],
+                        [
+                            {
+                                "HeatmapChart": {
+                                    "layout": { "splits": [], "autoscale": null },
+                                    "studies": [],
+                                    "stream_type": [],
+                                    "settings": {},
+                                    "indicators": [],
+                                    "link_group": null
+                                }
+                            },
+                            window
+                        ],
+                        [
+                            {
+                                "NewsTracker": {
+                                    "config": { "assets": "ETH" }
+                                }
+                            },
+                            window
+                        ],
+                        [
+                            {
+                                "NewsTracker": {
+                                    "config": { "assets": "" }
+                                }
+                            },
+                            window
+                        ]
+                    ]
+                }
+            }],
+            "active_layout": "Mixed Markets"
+        }
+    });
+    let path = temp_state_path("saved-state.json");
+    std::fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+
+    let StateLoadOutcome::Loaded(state) = load_saved_state_from_path(&path) else {
+        panic!("mixed-market legacy workspace must load without recovery");
+    };
+    let layout = &state.layout_manager.layouts[0];
+    assert_eq!(
+        layout.market_ticker(),
+        Some(exchange::Ticker::new(
+            "BTCUSDT",
+            exchange::adapter::Exchange::BinanceLinear
+        ))
+    );
+    let crate::Pane::KlineChart { settings, .. } = &layout.dashboard.pane else {
+        panic!("expected KlineChart pane");
+    };
+    assert_eq!(settings.market_source, MarketSource::Workspace);
+
+    let popout = &layout.dashboard.popout;
+    assert_eq!(popout.len(), 6);
+    assert_eq!(pane_market_source(&popout[0].0), MarketSource::Workspace);
+    assert_eq!(pane_market_source(&popout[1].0), MarketSource::Independent);
+    assert_eq!(pane_market_source(&popout[2].0), MarketSource::Independent);
+    assert_eq!(pane_market_source(&popout[3].0), MarketSource::Workspace);
+
+    let crate::Pane::NewsTracker { config } = &popout[4].0 else {
+        panic!("expected explicit-filter News Tracker");
+    };
+    assert_eq!(config.assets, "ETH");
+    assert_eq!(config.market_source, MarketSource::Independent);
+    let crate::Pane::NewsTracker { config } = &popout[5].0 else {
+        panic!("expected empty-filter News Tracker");
+    };
+    assert!(config.assets.is_empty());
+    assert_eq!(config.market_source, MarketSource::Workspace);
+    assert_eq!(config.workspace_asset.as_deref(), Some("BTC"));
+}
+
+#[test]
+fn legacy_starter_only_workspace_keeps_no_market() {
+    let path = temp_state_path("saved-state.json");
+    let value = serde_json::json!({
+        "saved_state_version": CURRENT_SAVED_STATE_VERSION,
+        "layout_manager": {
+            "layouts": [{
+                "name": "Starter",
+                "dashboard": {
+                    "pane": { "Starter": {} },
+                    "popout": []
+                }
+            }],
+            "active_layout": "Starter"
+        }
+    });
+    std::fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+
+    let StateLoadOutcome::Loaded(state) = load_saved_state_from_path(&path) else {
+        panic!("starter-only legacy workspace must load without recovery");
+    };
+    assert!(state.layout_manager.layouts[0].market.is_none());
+}

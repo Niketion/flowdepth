@@ -15,6 +15,10 @@ pub struct Config {
     pub lookback_hours: u16,
     pub exclude_macro: bool,
     pub comfortable: bool,
+    #[serde(default)]
+    pub market_source: crate::layout::pane::MarketSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_asset: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -77,6 +81,23 @@ pub fn asset_filter(value: &str) -> Vec<String> {
     assets
 }
 
+/// Authoritative relevance watchlist for a News Tracker configuration.
+///
+/// A workspace-following pane with an empty user watchlist uses the workspace
+/// asset. Explicit user-provided assets always take precedence.
+pub fn effective_assets(config: &Config) -> Vec<String> {
+    if config.market_source == crate::layout::pane::MarketSource::Workspace
+        && config.assets.trim().is_empty()
+        && let Some(asset) = config
+            .workspace_asset
+            .as_deref()
+            .filter(|asset| !asset.trim().is_empty())
+    {
+        return asset_filter(asset);
+    }
+    asset_filter(&config.assets)
+}
+
 impl Article {
     pub fn matches(&self, config: &Config) -> bool {
         self.matches_at(config, chrono::Utc::now().timestamp())
@@ -91,7 +112,7 @@ impl Article {
             self.assets.join(" ")
         )
         .to_lowercase();
-        let assets = asset_filter(&config.assets);
+        let assets = effective_assets(config);
         self.impact >= config.min_impact
             && config.source.as_ref().is_none_or(|s| s == &self.source)
             && config.category.as_ref().is_none_or(|s| s == &self.category)
@@ -415,6 +436,37 @@ mod tests {
         assert_eq!(category, "Security");
         assert_eq!(score, 95);
     }
+    #[test]
+    fn effective_assets_use_workspace_asset_only_for_workspace_filter() {
+        let workspace = Config {
+            workspace_asset: Some("BTC".into()),
+            ..Config::default()
+        };
+        assert_eq!(effective_assets(&workspace), ["BTC"]);
+
+        let explicit = Config {
+            assets: "ETH,SOL".into(),
+            workspace_asset: Some("BTC".into()),
+            ..Config::default()
+        };
+        assert_eq!(effective_assets(&explicit), ["ETH", "SOL"]);
+
+        let independent = Config {
+            market_source: crate::layout::pane::MarketSource::Independent,
+            workspace_asset: Some("BTC".into()),
+            ..Config::default()
+        };
+        assert!(effective_assets(&independent).is_empty());
+
+        let legacy: Config = serde_json::from_str(r#"{"assets":"BTC"}"#).unwrap();
+        assert_eq!(
+            legacy.market_source,
+            crate::layout::pane::MarketSource::Workspace
+        );
+        assert_eq!(legacy.workspace_asset, None);
+        assert_eq!(effective_assets(&legacy), ["BTC"]);
+    }
+
     #[test]
     fn macro_stays_visible_for_asset_watchlists() {
         let article = Article {

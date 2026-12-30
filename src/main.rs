@@ -552,6 +552,8 @@ impl Flowsurface {
                     data::chart::kline::drawing::sanitize_favorite_drawing_tools(
                         saved_state.favorite_drawing_tools,
                     ),
+                auto_save_workspaces: saved_state.auto_save_workspaces,
+                restore_last_workspace: saved_state.restore_last_workspace,
             },
             market: app::state::MarketServices {
                 data_sources,
@@ -658,6 +660,7 @@ impl Flowsurface {
             .workspace
             .layout_manager
             .active_layout_id()
+            .filter(|_| state.workspace.restore_last_workspace)
             .or_else(|| {
                 state
                     .workspace

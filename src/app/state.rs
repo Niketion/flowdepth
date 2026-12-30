@@ -47,6 +47,8 @@ pub(crate) struct WorkspaceState {
     pub(crate) save_state_enabled: bool,
     pub(crate) theme: data::Theme,
     pub(crate) favorite_drawing_tools: Vec<data::chart::kline::drawing::DrawingTool>,
+    pub(crate) auto_save_workspaces: bool,
+    pub(crate) restore_last_workspace: bool,
 }
 
 pub(crate) struct MarketServices {

@@ -71,6 +71,7 @@ pub(super) fn sanitize_state(state: &mut State, warnings: &mut Vec<String>) {
             migrate_legacy_heatmap_iceberg_indicator(pane);
             clear_legacy_link_group(pane);
         }
+        migrate_legacy_workspace_market_context(layout);
     }
 
     state.favorite_drawing_tools = crate::chart::kline::drawing::sanitize_favorite_drawing_tools(
@@ -107,6 +108,153 @@ pub fn migrate_legacy_heatmap_iceberg_indicator(pane: &mut crate::layout::pane::
             }
         }
         _ => {}
+    }
+}
+
+pub fn migrate_legacy_workspace_market_context(layout: &mut Layout) {
+    if layout.market.is_some() {
+        return;
+    }
+
+    let mut tickers = Vec::new();
+    collect_market_pane_tickers(&layout.dashboard.pane, &mut tickers);
+    for (pane, _) in &layout.dashboard.popout {
+        collect_market_pane_tickers(pane, &mut tickers);
+    }
+
+    let mut counts: Vec<(exchange::Ticker, usize)> = Vec::new();
+    for ticker in tickers {
+        if let Some((_, count)) = counts
+            .iter_mut()
+            .find(|(candidate, _)| *candidate == ticker)
+        {
+            *count += 1;
+        } else {
+            counts.push((ticker, 1));
+        }
+    }
+
+    let mut primary = None;
+    let mut best_count = 0;
+    for (ticker, count) in counts {
+        if primary.is_none() || count > best_count {
+            primary = Some(ticker);
+            best_count = count;
+        }
+    }
+    let Some(primary) = primary else {
+        return;
+    };
+
+    layout.market = Some(exchange::SerTicker::from_parts(primary));
+    migrate_pane_market_sources(&mut layout.dashboard.pane, primary);
+    for (pane, _) in &mut layout.dashboard.popout {
+        migrate_pane_market_sources(pane, primary);
+    }
+}
+
+fn collect_market_pane_tickers(pane: &crate::layout::pane::Pane, out: &mut Vec<exchange::Ticker>) {
+    use crate::layout::pane::Pane;
+
+    match pane {
+        Pane::Split { a, b, .. } => {
+            collect_market_pane_tickers(a, out);
+            collect_market_pane_tickers(b, out);
+        }
+        Pane::HeatmapChart { stream_type, .. }
+        | Pane::ShaderHeatmap { stream_type, .. }
+        | Pane::KlineChart { stream_type, .. }
+        | Pane::ComparisonChart { stream_type, .. }
+        | Pane::TimeAndSales { stream_type, .. }
+        | Pane::Ladder { stream_type, .. } => {
+            if let Some(ticker) = stream_type.first().map(persisted_stream_ticker) {
+                out.push(ticker);
+            }
+        }
+        Pane::Starter { .. } | Pane::GexChart { .. } | Pane::NewsTracker { .. } => {}
+    }
+}
+
+fn persisted_stream_ticker(stream: &crate::stream::PersistStreamKind) -> exchange::Ticker {
+    match stream {
+        crate::stream::PersistStreamKind::Kline { ticker, .. }
+        | crate::stream::PersistStreamKind::Trades { ticker } => *ticker,
+        crate::stream::PersistStreamKind::Depth(depth)
+        | crate::stream::PersistStreamKind::DepthAndTrades(depth) => depth.ticker,
+    }
+}
+
+fn migrate_pane_market_sources(pane: &mut crate::layout::pane::Pane, primary: exchange::Ticker) {
+    use crate::layout::pane::{MarketSource, Pane};
+    use exchange::options::resolve_gex_source;
+
+    match pane {
+        Pane::Split { a, b, .. } => {
+            migrate_pane_market_sources(a, primary);
+            migrate_pane_market_sources(b, primary);
+        }
+        Pane::HeatmapChart {
+            stream_type,
+            settings,
+            ..
+        }
+        | Pane::ShaderHeatmap {
+            stream_type,
+            settings,
+            ..
+        }
+        | Pane::KlineChart {
+            stream_type,
+            settings,
+            ..
+        }
+        | Pane::ComparisonChart {
+            stream_type,
+            settings,
+            ..
+        }
+        | Pane::TimeAndSales {
+            stream_type,
+            settings,
+            ..
+        }
+        | Pane::Ladder {
+            stream_type,
+            settings,
+            ..
+        } => {
+            let pane_ticker = stream_type.first().map(persisted_stream_ticker);
+            settings.market_source = match pane_ticker {
+                Some(ticker) if ticker != primary => MarketSource::Independent,
+                Some(_) | None => MarketSource::Workspace,
+            };
+        }
+        Pane::GexChart {
+            underlying,
+            liquidity_reference,
+            settings,
+            ..
+        } => {
+            let matching_underlying = resolve_gex_source(primary)
+                .is_some_and(|source| source.source_underlying() == *underlying);
+            let matching_reference =
+                liquidity_reference.is_none_or(|reference| reference.ticker == primary);
+            settings.market_source = if matching_underlying && matching_reference {
+                MarketSource::Workspace
+            } else {
+                MarketSource::Independent
+            };
+        }
+        Pane::NewsTracker { config } => {
+            if config.assets.trim().is_empty() {
+                let (symbol, _) = primary.display_symbol_and_type();
+                config.market_source = MarketSource::Workspace;
+                config.workspace_asset = Some(crate::news::normalize_asset(&symbol));
+            } else {
+                config.market_source = MarketSource::Independent;
+            }
+        }
+        Pane::Starter { .. } => {}
     }
 }
 

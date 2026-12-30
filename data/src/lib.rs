@@ -25,7 +25,8 @@ pub use layout::{Dashboard, Layout, Pane};
 pub use metadata::{MarketMetadata, MetadataSource};
 pub use persistence::{
     InternalError, MigrationReport, SAVED_STATE_PATH, StateLoadOutcome, cleanup_old_market_data,
-    data_path, load_saved_state_file, load_saved_state_from_path, open_data_folder, open_url,
-    read_from_file, save_saved_state_atomic, write_json_to_file, write_json_to_file_atomic_at,
+    data_path, load_saved_state_file, load_saved_state_from_path,
+    migrate_legacy_workspace_market_context, open_data_folder, open_url, read_from_file,
+    save_saved_state_atomic, write_json_to_file, write_json_to_file_atomic_at,
 };
 pub use store::TickerStore;

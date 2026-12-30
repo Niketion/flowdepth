@@ -2064,6 +2064,7 @@ mod stream_invalidation_tests {
                     layout: data::chart::ViewConfig::default(),
                     kind: data::chart::KlineChartKind::Candles,
                     drawings: Vec::new(),
+                    drawings_by_ticker: Default::default(),
                 }
             }
             TradePaneKind::Heatmap => {

@@ -49,7 +49,10 @@ impl SaveStateContext<'_> {
             if let Some(layout) = self.workspace.layout_manager.get(layout.id.unique) {
                 let serialized_dashboard = data::Dashboard::from(&layout.dashboard);
                 ser_layouts.push(data::Layout {
+                    id: Some(layout.id.unique.to_string()),
                     name: layout.id.name.clone(),
+                    market: layout.market.map(exchange::SerTicker::from_parts),
+                    template_source: layout.template_source,
                     dashboard: serialized_dashboard,
                 });
             }
@@ -89,6 +92,10 @@ impl SaveStateContext<'_> {
         .with_update_preferences(
             self.update.automatic_checks,
             self.update.dismissed_version.clone(),
+        )
+        .with_workspace_preferences(
+            self.workspace.auto_save_workspaces,
+            self.workspace.restore_last_workspace,
         );
 
         match data::save_saved_state_atomic(&state) {
@@ -757,18 +764,21 @@ pub(crate) fn handle_layouts(
             return switch_active_layout(window_state, workspace, layout);
         }
         Some(modal::layout_manager::Action::CreateFromPreset(preset)) => {
-            let ticker = preset_ticker(workspace, window_state.main_window.id);
+            let ticker = preset_ticker(workspace, window_state.main_window.id)
+                .unwrap_or_else(layout::presets::default_ticker);
             let id = uuid::Uuid::new_v4();
             let name = workspace
                 .layout_manager
                 .ensure_unique_name(preset.short_name(), id);
-            let dashboard = preset.build_dashboard(ticker);
-            workspace.layout_manager.insert_layout(
+            let dashboard = preset.build_dashboard(Some(ticker));
+            workspace.layout_manager.insert_layout_with_context(
                 LayoutId {
                     unique: id,
                     name: name.clone(),
                 },
                 layout::dashboard_from_data(dashboard, id),
+                Some(ticker.ticker),
+                Some(preset.template_id()),
             );
             notifications.push(Toast::info(format!("Created workspace preset {name}")));
             return switch_active_layout(window_state, workspace, id);
@@ -779,62 +789,54 @@ pub(crate) fn handle_layouts(
             let source_data = manager.get(id).map(|layout| {
                 (
                     layout.id.name.clone(),
+                    layout.market,
+                    layout.template_source,
                     data::Dashboard::from(&layout.dashboard),
                 )
             });
 
-            if let Some((name, ser_dashboard)) = source_data {
+            if let Some((name, market, template_source, ser_dashboard)) = source_data {
                 let new_uid = uuid::Uuid::new_v4();
                 let new_layout = LayoutId {
                     unique: new_uid,
                     name: manager.ensure_unique_name(&name, new_uid),
                 };
                 let dashboard = layout::dashboard_from_data(ser_dashboard, new_uid);
-                manager.insert_layout(new_layout, dashboard);
+                manager.insert_layout_with_context(new_layout, dashboard, market, template_source);
                 notifications.push(Toast::info(
                     "Current dashboard saved as a new template".to_string(),
                 ));
             }
         }
         Some(modal::layout_manager::Action::CloneForMarket { source, ticker }) => {
-            let Some(mut copied) = workspace
-                .layout_manager
-                .get(source)
-                .map(|layout| data::Dashboard::from(&layout.dashboard))
+            let Some((mut copied, template_source)) =
+                workspace.layout_manager.get(source).map(|layout| {
+                    (
+                        data::Dashboard::from(&layout.dashboard),
+                        layout.template_source,
+                    )
+                })
             else {
                 return Task::none();
             };
-            let btc_reference = workspace
-                .sidebar
-                .tickers_info()
-                .values()
-                .filter_map(|info| *info)
-                .filter(|info| {
-                    exchange::options::resolve_options_underlying(info.ticker)
-                        == Some(exchange::options::OptionsUnderlying::Btc)
-                })
-                .min_by_key(|info| {
-                    let (symbol, _) = info.ticker.display_symbol_and_type();
-                    (
-                        info.exchange() != ticker.exchange(),
-                        symbol != "BTCUSDT",
-                        symbol,
-                    )
-                });
-            let used_gex_fallback = layout::retarget_dashboard(&mut copied, ticker, btc_reference);
+            let unsupported_gex = layout::retarget_dashboard(&mut copied, ticker);
             let id = uuid::Uuid::new_v4();
             let (symbol, _) = ticker.ticker.display_symbol_and_type();
             let name = workspace.layout_manager.ensure_unique_name(&symbol, id);
             let dashboard = layout::dashboard_from_data(copied, id);
-            workspace.layout_manager.insert_layout(
+            workspace.layout_manager.insert_layout_with_context(
                 LayoutId {
                     unique: id,
                     name: name.clone(),
                 },
                 dashboard,
+                Some(ticker.ticker),
+                template_source,
             );
-            notifications.push(Toast::info(if used_gex_fallback {
-                format!("Created {name} from the current dashboard. GEX defaults to BTC.")
+            notifications.push(Toast::info(if unsupported_gex {
+                format!(
+                    "Created {name} from the current dashboard. GEX is unsupported for this market."
+                )
             } else {
                 format!("Created {name} from the current dashboard")
             }));
@@ -926,12 +928,15 @@ pub(crate) fn handle_template_imported(
                     .layout_manager
                     .ensure_unique_name(&imported.name, id);
                 let dashboard = layout::dashboard_from_data(imported.dashboard, id);
-                workspace.layout_manager.insert_layout(
+                let market = imported.market.as_ref().map(|ticker| ticker.ticker);
+                workspace.layout_manager.insert_layout_with_context(
                     LayoutId {
                         unique: id,
                         name: name.clone(),
                     },
                     dashboard,
+                    market,
+                    imported.template_source,
                 );
                 notifications.push(Toast::info(format!("Imported template {name}")));
             }
