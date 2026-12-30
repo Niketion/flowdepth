@@ -1,34 +1,47 @@
 # Release Qualification Checklist and Operational Runbook
 
-Status: M14.2 UI/UX polish and functional alignment release pack for branch
-`refactor/enterprise-reengineering` at latest verified code commit `34edd05`
-(M14.2: 13 atomic commits `bafffdf`..`34edd05` on top of M14.1 documentation
-HEAD `f8783a0`; all APPROVED after AGY review, with `REQUEST_CHANGES` fixed
-first on M14.2D-2, M14.2E-3, and M14.2H; previous M14.1 verified code commit
-`1ef9d40`; M14 baseline code commit `a16675f`).
-M14.2 is Done & Verified (complete local 14-command quality gate and AGY
-real-GPU wgpu headless visual verification; cross-platform `Refactor CI`
-pending push because the branch remains local pending explicit push
-authorization). Interactive manual GUI smoke testing and live exchange API
+Status: M14.2L–N Appearance redesign and theme system simplification release pack
+for branch `refactor/enterprise-reengineering` at latest verified code commit
+`86f77ae` (M14.2L–N: 3 atomic commits `d8fa09d`..`86f77ae` on top of M14.2
+documentation HEAD `2b99716`: `d8fa09d` `feat(settings): replace theme dropdown
+with responsive palette gallery`, `5a964fd` `refactor(theme): remove custom theme
+editor and fall back legacy custom themes to Obsidian`, `86f77ae`
+`refactor(theme): simplify theme serialization and expand palette gallery
+tests`; all APPROVED after AGY review, with `REQUEST_CHANGES` fixed first on
+M14.2L (`clippy::clone_on_copy` on `Seed`, card height `98->90` / gap `12->10`
+optical density, focus-state hygiene) and first-pass `APPROVED` on M14.2M and
+M14.2N; previous M14.2 verified code commit `34edd05`; previous M14.1 verified
+code commit `1ef9d40`; M14 baseline code commit `a16675f`).
+M14.2L–N are Done & Verified (complete local 14-command quality gate and AGY
+31-render real-GPU wgpu headless visual verification; cross-platform
+`Refactor CI` pending push because the branch remains local pending explicit
+push authorization). Interactive manual GUI smoke testing and live exchange API
 runtime verification remain pending explicit human execution per `AGENTS.md`
 (the desktop GUI was not launched). Local qualification platform: Windows
-x64, `rustc 1.95.0`; local 14-command gate on `34edd05` with
-`RUSTFLAGS="-D warnings"` and `--locked`: 795 default passed / 0 failed / 15
-ignored; 774 all-features passed / 0 failed / 14 ignored; 6 doctests; 9/9 core
+x64, `rustc 1.95.0`; local 14-command gate on `86f77ae` with
+`RUSTFLAGS="-D warnings"` and `--locked`: 807 default passed / 0 failed / 15
+ignored; 786 all-features passed / 0 failed / 14 ignored; 6 doctests; 9/9 core
 + 27/27 catalog indicator sources; standalone `flowsurface-cache` 32/32,
 `flowsurface-gex` 47/47, and `workspace_architecture` 3/3 tests.
-`git diff f8783a0..34edd05 -- Cargo.lock indicator-engine/
+`git diff 2b99716..86f77ae -- Cargo.lock indicator-engine/
 data/indicators/sources indicators/sources` is empty; saved-state v1,
 `market.redb` schema 3, and `gex_option_chain_v1.json` schema 1 are preserved;
-Settings Page state is never serialized into `saved-state.json`. AGY automated
-real-GPU wgpu headless visual verification on an NVIDIA GeForce RTX 5070
-passed 25 renders across `render_m14_2_visual_snapshots` and
-`render_m14_1_visual_qualification_snapshots` using deterministic fixtures.
-Previous M14.1 was qualified at `1ef9d40` (local gate 771 default / 750
-all-features / 6 doctests / 9+27 indicators; remote CI pending push); M14 was
-qualified at `a16675f` (`Refactor CI` run `52429886641` passed Linux, Windows,
-and macOS; 5 release benchmark suites recorded with zero confirmed
-regressions). M13 was qualified at `6ca3a05` (`Refactor CI` run
+Settings Page state (including `focused_theme_index`) is never serialized into
+`saved-state.json`. AGY automated real-GPU wgpu headless visual verification on
+an NVIDIA GeForce RTX 5070 passed 31 renders across
+`render_m14_2_visual_snapshots` (18 renders, including 7 Appearance gallery
+renders) and `render_m14_1_visual_qualification_snapshots` (13 renders) using
+deterministic fixtures; these are automated real-GPU wgpu headless renders
+against deterministic fixtures, distinct from interactive manual GUI smoke
+testing and live exchange API verification. Previous M14.2 was qualified at
+`34edd05` (13 atomic commits `bafffdf`..`34edd05` on top of M14.1 documentation
+HEAD `f8783a0`; local gate 795 default / 774 all-features / 6 doctests / 9+27
+indicators; 25 renders; remote CI pending push); previous M14.2 and M14.1
+commits remain local. Previous M14.1 was qualified at `1ef9d40` (local gate 771
+default / 750 all-features / 6 doctests / 9+27 indicators; remote CI pending
+push); M14 was qualified at `a16675f` (`Refactor CI` run `52429886641` passed
+Linux, Windows, and macOS; 5 release benchmark suites recorded with zero
+confirmed regressions). M13 was qualified at `6ca3a05` (`Refactor CI` run
 `52382916696` passed Linux, Windows, and macOS); M12 was qualified at `8932952`
 (final `Refactor CI` run `52361919885` passed Linux, macOS, and Windows).
 
@@ -40,15 +53,15 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md),
 
 ### 1.1 Code quality and formatting
 
-- [x] `cargo fmt --all -- --check` passed on `34edd05` (Windows x64, `rustc 1.95.0`, `RUSTFLAGS="-D warnings"`).
-- [x] `cargo clippy --workspace --all-targets --locked -- -D warnings` passed (default features) on `34edd05`.
-- [x] `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` passed (all features) on `34edd05`.
-- [x] Zero targeted `#[allow(...)]` regressions in `34edd05`; M12J1 audited and cleaned stale allows, M13D narrowed cache/GEX public APIs and removed dead `quantwheel_expiry_filter`, M14I-2 resolved workspace Clippy lints with zero new `#[allow(...)]`, M14.1 fixed `clippy::unnecessary_find_map` in `src/ui_verification.rs`, and M14.2H removed 5 dead legacy `style::button` helpers instead of adding `#[allow(dead_code)]`.
+- [x] `cargo fmt --all -- --check` passed on `86f77ae` (Windows x64, `rustc 1.95.0`, `RUSTFLAGS="-D warnings"`).
+- [x] `cargo clippy --workspace --all-targets --locked -- -D warnings` passed (default features) on `86f77ae`.
+- [x] `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` passed (all features) on `86f77ae`.
+- [x] Zero targeted `#[allow(...)]` regressions in `86f77ae`; M12J1 audited and cleaned stale allows, M13D narrowed cache/GEX public APIs and removed dead `quantwheel_expiry_filter`, M14I-2 resolved workspace Clippy lints with zero new `#[allow(...)]`, M14.1 fixed `clippy::unnecessary_find_map` in `src/ui_verification.rs`, M14.2H removed 5 dead legacy `style::button` helpers instead of adding `#[allow(dead_code)]`, M14.2L fixed `clippy::clone_on_copy` on `Seed`, and M14.2L–N introduced zero new `#[allow(...)]`.
 - [x] `.github/workflows/develop-ci.yml` `quality` job hardened in `4ce0429` with default-features Clippy, tests, and doctests alongside the existing all-features steps, so PRs targeting `develop` run all bounded WebSocket tests.
 
 ### 1.2 Complete 14-command workspace quality gate
 
-Verified locally on `34edd05` (Windows x64, `rustc 1.95.0`) with
+Verified locally on `86f77ae` (Windows x64, `rustc 1.95.0`) with
 `RUSTFLAGS="-D warnings"` and `--locked` as used by CI:
 
 | # | Command | Result |
@@ -58,8 +71,8 @@ Verified locally on `34edd05` (Windows x64, `rustc 1.95.0`) with
 | 3 | `cargo check --workspace --all-targets --all-features --locked` | Passed |
 | 4 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Passed |
 | 5 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Passed |
-| 6 | `cargo test --workspace --all-targets --locked` | 795 passed, 0 failed, 15 ignored (+24 passed and +1 ignored opt-in M14.2 GPU snapshot test vs M14.1's 771/14: 343 bin + 3 `workspace_architecture` + 32 `flowsurface-cache` + 169+15 `flowsurface-data` + 105+11 `flowsurface-exchange` + 47 `flowsurface-gex` + 65+5 `flowsurface-indicator-engine`) |
-| 7 | `cargo test --workspace --all-targets --all-features --locked` | 774 passed, 0 failed, 14 ignored (+24 passed and +1 ignored vs M14.1's 750/13: 343 bin + 3 `workspace_architecture` + 32 `flowsurface-cache` + 169+15 `flowsurface-data` + 84+11 `flowsurface-exchange` + 47 `flowsurface-gex` + 65+5 `flowsurface-indicator-engine`) |
+| 6 | `cargo test --workspace --all-targets --locked` | 807 passed, 0 failed, 15 ignored (+12 vs `34edd05`'s 795: 352 bin + 3 `workspace_architecture` + 32 `flowsurface-cache` + 172+15 `flowsurface-data` + 105+11 `flowsurface-exchange` + 47 `flowsurface-gex` + 65+5 `flowsurface-indicator-engine`) |
+| 7 | `cargo test --workspace --all-targets --all-features --locked` | 786 passed, 0 failed, 14 ignored (+12 vs `34edd05`'s 774: 352 bin + 3 `workspace_architecture` + 32 `flowsurface-cache` + 172+15 `flowsurface-data` + 84+11 `flowsurface-exchange` + 47 `flowsurface-gex` + 65+5 `flowsurface-indicator-engine`) |
 | 8 | `cargo test --workspace --doc --locked` | 6 passed, 0 failed |
 | 9 | `cargo test --workspace --doc --all-features --locked` | 6 passed, 0 failed |
 | 10 | `cargo run --locked -p flowsurface-indicator-engine --bin flowsurface-indicator -- test data/indicators/sources --namespace core` | 9/9 passed |
@@ -72,18 +85,18 @@ Verified locally on `34edd05` (Windows x64, `rustc 1.95.0`) with
 
 | Configuration | Result |
 | --- | --- |
-| Default features (`--all-targets --locked`) | **795 passed, 0 failed, 15 ignored** (+24 passed tests and +1 ignored opt-in M14.2 GPU snapshot test vs M14.1's 771/14) |
-| All features (`--all-targets --all-features --locked`) | **774 passed, 0 failed, 14 ignored** (+24 passed tests and +1 ignored vs M14.1's 750/13) |
+| Default features (`--all-targets --locked`) | **807 passed, 0 failed, 15 ignored** (+12 vs `34edd05`'s 795) |
+| All features (`--all-targets --all-features --locked`) | **786 passed, 0 failed, 14 ignored** (+12 vs `34edd05`'s 774) |
 | Doctests (default and `--all-features`) | **6 passed, 0 failed** each |
 | Indicator engine sources | **9/9 core + 27/27 catalog passed** |
 | Standalone `flowsurface-cache` (`cargo check/clippy/test -p flowsurface-cache --locked`) | **32 passed, 0 failed, 0 ignored** |
 | Standalone `flowsurface-gex` (`cargo check/clippy/test -p flowsurface-gex --locked`) | **47 passed, 0 failed, 0 ignored** |
 | Root architecture tests (`cargo test --test workspace_architecture --locked`; clippy default and `--all-features`) | **3/3 passed** |
 
-Default breakdown: 343 bin + 3 `workspace_architecture` + 32 `flowsurface-cache` +
-169+15 `flowsurface-data` + 105+11 `flowsurface-exchange` + 47 `flowsurface-gex` +
-65+5 `flowsurface-indicator-engine`. All-features breakdown: 343 bin + 3
-`workspace_architecture` + 32 `flowsurface-cache` + 169+15 `flowsurface-data` +
+Default breakdown: 352 bin + 3 `workspace_architecture` + 32 `flowsurface-cache` +
+172+15 `flowsurface-data` + 105+11 `flowsurface-exchange` + 47 `flowsurface-gex` +
+65+5 `flowsurface-indicator-engine`. All-features breakdown: 352 bin + 3
+`workspace_architecture` + 32 `flowsurface-cache` + 172+15 `flowsurface-data` +
 84+11 `flowsurface-exchange` + 47 `flowsurface-gex` + 65+5
 `flowsurface-indicator-engine`.
 
@@ -134,7 +147,8 @@ cargo test --bin flowsurface --locked render_m14_2_visual_snapshots -- --ignored
   `162186415314`, 12m46s) passed; macOS `macos-15-intel` (job `162186415429`,
   18m04s) passed.
 - [ ] M14.2 remote `Refactor CI` has not yet been pushed; the branch remains
-  local pending explicit push authorization (M14.1 commits were also pending push).
+  local pending explicit push authorization (M14.1 commits were also pending push;
+  M14.2L–N commits `d8fa09d`..`86f77ae` also remain local).
 - [ ] Interactive manual GUI smoke tests and live exchange API runtime verification still require human execution (not launched per `AGENTS.md`; automated real-GPU wgpu headless visual verification is recorded in section 1.3):
   - FlowDepth Obsidian visuals (default dark theme, surfaces, borders, text hierarchy, accent/focus states, semantic data colors).
   - Global Header, navigation rail, and data-health Status Bar.
@@ -173,38 +187,40 @@ GeForce RTX 5070 and isolated `FLOWSURFACE_DATA_PATH`:
   suppression; plus Full Workspace at `2560×1440`, `3840×2160`, `1920×1080` at
   `125%` (`2400×1350`) and `150%` (`2880×1620`) DPI, `Classic`, and `Custom`
   themes.
-- **M14.2 automated real-GPU wgpu headless verification (AGY, NVIDIA GeForce
-  RTX 5070):** 25 real wgpu renders across `render_m14_2_visual_snapshots` and
-  `render_m14_1_visual_qualification_snapshots` using deterministic fixtures:
-  Full Workspace `1280×720`, `1920×1080`, `2560×1440`, `3840×2160`, `125%`/
-  `150%` DPI, `Classic`, `Custom`; Settings Page General/Appearance/Network;
-  secondary surfaces Debug Terminal/Command Palette/Add View/Confirm Dialog;
-  and all 7 GEX overlay modes/palettes/states (`gex_heatmap_thermal`,
-  `gex_heatmap_thermal_hover`, `gex_heatmap_signed`, `gex_heatmap_thermal_proxy`,
-  `gex_heatmap_thermal_stale`, `gex_zones`, `gex_classic`).
-- **Honesty statement (automated rendering vs manual testing):** For M14.2,
-  the 25 renders are automated real-GPU wgpu headless visual verification
+- **M14.2L–N automated real-GPU wgpu headless verification (AGY, NVIDIA GeForce
+  RTX 5070, `86f77ae`):** **31 real wgpu renders passed** across
+  `render_m14_2_visual_snapshots` (18 renders, including 7 Appearance gallery
+  renders: Obsidian + keyboard focus ring at `1920×1080`, Light at `1920×1080`,
+  Tokyo Night at `1920×1080`, `1280×720`, `960×720` 2-column, `760×720`
+  1-column, and `1920×1080` at `125%` DPI; plus the updated Command Palette
+  showing `Appearance`) and `render_m14_1_visual_qualification_snapshots`
+  (13 renders, including `full_light_1920x1080` and all 7 GEX overlay
+  modes/palettes/states: `gex_heatmap_thermal`, `gex_heatmap_thermal_hover`,
+  `gex_heatmap_signed`, `gex_heatmap_thermal_proxy`, `gex_heatmap_thermal_stale`,
+  `gex_zones`, `gex_classic`) using deterministic fixtures. Previous M14.2
+  verification at `34edd05` passed 25 renders across the same suites.
+- **Honesty statement (automated rendering vs manual testing):** For M14.2L–N,
+  the 31 renders are automated real-GPU wgpu headless visual verification
   against deterministic fixtures. They are not interactive manual GUI smoke
   testing and not live exchange API runtime verification. Interactive manual
   GUI smoke testing and live exchange API runtime verification remain pending
-  explicit human execution; the desktop GUI was not launched for M14.2 per
-  `AGENTS.md`.
+  explicit human execution; the desktop GUI was not launched per `AGENTS.md`.
 - **Limits:** M14.1 live desktop captures were taken on 1920×1080 physical
   displays (`1920×1032` work area and `1280×720` resized); `2560×1440`,
   `3840×2160`, `125%`, and `150%` DPI were verified through real `wgpu` headless
-  GPU rendering. Cross-platform remote `Refactor CI` for M14.2 at `34edd05` is
-  pending push; the branch remains local (not pushed/merged/released).
+  GPU rendering. Cross-platform remote `Refactor CI` for M14.2L–N at `86f77ae`
+  is pending push; the branch remains local (not pushed/merged/released).
 
 ### 1.4 Compatibility and invariants
 
 | Check | Result |
 | --- | --- |
-| M14.2 invariants at `34edd05` | `git diff f8783a0..34edd05 -- Cargo.lock indicator-engine/ data/indicators/sources indicators/sources` is empty; saved-state v1, `market.redb` schema 3, and `gex_option_chain_v1.json` schema 1 preserved; Settings Page state is never serialized into `saved-state.json` |
-| `Cargo.lock` vs `origin/develop` (`af06eb9`) | At `34edd05`, `git diff origin/develop..34edd05 -- Cargo.lock` adds only the two new local workspace packages (`flowsurface-cache`, `flowsurface-gex`) and updates the `flowsurface` dependency list; zero external dependencies were added, upgraded, or removed; `git diff f8783a0..34edd05 -- Cargo.lock` is empty (zero M14.2 drift) |
-| `indicator-engine/` vs `origin/develop` (`af06eb9`) | `git diff origin/develop..34edd05 -- indicator-engine/` is empty; `git diff f8783a0..34edd05 -- indicator-engine/` is empty (zero M14.2 drift) |
-| `data/indicators/sources` and `indicators/sources` vs `origin/develop` (`af06eb9`) | Both paths are unchanged at `34edd05` and their M14.2 diffs vs `f8783a0` are empty |
-| Workspace dependency boundaries | `cargo test --test workspace_architecture --locked` 3/3 passed on `34edd05`; `flowsurface-cache` and `flowsurface-gex` have no direct GUI/rendering dependencies, do not depend on `flowsurface`, and inherit a transitive `iced_core` dependency through `flowsurface-data`; compatibility facades are pure re-exports; internal crate modules/singletons are private; cache `default` features exclude `test-support` |
-| Saved state | `saved-state.json` v1 preserved; M14 additions are backward-compatible (legacy GEX configs default to `GexVisualizationMode::Classic`, heatmap configs default to `HeatmapColorScheme::ThemeSemantic`, legacy `"flowsurface"` theme deserializes to `FlowDepth Obsidian` with `"Flowsurface Classic"` preserved as a selectable preset, and `VisualConfig::Kline(Box<kline::Config>)` is JSON-identical); M14.2 Settings Page state (`SettingsPageState`) is never serialized into `saved-state.json` |
+| M14.2L–N invariants at `86f77ae` | `git diff 2b99716..86f77ae -- Cargo.lock indicator-engine/ data/indicators/sources indicators/sources` is empty (0 bytes); saved-state v1, `market.redb` schema 3, and `gex_option_chain_v1.json` schema 1 preserved; Settings Page state (including `focused_theme_index`) is never serialized into `saved-state.json` |
+| `Cargo.lock` vs `origin/develop` (`af06eb9`) | At `86f77ae`, `git diff origin/develop..86f77ae -- Cargo.lock` adds only the two new local workspace packages (`flowsurface-cache`, `flowsurface-gex`) and updates the `flowsurface` dependency list; zero external dependencies were added, upgraded, or removed; `git diff 2b99716..86f77ae -- Cargo.lock` is empty (zero M14.2L–N drift) |
+| `indicator-engine/` vs `origin/develop` (`af06eb9`) | `git diff origin/develop..86f77ae -- indicator-engine/` is empty; `git diff 2b99716..86f77ae -- indicator-engine/` is empty (zero M14.2L–N drift) |
+| `data/indicators/sources` and `indicators/sources` vs `origin/develop` (`af06eb9`) | Both paths are unchanged at `86f77ae` and their M14.2L–N diffs vs `2b99716` are empty |
+| Workspace dependency boundaries | `cargo test --test workspace_architecture --locked` 3/3 passed on `86f77ae`; `flowsurface-cache` and `flowsurface-gex` have no direct GUI/rendering dependencies, do not depend on `flowsurface`, and inherit a transitive `iced_core` dependency through `flowsurface-data`; compatibility facades are pure re-exports; internal crate modules/singletons are private; cache `default` features exclude `test-support` |
+| Saved state | `saved-state.json` v1 preserved; M14 additions are backward-compatible (legacy GEX configs default to `GexVisualizationMode::Classic`, heatmap configs default to `HeatmapColorScheme::ThemeSemantic`, legacy `"flowsurface"` theme deserializes to `FlowDepth Obsidian` with `"Flowsurface Classic"` preserved as a selectable preset, and `VisualConfig::Kline(Box<kline::Config>)` is JSON-identical); legacy `"custom_theme"` and/or `"selected_theme"` payloads (`"custom"`, `{"name": "custom"}`, or `{"name": "custom", "palette": ...}` including partial/unknown palette fields) deserialize cleanly via `StateLoadOutcome::Loaded` to `FlowDepth Obsidian` while preserving unrelated settings and saved layouts; M14.2 Settings Page state (`SettingsPageState`, including `focused_theme_index`) is never serialized into `saved-state.json` |
 | Market cache | `market.redb` schema 3 / `FSCACHE1` preserved |
 | GEX snapshot cache | `gex_option_chain_v1.json` schema 1 preserved |
 | Dashboard templates | Template v1 preserved; internal `flowsurface` identifiers, `.flowsurface-template.json`, and `FLOWSURFACE_DATA_PATH` retained while user-facing branding is `Flowdepth` |
@@ -220,9 +236,9 @@ GeForce RTX 5070 and isolated `FLOWSURFACE_DATA_PATH`:
   12m46s), and macOS `macos-15-intel` (job `162186415429`, 18m04s). Previous
   M13 run `52382916696` on `6ca3a05` passed Linux, Windows, and macOS; final
   M12 run `52361919885` on `8932952` passed Linux, macOS, and Windows.
-- [ ] M14.2 commits `bafffdf`..`34edd05` remain local and have not yet been
-  pushed; remote `Refactor CI` is pending explicit push authorization (M14.1
-  commits were also pending push).
+- [ ] M14.2L–N commits `d8fa09d`..`86f77ae` remain local and have not yet been
+  pushed; remote `Refactor CI` is pending explicit push authorization (M14.2
+  commits `bafffdf`..`34edd05` and M14.1 commits were also pending push).
 - [ ] Interactive manual GUI smoke testing and live exchange API runtime
   verification with an isolated `FLOWSURFACE_DATA_PATH` still require human
   execution (do not launch the GUI without an explicit user request); record the
@@ -235,8 +251,8 @@ GeForce RTX 5070 and isolated `FLOWSURFACE_DATA_PATH`:
 - [ ] Decide whether to remove or archive the root `TODO.md` before the final PR.
 - [x] Local 14-command workspace quality gate, compatibility invariants, visual
   verification evidence, and release checklist/runbook are complete for
-  `34edd05`; M14.2 is Done & Verified (local quality gate and real GPU visual
-  verification complete; remote CI pending push).
+  `86f77ae`; M14.2L–N are Done & Verified (local quality gate and real GPU
+  visual verification complete; remote CI pending push).
 
 ## 2. Operational Runbook
 
@@ -298,7 +314,7 @@ against the normal data directory when testing.
   its backups before removing them from the isolated directory. Saved-state v1
   remains compatible.
 
-## 3. Independent AGY Review Log (Phase II: M9A – M14.1)
+## 3. Independent AGY Review Log (Phase II: M9A – M14.2N)
 
 AGY acted as architect/reviewer; Freebuff MCP acted as implementation agent.
 Completed tasks either passed independent review on the first pass (`APPROVED`
@@ -312,10 +328,16 @@ run 52382916696 [skip-ci]`). The M14 documentation pack is synchronized for
 verified code `a16675f` (M14J-2 docs completion, conversation
 `2026-12-29T02-37-17.215Z`). The M14.1 documentation pack is synchronized for
 verified code `1ef9d40` (8 atomic commits `cd34cc8`..`1ef9d40` on top of M14
-documentation HEAD `69c9064`). The M14.2 documentation pack is synchronized for
+documentation HEAD `69c9064`). The M14.2 documentation pack was synchronized for
 verified code `34edd05` (13 atomic commits `bafffdf`..`34edd05` on top of M14.1
 documentation HEAD `f8783a0`; all APPROVED after AGY review, with
-`REQUEST_CHANGES` fixed first on M14.2D-2, M14.2E-3, and M14.2H).
+`REQUEST_CHANGES` fixed first on M14.2D-2, M14.2E-3, and M14.2H). The M14.2L–N
+documentation pack is synchronized for verified code `86f77ae` (3 atomic commits
+`d8fa09d`..`86f77ae` on top of M14.2 documentation HEAD `2b99716`; all APPROVED
+after AGY review, with `REQUEST_CHANGES` fixed first on M14.2L and first-pass
+`APPROVED` on M14.2M and M14.2N; Freebuff persistent conversation IDs:
+`2026-12-30T13-43-47.440Z` (M14.2L initial); `2026-12-30T14-03-28.871Z`
+(M14.2L revision, M14.2M, M14.2N, docs)).
 
 ### M9A — Correctness remediation
 
@@ -479,7 +501,7 @@ Baseline: M14 documentation HEAD `69c9064`; verified code `1ef9d40` with 8 atomi
 
 ### M14.2 — UI/UX Polish & Functional Alignment — Done & Verified (local quality gate and real GPU visual verification; remote CI pending push)
 
-Baseline: M14.1 documentation HEAD `f8783a0`; verified code `34edd05` with 13 atomic commits `bafffdf`..`34edd05` (all APPROVED after AGY review; `REQUEST_CHANGES` fixed first on M14.2D-2, M14.2E-3, and M14.2H).
+Baseline: M14.1 documentation HEAD `f8783a0`; verified code `34edd05` with 13 atomic commits `bafffdf`..`34edd05` (all APPROVED after AGY review; `REQUEST_CHANGES` fixed first on M14.2D-2, M14.2E-3, and M14.2H). Follow-up M14.2L–N: M14.2 documentation HEAD `2b99716`; verified code `86f77ae` with 3 atomic commits `d8fa09d`..`86f77ae`; Freebuff persistent conversation IDs `2026-12-30T13-43-47.440Z` (M14.2L initial) and `2026-12-30T14-03-28.871Z` (M14.2L revision, M14.2M, M14.2N, docs).
 
 | Task | Commit(s) and subject | Review cycle | Verified tests / evidence |
 | --- | --- | --- | --- |
@@ -493,7 +515,7 @@ Baseline: M14.1 documentation HEAD `f8783a0`; verified code `34edd05` with 13 at
 | M14.2E-2 | `f08d397` `feat(charts): align footprint table, comparison legend/pills, and ladder spread to Obsidian target` | `APPROVED` (GPU verified) | Default Footprint preset `ClusterKind::Table`, `show_spread: true` in ladder presets, single-line Market Comparison legend + non-overlapping right-axis current-value pills, compacted Candlestick drawing toolbar |
 | M14.2E-3 | `a975882` `feat(panels): redesign News Tracker compact table and GEX Options 4-KPI histogram` | `REQUEST_CHANGES` (8px width polish on GEX 5-digit strike labels `68px` and News time column `86px`) -> `APPROVED` | GPU verified at 1920×1080, 1280×720, 2560×1440 |
 | M14.2F | `883745e` `feat(settings): add dedicated main-window Settings Page preserving active workspace` | `APPROVED` (GPU verified) | `src/screen/settings_page.rs` (non-serialized `SettingsPageState`, 240px left nav + scrollable content, 10 categories, search filter, `← Back to Workspace`, preserves active workspace/panes/subscriptions without touching `SavedState`) |
-| M14.2G | `98cc651` `feat(settings): integrate Appearance, Layouts, Network, and Audio into Settings Page` | `APPROVED` (GPU verified) | Verified across General, Appearance with embedded Theme Editor, Market Data & Connections with embedded Network/Proxy/TradeFetch/QuantWheel + SizeUnit restart badge, Workspaces & Layouts, Audio, Charts, Indicators, Storage & Cache, Diagnostics, About |
+| M14.2G | `98cc651` `feat(settings): integrate Appearance, Layouts, Network, and Audio into Settings Page` | `APPROVED` (GPU verified) | Verified across General, Appearance with embedded Theme Editor (removed in M14.2M), Market Data & Connections with embedded Network/Proxy/TradeFetch/QuantWheel + SizeUnit restart badge, Workspaces & Layouts, Audio, Charts, Indicators, Storage & Cache, Diagnostics, About |
 | M14.2H | `95a0ede` `feat(ui): unify secondary modals, debug terminal, command palette, and add-view with Obsidian controls` | `REQUEST_CHANGES` (vertical button label alignment in `confirm_dialog_container` + remove 5 dead legacy `style::button` helpers instead of `#[allow(dead_code)]`) -> `APPROVED` | GPU verified across Debug Terminal, Command Palette, Add View, Confirm Dialog; zero new `#[allow(...)]` |
 | M14.2I | `34edd05` `feat(gex): refine overlay VWAP clearance, legend chip, and Obsidian tooltips` | `APPROVED` (GPU verified) | All 7 GEX overlay renders (`gex_heatmap_thermal`, `gex_heatmap_thermal_hover`, `gex_heatmap_signed`, `gex_heatmap_thermal_proxy`, `gex_heatmap_thermal_stale`, `gex_zones`, `gex_classic`) plus 4K, 150% HiDPI, Classic, and Custom renders passed; unit tests `vwap_label_pill_sits_left_of_anchor_and_above_the_line`, `gex_tooltip_stays_inside_bounds_near_every_edge`, `gex_tooltip_width_never_exceeds_bounds` |
 | M14.2 visual verification | Verified code `34edd05`; AGY automated real-GPU wgpu headless verification (NVIDIA GeForce RTX 5070) | — | Verified | 25 renders across `render_m14_2_visual_snapshots` and `render_m14_1_visual_qualification_snapshots` using deterministic fixtures: Full Workspace 1280×720/1920×1080/2560×1440/3840×2160, 125%/150% DPI, Classic, Custom; Settings Page General/Appearance/Network; Debug Terminal/Command Palette/Add View/Confirm Dialog; all 7 GEX overlay modes/palettes/states. Not interactive manual GUI smoke testing or live exchange API runtime verification (pending human execution; desktop GUI not launched per `AGENTS.md`) |
@@ -501,3 +523,10 @@ Baseline: M14.1 documentation HEAD `f8783a0`; verified code `34edd05` with 13 at
 | M14.2 compatibility invariants | `34edd05` vs `f8783a0` | — | Verified | `git diff f8783a0..34edd05 -- Cargo.lock indicator-engine/ data/indicators/sources indicators/sources` empty; saved-state v1, `market.redb` schema 3, and `gex_option_chain_v1.json` schema 1 preserved; Settings Page state is never serialized into `saved-state.json` |
 | M14.2 focused release benchmarks | Verified code `34edd05` (Windows x64, `rustc 1.95.0`, 2026-12-30) | — | Verified | Focused release benchmarks recorded in [BENCHMARKS.md](BENCHMARKS.md); zero confirmed regressions vs M14 `a16675f` |
 | M14.2 docs | Verified code `34edd05`; M14.2K-2 documentation synchronization | — | Done & Verified (documentation synchronized; pending AGY diff review) | Synchronized `TODO.md` and `docs/architecture/{ROADMAP,UI_DESIGN_SYSTEM,BENCHMARKS,RELEASE_CHECKLIST}.md` for `34edd05`; `git diff --check` clean; branch local, remote `Refactor CI` pending push |
+| M14.2L (Task B) | `d8fa09d` `feat(settings): replace theme dropdown with responsive palette gallery` | `REQUEST_CHANGES` (`clippy::clone_on_copy` on `Seed`, card height `98 -> 90` / gap `12 -> 10` optical density, `Message::Open` and `Message::ThemeSelected` focus-state hygiene) -> `APPROVED` | GPU verified; all 24 predefined themes in responsive 3/2/1-column gallery (`theme_gallery_columns`: 3 columns `>= 660 px`, 2 columns `>= 420 px`, 1 column `< 420 px`; `90 px` card height, `12 px` padding, `10 px` gap, `6 px` radius), full-card buttons (`style::controls::theme_gallery_card`) with theme name, 8-swatch `UiTokens` preview (`26 px` height, `3 px` radius), active accent border/tint + `Active` badge + `16 px` `UiIcon::CheckCircle`, `2 px` `focus_ring` border and keyboard navigation gated on `iced::event::Status::Ignored`; immediate dashboard notification via `layout_manager.iter_dashboards_mut()` without recreating workspaces/charts/subscriptions |
+| M14.2M (Task C) | `5a964fd` `refactor(theme): remove custom theme editor and fall back legacy custom themes to Obsidian` | `APPROVED` (first pass) | GPU verified across 7 Appearance renders: Obsidian + keyboard focus ring, Light, Tokyo Night, 1280×720, 960×720 2-column, 760×720 1-column, 125% DPI; removed `src/modal/theme_editor.rs`, `ThemeEditor`, `Menu::ThemeEditor`, embedded Custom Palette Editor, and `Theme Editor` Command Palette command (replaced by `Appearance` opening `SettingsCategory::Appearance`); legacy `"custom"`, `{"name": "custom"}`, and `{"name": "custom", "palette": ...}` deserialize cleanly to `FlowDepth Obsidian`; shared `src/widget/color_picker.rs` preserved for chart drawing tools and comparison chart |
+| M14.2N (Task D-1) | `86f77ae` `refactor(theme): simplify theme serialization and expand palette gallery tests` | `APPROVED` (first pass) | `SerTheme` simplified to `{ name: String }`; unused `from_hsv_degrees` and `RgbHue` import removed; legacy unknown-palette regression case added; 24-theme contrast invariant test in `src/style/tokens.rs`; gallery single-match/legacy-search/`color_picker` regression test in `src/screen/settings_page.rs` |
+| M14.2L–N local qualification | Verified code `86f77ae` | — | Verified | Complete 14-command Windows gate (Windows x64, `rustc 1.95.0`, `RUSTFLAGS="-D warnings"`, `--locked`): fmt/check/clippy passed default and `--all-features` (zero warnings, zero new `#[allow(...)]`); **807 passed / 0 failed / 15 ignored** default (+12 vs `34edd05`'s 795; `352 bin + 3 workspace_architecture + 32 flowsurface-cache + 172+15 flowsurface-data + 105+11 flowsurface-exchange + 47 flowsurface-gex + 65+5 flowsurface-indicator-engine`); **786 passed / 0 failed / 14 ignored** all-features (+12 vs `34edd05`'s 774; `352 bin + 3 workspace_architecture + 32 flowsurface-cache + 172+15 flowsurface-data + 84+11 flowsurface-exchange + 47 flowsurface-gex + 65+5 flowsurface-indicator-engine`); doctests 6 passed each (`3 flowsurface_data + 3 flowsurface_exchange`); 9/9 core + 27/27 catalog; standalone `flowsurface-cache` 32/32, `flowsurface-gex` 47/47, `workspace_architecture` 3/3 |
+| M14.2L–N compatibility invariants | `86f77ae` vs `2b99716` | — | Verified | `git diff 2b99716..86f77ae -- Cargo.lock indicator-engine/ data/indicators/sources indicators/sources` empty (0 bytes); saved-state v1, `market.redb` schema 3, `gex_option_chain_v1.json` schema 1, and non-serialized `SettingsPageState` (including `focused_theme_index`) preserved |
+| M14.2L–N visual verification | Verified code `86f77ae`; AGY automated real-GPU wgpu headless verification (Windows 11 Pro x64 / NVIDIA GeForce RTX 5070) | — | Verified | **31 real wgpu renders passed**: `render_m14_2_visual_snapshots` (18 renders, including 7 Appearance gallery renders: Obsidian + keyboard focus ring, Light, Tokyo Night at 1920×1080, 1280×720, 960×720 2-column, 760×720 1-column, and 1920×1080 at 125% DPI; plus updated Command Palette showing `Appearance`) and `render_m14_1_visual_qualification_snapshots` (13 renders, including `full_light_1920x1080` and all 7 GEX overlay modes/palettes/states); automated real-GPU wgpu headless renders against deterministic fixtures, distinct from interactive manual GUI smoke testing and live exchange API verification (desktop GUI not launched per `AGENTS.md`) |
+| M14.2L–N docs | Verified code `86f77ae`; Appearance redesign documentation synchronization | — | Done & Verified (documentation synchronized; pending AGY diff review) | Synchronized `TODO.md` and `docs/architecture/{UI_DESIGN_SYSTEM,ROADMAP,RELEASE_CHECKLIST}.md` for `86f77ae`; `git diff --check` clean; branch local, remote `Refactor CI` pending push |
