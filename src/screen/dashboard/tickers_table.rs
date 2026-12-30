@@ -689,7 +689,7 @@ impl TickersTable {
 
         button(text(label).align_x(Alignment::Center))
             .on_press(Message::ToggleMarketFilter(market))
-            .style(move |theme, status| style::button::transparent(theme, status, selected))
+            .style(move |theme, status| style::controls::ghost_button(theme, status, selected))
     }
 
     fn exchange_filter_btn<'a>(&'a self, venue: Venue) -> Element<'a, Message> {
@@ -727,7 +727,7 @@ impl TickersTable {
         }
 
         let btn = button(content)
-            .style(move |theme, status| style::button::modifier(theme, status, selected))
+            .style(move |theme, status| style::controls::ghost_button(theme, status, selected))
             .width(Length::Fill);
 
         let btn = if unavailable {
@@ -748,8 +748,7 @@ impl TickersTable {
         );
 
         let row_content: Element<'a, Message> = if unavailable {
-            let retry_btn = button(text("Retry"))
-                .style(move |theme, status| style::button::bordered_toggle(theme, status, false));
+            let retry_btn = button(text("Retry")).style(style::controls::standard_button);
 
             let retry_btn = if metadata_loading {
                 retry_btn
@@ -824,7 +823,7 @@ impl TickersTable {
     fn sort_and_filter_col(&self, fav_n: usize, rest_n: usize) -> Element<'_, Message> {
         let volume_sort_button = self.sort_btn("Volume", SortOptions::VolumeAsc);
         let volume_sort = volume_sort_button.style(move |theme, status| {
-            style::button::transparent(
+            style::controls::ghost_button(
                 theme,
                 status,
                 matches!(
@@ -836,7 +835,7 @@ impl TickersTable {
 
         let change_sort_button = self.sort_btn("Change", SortOptions::ChangeAsc);
         let daily_change = change_sort_button.style(move |theme, status| {
-            style::button::transparent(
+            style::controls::ghost_button(
                 theme,
                 status,
                 matches!(
@@ -935,6 +934,7 @@ impl TickersTable {
             .spacing(4)
             .align_y(Vertical::Center),
         )
+        .style(style::controls::standard_button)
         .on_press(Message::ChangeSortOption(asc_variant))
     }
 
@@ -950,7 +950,7 @@ impl TickersTable {
     fn top_bar(&self) -> Element<'_, Message> {
         row![
             text_input("Search for a ticker...", &self.search_query)
-                .style(|theme, status| style::validated_text_input(theme, status, true))
+                .style(style::controls::search_input)
                 .on_input(Message::UpdateSearchQuery)
                 .id("full_ticker_search_box")
                 .align_x(Horizontal::Left)
@@ -963,11 +963,9 @@ impl TickersTable {
             .height(28)
             .width(28)
             .on_press(Message::ShowSortingOptions)
-            .style(move |theme, status| style::button::transparent(
-                theme,
-                status,
-                self.show_sort_options
-            )),
+            .style(move |theme, status| {
+                style::controls::icon_button(theme, status, self.show_sort_options)
+            }),
             button(
                 icon_text(Icon::StarFilled, 12)
                     .align_x(Horizontal::Center)
@@ -977,7 +975,7 @@ impl TickersTable {
             .height(28)
             .on_press(Message::ToggleFavorites)
             .style(move |theme, status| {
-                style::button::transparent(theme, status, self.show_favorites)
+                style::controls::icon_button(theme, status, self.show_favorites)
             })
         ]
         .align_y(Vertical::Center)
@@ -1162,6 +1160,7 @@ impl TickersTable {
         let init_content_btn = |content: ContentKind, ticker: Ticker, width: f32| {
             let label = content.to_string();
             button(text(label).align_x(Horizontal::Center))
+                .style(style::controls::standard_button)
                 .on_press(Message::TickerSelected(ticker, Some(content)))
                 .width(Length::Fixed(width))
         };
@@ -1170,14 +1169,14 @@ impl TickersTable {
             row![
                 button(icon_text(Icon::Return, 11))
                     .on_press(Message::ExpandTickerCard(None))
-                    .style(move |theme, status| style::button::transparent(theme, status, false)),
+                    .style(move |theme, status| style::controls::icon_button(theme, status, false)),
                 button(if is_fav {
                     icon_text(Icon::StarFilled, 11)
                 } else {
                     icon_text(Icon::Star, 11)
                 })
                 .on_press(Message::FavoriteTicker(*ticker))
-                .style(move |theme, status| { style::button::transparent(theme, status, false) }),
+                .style(move |theme, status| style::controls::icon_button(theme, status, false)),
             ]
             .spacing(2),
             row![
@@ -1414,7 +1413,7 @@ impl TickersTable {
     {
         row![
             text_input("Search for a ticker...", search_query)
-                .style(|theme, status| crate::style::validated_text_input(theme, status, true))
+                .style(style::controls::search_input)
                 .on_input(on_search)
                 .id(search_box_id.clone())
                 .align_x(Alignment::Start)
@@ -1540,7 +1539,7 @@ impl TickersTable {
                 .align_y(alignment::Vertical::Center)
                 .height(Length::Fill),
         )
-        .style(|theme, status| style::button::transparent(theme, status, false))
+        .style(|theme, status| style::controls::ghost_button(theme, status, false))
         .width(Length::Fill)
         .height(Length::Fill);
 
@@ -1556,7 +1555,7 @@ impl TickersTable {
                     .align_y(alignment::Vertical::Center)
                     .height(Length::Fill),
             )
-            .style(|theme, status| style::button::transparent(theme, status, false))
+            .style(|theme, status| style::controls::ghost_button(theme, status, false))
             .height(Length::Fill);
 
             let btn = if let Some(act) = action {

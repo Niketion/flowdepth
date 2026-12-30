@@ -6,12 +6,12 @@
 //! [`Message`] stream that the app maps through its own `Message` enum.
 
 use crate::logger;
-use crate::style;
+use crate::style::{self, UiTokens};
 use crate::widget::pick_list;
 use crate::window;
 use crate::windowing::WindowingMode;
 
-use iced::widget::{button, checkbox, column, container, row, scrollable, text, text_input};
+use iced::widget::{button, checkbox, column, container, row, rule, scrollable, text, text_input};
 use iced::{Alignment, Element, Length, Task};
 
 const VSCROLL_ID: &str = "debug-terminal-vscroll";
@@ -104,17 +104,17 @@ fn line_level(line: &str) -> Option<LogLevel> {
 
 fn text_style(level: Option<LogLevel>) -> impl Fn(&iced::Theme) -> iced::widget::text::Style {
     move |theme| {
-        let palette = theme.palette();
+        let tokens = UiTokens::from_theme(theme);
         let color = match level {
-            Some(LogLevel::Error) => Some(palette.danger.base.color),
-            Some(LogLevel::Warn) => Some(palette.primary.strong.color),
-            Some(LogLevel::Info) => None,
-            Some(LogLevel::Debug) => Some(palette.secondary.strong.color),
-            Some(LogLevel::Trace) => Some(palette.background.strongest.color),
-            None => None,
+            Some(LogLevel::Error) => tokens.danger,
+            Some(LogLevel::Warn) => tokens.warning,
+            Some(LogLevel::Info) => tokens.text_primary,
+            Some(LogLevel::Debug) => tokens.text_secondary,
+            Some(LogLevel::Trace) => tokens.text_muted,
+            None => tokens.text_primary,
         };
 
-        iced::widget::text::Style { color }
+        iced::widget::text::Style { color: Some(color) }
     }
 }
 
@@ -383,6 +383,21 @@ impl State {
         }
     }
 
+    /// Seed deterministic demo logs for visual verification snapshots.
+    #[cfg(test)]
+    pub(crate) fn seed_sample_logs(&mut self) {
+        self.logs = vec![
+            "[2026-08-19 10:00:00.120] [ERROR] [flowsurface] FETCH Failed | symbol=BTCUSDT venue=binance reason=timeout".to_string(),
+            "[2026-08-19 10:00:00.240] [WARN] [flowsurface] WS Reconnect | venue=bybit stream=trades gap_ms=420".to_string(),
+            "[2026-08-19 10:00:00.360] [INFO] [flowsurface] CACHE Load | records=1280 duration=12ms".to_string(),
+            "[2026-08-19 10:00:00.480] [INFO] [flowsurface] CHART Render | pane=chart panes=1".to_string(),
+            "[2026-08-19 10:00:00.600] [INFO] [flowsurface] FETCH Trade | symbol=ETHUSDT venue=binance records=640".to_string(),
+            "[2026-08-19 10:00:00.720] [DEBUG] [flowsurface] STREAM Attach | symbol=SOLUSDT venue=bybit".to_string(),
+            "[2026-08-19 10:00:00.840] [TRACE] [flowsurface] DATA Tick | symbol=SOLUSDT venue=bybit".to_string(),
+            "[2026-08-19 10:00:00.960] [INFO] [wgpu_core] adapter initialized".to_string(),
+        ];
+    }
+
     /// Whether the terminal is persisted as "enabled" (auto-opens at startup).
     pub fn enabled(&self) -> bool {
         self.enabled
@@ -510,13 +525,17 @@ impl State {
         let header = row![
             text("Debug terminal")
                 .size(crate::style::text_size::SECTION)
+                .font(style::UI_FONT_SEMIBOLD)
+                .style(style::title_text)
                 .width(Length::Fill),
-            text(format!("{visible} visible / {total} total")).size(crate::style::text_size::SMALL),
+            text(format!("{visible} visible / {total} total"))
+                .size(crate::style::text_size::SMALL)
+                .style(style::secondary_text),
             if error_count > 0 {
                 text(format!(" {error_count} errors"))
                     .size(crate::style::text_size::SMALL)
                     .style(|theme: &iced::Theme| iced::widget::text::Style {
-                        color: Some(theme.palette().danger.base.color),
+                        color: Some(UiTokens::from_theme(theme).danger),
                     })
             } else {
                 text("")
@@ -525,7 +544,7 @@ impl State {
                 text(format!(" {warn_count} warnings"))
                     .size(crate::style::text_size::SMALL)
                     .style(|theme: &iced::Theme| iced::widget::text::Style {
-                        color: Some(theme.palette().primary.strong.color),
+                        color: Some(UiTokens::from_theme(theme).warning),
                     })
             } else {
                 text("")
@@ -536,20 +555,43 @@ impl State {
 
         // Toolbar row
         let toolbar = row![
-            button(text("Clear")).on_press(Message::Clear),
-            button(text("Refresh")).on_press(Message::Refresh),
-            button(text("Copy all")).on_press(Message::CopyAll),
-            button(text("Copy visible")).on_press(Message::CopyVisible),
-            button(text("Open data folder")).on_press(Message::OpenDataFolder),
+            toolbar_button("Clear", style::icons::UiIcon::Trash, Message::Clear, true),
+            toolbar_button(
+                "Refresh",
+                style::icons::UiIcon::Refresh,
+                Message::Refresh,
+                false
+            ),
+            toolbar_button(
+                "Copy all",
+                style::icons::UiIcon::Copy,
+                Message::CopyAll,
+                false
+            ),
+            toolbar_button(
+                "Copy visible",
+                style::icons::UiIcon::Copy,
+                Message::CopyVisible,
+                false
+            ),
+            toolbar_button(
+                "Open data folder",
+                style::icons::UiIcon::Folder,
+                Message::OpenDataFolder,
+                false
+            ),
             checkbox(self.auto_scroll)
                 .label("Auto-scroll")
-                .on_toggle(Message::ToggleAutoScroll),
+                .on_toggle(Message::ToggleAutoScroll)
+                .style(style::controls::checkbox),
             checkbox(self.app_only)
                 .label("App only")
-                .on_toggle(Message::ToggleAppOnly),
+                .on_toggle(Message::ToggleAppOnly)
+                .style(style::controls::checkbox),
             checkbox(self.compact_mode)
                 .label("Compact")
-                .on_toggle(Message::ToggleCompactMode),
+                .on_toggle(Message::ToggleCompactMode)
+                .style(style::controls::checkbox),
         ]
         .align_y(Alignment::Center)
         .spacing(8);
@@ -558,19 +600,24 @@ impl State {
         let level_checkboxes = row![
             checkbox(self.level_filter.error)
                 .label("Error")
-                .on_toggle(|on| Message::ToggleLevel(LogLevel::Error, on)),
+                .on_toggle(|on| Message::ToggleLevel(LogLevel::Error, on))
+                .style(style::controls::checkbox),
             checkbox(self.level_filter.warn)
                 .label("Warn")
-                .on_toggle(|on| Message::ToggleLevel(LogLevel::Warn, on)),
+                .on_toggle(|on| Message::ToggleLevel(LogLevel::Warn, on))
+                .style(style::controls::checkbox),
             checkbox(self.level_filter.info)
                 .label("Info")
-                .on_toggle(|on| Message::ToggleLevel(LogLevel::Info, on)),
+                .on_toggle(|on| Message::ToggleLevel(LogLevel::Info, on))
+                .style(style::controls::checkbox),
             checkbox(self.level_filter.debug)
                 .label("Debug")
-                .on_toggle(|on| Message::ToggleLevel(LogLevel::Debug, on)),
+                .on_toggle(|on| Message::ToggleLevel(LogLevel::Debug, on))
+                .style(style::controls::checkbox),
             checkbox(self.level_filter.trace)
                 .label("Trace")
-                .on_toggle(|on| Message::ToggleLevel(LogLevel::Trace, on)),
+                .on_toggle(|on| Message::ToggleLevel(LogLevel::Trace, on))
+                .style(style::controls::checkbox),
         ]
         .align_y(Alignment::Center)
         .spacing(8);
@@ -578,6 +625,7 @@ impl State {
         let filters = row![
             text_input("Search logs...", &self.search)
                 .on_input(Message::SearchChanged)
+                .style(style::controls::search_input)
                 .width(Length::Fill),
             level_checkboxes,
             pick_list(
@@ -590,11 +638,25 @@ impl State {
         .align_y(Alignment::Center)
         .spacing(8);
 
+        let header_panel = container(
+            column![
+                header,
+                toolbar,
+                rule::horizontal(1).style(divider_rule),
+                filters
+            ]
+            .spacing(8),
+        )
+        .width(Length::Fill)
+        .padding(iced::padding::top(4).bottom(8).left(10).right(10))
+        .style(header_panel_style);
+
         // Log body
         let log_body: Element<'static, Message> = if filtered.is_empty() {
             text("No logs captured yet")
                 .size(crate::style::text_size::SMALL)
-                .font(iced::Font::MONOSPACE)
+                .font(style::AZERET_MONO)
+                .style(style::secondary_text)
                 .into()
         } else if self.compact_mode {
             // Compact mode: structured rows
@@ -610,7 +672,7 @@ impl State {
                 log_lines = log_lines.push(
                     text(entry.raw)
                         .size(crate::style::text_size::SMALL)
-                        .font(iced::Font::MONOSPACE)
+                        .font(style::AZERET_MONO)
                         .wrapping(iced::widget::text::Wrapping::None)
                         .style(text_style(entry.level)),
                 );
@@ -636,7 +698,7 @@ impl State {
         )
         .id(VSCROLL_ID);
 
-        container(column![header, toolbar, filters, v_scroll].spacing(8))
+        container(column![header_panel, v_scroll].spacing(8))
             .width(Length::Fill)
             .height(Length::Fill)
             .padding(16)
@@ -731,6 +793,58 @@ impl State {
     }
 }
 
+fn toolbar_button<'a>(
+    label: &'a str,
+    icon: style::icons::UiIcon,
+    message: Message,
+    destructive: bool,
+) -> Element<'a, Message> {
+    let icon = if destructive {
+        style::icons::ui_icon_styled(icon, 14, |theme| UiTokens::from_theme(theme).destructive)
+    } else {
+        style::icons::ui_icon(icon, 14)
+    };
+    let content = row![
+        icon,
+        text(label)
+            .size(crate::style::text_size::BODY)
+            .font(style::UI_FONT_MEDIUM),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center);
+
+    let mut button = button(content)
+        .height(28)
+        .padding(iced::padding::left(8.0).right(8.0))
+        .on_press(message);
+
+    button = if destructive {
+        button.style(style::controls::danger_button)
+    } else {
+        button.style(style::controls::standard_button)
+    };
+
+    button.into()
+}
+
+fn divider_rule(theme: &iced::Theme) -> rule::Style {
+    rule::Style {
+        color: UiTokens::from_theme(theme).divider,
+        radius: iced::border::Radius::default(),
+        fill_mode: rule::FillMode::Full,
+        snap: true,
+    }
+}
+
+fn header_panel_style(theme: &iced::Theme) -> container::Style {
+    let tokens = UiTokens::from_theme(theme);
+    container::Style {
+        text_color: Some(tokens.text_primary),
+        background: Some(tokens.panel_bg.into()),
+        ..Default::default()
+    }
+}
+
 fn compact_log_row(entry: LogEntry) -> Element<'static, Message> {
     let time_text = entry
         .timestamp
@@ -761,37 +875,39 @@ fn compact_log_row(entry: LogEntry) -> Element<'static, Message> {
     row![
         text(time_text)
             .size(crate::style::text_size::SMALL)
-            .font(iced::Font::MONOSPACE)
+            .font(style::AZERET_MONO)
+            .style(style::muted_text)
             .width(Length::Fixed(100.0)),
         text(level_str)
             .size(crate::style::text_size::SMALL)
-            .font(iced::Font::MONOSPACE)
+            .font(style::AZERET_MONO)
             .width(Length::Fixed(32.0))
             .style(text_style(level)),
         text(cat_str)
             .size(crate::style::text_size::SMALL)
-            .font(iced::Font::MONOSPACE)
+            .font(style::AZERET_MONO)
             .width(Length::Fixed(72.0))
             .style(move |theme: &iced::Theme| {
-                let palette = theme.palette();
+                let tokens = UiTokens::from_theme(theme);
                 let color = match category {
-                    LogCategory::Fetch => Some(palette.primary.strong.color),
-                    LogCategory::Cache => Some(palette.secondary.strong.color),
-                    LogCategory::Ws => Some(palette.warning.strong.color),
-                    LogCategory::Chart => Some(palette.success.strong.color),
-                    LogCategory::Data => Some(palette.primary.base.color),
-                    LogCategory::ThirdParty => Some(palette.background.strongest.color),
-                    _ => None,
+                    LogCategory::Fetch => tokens.accent,
+                    LogCategory::Cache => tokens.text_secondary,
+                    LogCategory::Ws => tokens.warning,
+                    LogCategory::Chart => tokens.positive,
+                    LogCategory::Data => tokens.accent,
+                    LogCategory::ThirdParty => tokens.text_muted,
+                    _ => tokens.text_primary,
                 };
-                iced::widget::text::Style { color }
+                iced::widget::text::Style { color: Some(color) }
             }),
         text(event_str)
             .size(crate::style::text_size::SMALL)
-            .font(iced::Font::MONOSPACE)
+            .font(style::AZERET_MONO)
+            .style(style::secondary_text)
             .width(Length::Fixed(80.0)),
         text(summary_str)
             .size(crate::style::text_size::SMALL)
-            .font(iced::Font::MONOSPACE)
+            .font(style::AZERET_MONO)
             .wrapping(iced::widget::text::Wrapping::None),
     ]
     .align_y(Alignment::Center)

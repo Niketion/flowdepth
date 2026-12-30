@@ -3,7 +3,7 @@
 
 use crate::layout::Layout;
 use crate::layout::presets::WorkspacePreset;
-use crate::style::{self, Icon, UiTokens, icon_text, radius, spacing, text_size};
+use crate::style::{self, UiTokens, radius, spacing, text_size};
 use data::layout::pane::ContentKind;
 use data::sidebar;
 use exchange::{Ticker, TickerInfo};
@@ -168,10 +168,10 @@ impl CommandPalette {
             .padding(padding::top(8.0).bottom(8.0).left(10.0).right(10.0))
             .size(text_size::BODY)
             .width(Length::Fill)
-            .style(|theme, status| style::validated_text_input(theme, status, true));
+            .style(style::controls::search_input);
 
         let search_row = row![
-            icon_text(Icon::Search, 12).style(style::secondary_text),
+            style::icons::ui_icon_muted(style::icons::UiIcon::Search, 14),
             search_input,
         ]
         .spacing(spacing::SM)
@@ -261,18 +261,41 @@ fn entry_row<'a>(entry: &CommandEntry, selected: bool) -> Element<'a, crate::Mes
     .style(|theme: &Theme| {
         let tokens = UiTokens::from_theme(theme);
         ContainerStyle {
-            background: Some(tokens.accent_subtle.into()),
+            background: Some(tokens.control_bg.into()),
             border: Border {
-                radius: radius::XS.into(),
+                radius: radius::SM.into(),
                 width: 1.0,
-                color: tokens.border_subtle,
+                color: tokens.border_default,
             },
             ..Default::default()
         }
     });
 
-    let mut content = row![
-        category_chip,
+    let mut content = row![]
+        .spacing(spacing::SM)
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
+
+    if selected {
+        content = content.push(
+            container(space::horizontal())
+                .width(Length::Fixed(2.0))
+                .height(Length::Fixed(18.0))
+                .style(|theme: &Theme| {
+                    let tokens = UiTokens::from_theme(theme);
+                    ContainerStyle {
+                        background: Some(tokens.accent.into()),
+                        border: Border {
+                            radius: radius::XS.into(),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    }
+                }),
+        );
+    }
+
+    content = content.push(category_chip).push(
         column![
             text(entry.title.clone())
                 .size(text_size::BODY)
@@ -283,10 +306,7 @@ fn entry_row<'a>(entry: &CommandEntry, selected: bool) -> Element<'a, crate::Mes
         ]
         .spacing(1.0)
         .width(Length::Fill),
-    ]
-    .spacing(spacing::SM)
-    .align_y(Alignment::Center)
-    .width(Length::Fill);
+    );
 
     if let Some(shortcut) = entry.shortcut {
         content = content.push(
@@ -320,7 +340,7 @@ fn entry_row<'a>(entry: &CommandEntry, selected: bool) -> Element<'a, crate::Mes
             ButtonStyle {
                 text_color: tokens.text_primary,
                 background: if selected {
-                    Some(tokens.selection_bg.into())
+                    Some(tokens.elevated_bg.into())
                 } else if hovered {
                     Some(tokens.accent_subtle.into())
                 } else {
@@ -330,7 +350,7 @@ fn entry_row<'a>(entry: &CommandEntry, selected: bool) -> Element<'a, crate::Mes
                     radius: radius::SM.into(),
                     width: 1.0,
                     color: if selected {
-                        tokens.accent
+                        tokens.accent.scale_alpha(0.55)
                     } else if hovered {
                         tokens.border_default
                     } else {

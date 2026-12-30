@@ -54,6 +54,7 @@ fn iceberg_cfg_controls<'a>(cfg: heatmap::Config, pane: pane_grid::Pane) -> Elem
     let mut controls = column![
         text("Order flow").size(crate::style::text_size::SECTION),
         checkbox(detector.enabled)
+            .style(style::controls::checkbox)
             .label("Possible iceberg markers (Binance Linear)")
             .on_toggle(
                 move |enabled| update(data::orderflow::iceberg::IcebergDetectorConfig {
@@ -214,6 +215,7 @@ fn iceberg_cfg_controls<'a>(cfg: heatmap::Config, pane: pane_grid::Pane) -> Elem
             ))
             .push(
                 checkbox(detector.show_weak_candidates)
+                    .style(style::controls::checkbox)
                     .label("Show weak candidates")
                     .on_toggle(move |show_weak_candidates| {
                         update(data::orderflow::iceberg::IcebergDetectorConfig {
@@ -442,7 +444,7 @@ pub fn heatmap_cfg_view<'a>(
 
         Some(
             container(column![coalescer_kinds, threshold_slider].spacing(8))
-                .style(style::modal_container)
+                .style(style::controls::section_card)
                 .padding(8)
                 .into(),
         )
@@ -458,6 +460,7 @@ pub fn heatmap_cfg_view<'a>(
 
     let noise_filters_column = {
         let merge_checkbox = checkbox(cfg.coalescing.is_some())
+            .style(style::controls::checkbox)
             .label("Merge orders if sizes are similar")
             .on_toggle(move |value| {
                 Message::VisualConfigChanged(
@@ -487,6 +490,7 @@ pub fn heatmap_cfg_view<'a>(
 
     let trade_viz_column = {
         let bubbles_3d_checkbox = checkbox(cfg.trade_bubbles_3d)
+            .style(style::controls::checkbox)
             .label("3D trade bubbles")
             .on_toggle(move |trade_bubbles_3d| {
                 Message::VisualConfigChanged(
@@ -613,6 +617,7 @@ pub fn heatmap_shader_cfg_view<'a>(
 
     let trade_viz_column = {
         let bubbles_3d_checkbox = checkbox(cfg.trade_bubbles_3d)
+            .style(style::controls::checkbox)
             .label("3D trade bubbles")
             .on_toggle(move |trade_bubbles_3d| {
                 Message::VisualConfigChanged(
@@ -719,7 +724,7 @@ pub fn timesales_cfg_view<'a>(
         row![
             text("History").size(crate::style::text_size::SECTION),
             tooltip(
-                button("i").style(style::button::info),
+                button("i").style(style::controls::standard_button),
                 Some("Affects the stacked bar, colors and how much you can scroll down"),
                 TooltipPosition::Top,
             )
@@ -733,23 +738,26 @@ pub fn timesales_cfg_view<'a>(
     let stacked_bar: Element<_> = {
         let is_shown = cfg.stacked_bar.is_some();
 
-        let enable_checkbox = checkbox(is_shown).label("Show stacked bar").on_toggle({
-            move |value| {
-                let current_ratio = cfg.stacked_bar.map(|h| h.ratio()).unwrap_or_default();
-                Message::VisualConfigChanged(
-                    pane,
-                    VisualConfig::TimeAndSales(timeandsales::Config {
-                        stacked_bar: if value {
-                            Some(StackedBar::Compact(current_ratio))
-                        } else {
-                            None
-                        },
-                        ..cfg
-                    }),
-                    false,
-                )
-            }
-        });
+        let enable_checkbox = checkbox(is_shown)
+            .style(style::controls::checkbox)
+            .label("Show stacked bar")
+            .on_toggle({
+                move |value| {
+                    let current_ratio = cfg.stacked_bar.map(|h| h.ratio()).unwrap_or_default();
+                    Message::VisualConfigChanged(
+                        pane,
+                        VisualConfig::TimeAndSales(timeandsales::Config {
+                            stacked_bar: if value {
+                                Some(StackedBar::Compact(current_ratio))
+                            } else {
+                                None
+                            },
+                            ..cfg
+                        }),
+                        false,
+                    )
+                }
+            });
 
         let controls: Option<Element<_>> = cfg.stacked_bar.map(|hist| {
             let ratio = hist.ratio();
@@ -819,7 +827,7 @@ pub fn timesales_cfg_view<'a>(
         }
 
         container(inner)
-            .style(style::modal_container)
+            .style(style::controls::section_card)
             .padding(8)
             .into()
     };
@@ -952,11 +960,14 @@ pub fn gex_cfg_view<'a>(
     });
     let toggle =
         |label: &'static str, current: bool, update: fn(&mut data::chart::gex::Config, bool)| {
-            checkbox(current).label(label).on_toggle(move |value| {
-                let mut next = cfg;
-                update(&mut next, value);
-                Message::VisualConfigChanged(pane, VisualConfig::Gex(next), false)
-            })
+            checkbox(current)
+                .style(style::controls::checkbox)
+                .label(label)
+                .on_toggle(move |value| {
+                    let mut next = cfg;
+                    update(&mut next, value);
+                    Message::VisualConfigChanged(pane, VisualConfig::Gex(next), false)
+                })
         };
     let content = column![
         text("GEX model").size(crate::style::text_size::SECTION),
@@ -1069,6 +1080,7 @@ pub fn kline_cfg_view<'a>(
     let display_readout_section = {
         let data_labels_checkbox = tooltip(
             checkbox(cfg.data_labels_always_visible)
+                .style(style::controls::checkbox)
                 .label("Keep latest label visible")
                 .on_toggle(move |value| {
                     Message::VisualConfigChanged(
@@ -1113,6 +1125,7 @@ pub fn kline_cfg_view<'a>(
 
             let footprint_summary_checkbox = tooltip(
                 checkbox(cfg.show_footprint_summary)
+                    .style(style::controls::checkbox)
                     .label("Show footprint summary")
                     .on_toggle(move |value| {
                         Message::VisualConfigChanged(
@@ -1218,6 +1231,7 @@ pub fn kline_cfg_view<'a>(
 pub fn ladder_cfg_view<'a>(cfg: ladder::Config, pane: pane_grid::Pane) -> Element<'a, Message> {
     let display_options = {
         let spread = checkbox(cfg.show_spread)
+            .style(style::controls::checkbox)
             .label("Show Spread")
             .on_toggle(move |value| {
                 Message::VisualConfigChanged(
@@ -1231,6 +1245,7 @@ pub fn ladder_cfg_view<'a>(cfg: ladder::Config, pane: pane_grid::Pane) -> Elemen
             });
 
         let chase_tracker = checkbox(cfg.show_chase_tracker)
+            .style(style::controls::checkbox)
             .label("Show Chase Tracker")
             .on_toggle(move |value| {
                 Message::VisualConfigChanged(
@@ -1250,7 +1265,7 @@ pub fn ladder_cfg_view<'a>(cfg: ladder::Config, pane: pane_grid::Pane) -> Elemen
                 row![
                     chase_tracker,
                     tooltip(
-                        button("i").style(style::button::info),
+                        button("i").style(style::controls::standard_button),
                         Some("Highlights consecutive best-price moves and fades when momentum stalls.\nCalculated using raw ungrouped data."),
                         TooltipPosition::Top,
                     )
@@ -1310,7 +1325,9 @@ pub fn ladder_cfg_view<'a>(cfg: ladder::Config, pane: pane_grid::Pane) -> Elemen
 
 fn sync_all_button<'a>(pane: pane_grid::Pane, config: VisualConfig) -> Element<'a, Message> {
     tooltip(
-        button("Sync all").on_press(Message::VisualConfigChanged(pane, config, true)),
+        button("Sync all")
+            .style(style::controls::standard_button)
+            .on_press(Message::VisualConfigChanged(pane, config, true)),
         Some("Apply configuration to similar panes"),
         TooltipPosition::Top,
     )
@@ -1398,6 +1415,7 @@ pub mod study {
                         let color_scale_value = color_scale.unwrap_or(100);
 
                         let color_scale_checkbox = checkbox(color_scale_enabled)
+                            .style(style::controls::checkbox)
                             .label("Dynamic color scaling")
                             .on_toggle(move |is_enabled| {
                                 on_change(FootprintStudy::Imbalance {
@@ -1434,15 +1452,16 @@ pub mod study {
                     };
 
                     let ignore_zeros_checkbox = {
-                        let cbox = checkbox(ignore_zeros).label("Ignore zeros").on_toggle(
-                            move |is_checked| {
+                        let cbox = checkbox(ignore_zeros)
+                            .style(style::controls::checkbox)
+                            .label("Ignore zeros")
+                            .on_toggle(move |is_checked| {
                                 on_change(FootprintStudy::Imbalance {
                                     threshold,
                                     color_scale,
                                     ignore_zeros: is_checked,
                                 })
-                            },
-                        );
+                            });
 
                         column![cbox].padding(8).spacing(4)
                     };
@@ -1508,9 +1527,11 @@ pub mod study {
                         )
                         .step(40.0_f32);
 
-                        let switch_kind = button(text("Switch to visible range")).on_press(
-                            on_change(HeatmapStudy::VolumeProfile(ProfileKind::VisibleRange)),
-                        );
+                        let switch_kind = button(text("Switch to visible range"))
+                            .style(style::controls::standard_button)
+                            .on_press(on_change(HeatmapStudy::VolumeProfile(
+                                ProfileKind::VisibleRange,
+                            )));
 
                         column![
                             row![space::horizontal(), switch_kind,],
@@ -1525,11 +1546,11 @@ pub mod study {
                         .into()
                     }
                     ProfileKind::VisibleRange => {
-                        let switch_kind = button(text("Switch to fixed window")).on_press(
-                            on_change(HeatmapStudy::VolumeProfile(ProfileKind::FixedWindow(
-                                CLEANUP_THRESHOLD / 5_usize,
-                            ))),
-                        );
+                        let switch_kind = button(text("Switch to fixed window"))
+                            .style(style::controls::standard_button)
+                            .on_press(on_change(HeatmapStudy::VolumeProfile(
+                                ProfileKind::FixedWindow(CLEANUP_THRESHOLD / 5_usize),
+                            )));
 
                         column![row![space::horizontal(), switch_kind,],]
                             .padding(8)
@@ -1640,6 +1661,7 @@ pub mod study {
             };
 
             let checkbox = checkbox(is_selected)
+                .style(style::controls::checkbox)
                 .label(study_config.map_or(study.to_string(), |s| s.to_string()))
                 .on_toggle(move |checked| Message::StudyToggled(study, checked));
 
@@ -1659,7 +1681,7 @@ pub mod study {
                     button(icon_text(Icon::Cog, 12))
                         .on_press(Message::CardToggled(study))
                         .style(move |theme, status| {
-                            style::button::transparent(theme, status, is_expanded)
+                            style::controls::icon_button(theme, status, is_expanded)
                         }),
                 );
             }
@@ -1670,7 +1692,9 @@ pub mod study {
                 column = column.push(config.view_config(basis, Message::StudyValueChanged));
             }
 
-            container(column).style(style::modal_container).into()
+            container(column)
+                .style(style::controls::section_card)
+                .into()
         }
     }
 }

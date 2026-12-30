@@ -333,14 +333,14 @@ impl LayoutManager {
                 .on_press(Message::ToggleEditMode(Editing::Preview))
         }
         .padding(header_button_padding)
-        .style(move |theme, status| style::button::modifier(theme, status, is_edit_mode));
+        .style(move |theme, status| style::controls::ghost_button(theme, status, is_edit_mode));
 
         content = content.push(row![
             tooltip(
                 button(text("+").size(style::text_size::BODY))
                     .padding(header_button_padding)
                     .style(move |theme, status| {
-                        style::button::modifier(theme, status, self.add_menu_open)
+                        style::controls::icon_button(theme, status, self.add_menu_open)
                     })
                     .on_press(Message::ToggleAddMenu),
                 Some("Save or create template"),
@@ -354,7 +354,9 @@ impl LayoutManager {
                     tooltip(
                         button(text("i").size(style::text_size::BODY))
                             .padding(header_button_padding)
-                            .style(|theme, status| style::button::modifier(theme, status, false)),
+                            .style(|theme, status| style::controls::icon_button(
+                                theme, status, false
+                            )),
                         Some("Layouts won't be saved if app exits abruptly"),
                         TooltipPosition::Top,
                     ),
@@ -376,12 +378,14 @@ impl LayoutManager {
                             .size(crate::style::text_size::SMALL),
                         container(picker.view(tickers, None, None).map(Message::MarketPicker))
                             .height(260),
-                        button("Back").on_press(Message::ToggleMarketPicker),
+                        button("Back")
+                            .style(style::controls::standard_button)
+                            .on_press(Message::ToggleMarketPicker),
                     ]
                     .spacing(8),
                 )
                 .padding(8)
-                .style(style::modal_container),
+                .style(style::controls::section_card),
             );
         } else if self.add_menu_open {
             let active = self.active_layout_id;
@@ -397,8 +401,12 @@ impl LayoutManager {
                         text(format!("Replace {}?", layout.id.name))
                             .size(crate::style::text_size::BODY),
                         space::horizontal(),
-                        button("Cancel").on_press(Message::CancelOverwrite),
-                        button("Save").on_press(Message::ConfirmOverwrite(target)),
+                        button("Cancel")
+                            .style(style::controls::standard_button)
+                            .on_press(Message::CancelOverwrite),
+                        button("Save")
+                            .style(style::controls::primary_button)
+                            .on_press(Message::ConfirmOverwrite(target)),
                     ]
                     .spacing(6)
                     .align_y(iced::Alignment::Center)
@@ -406,7 +414,7 @@ impl LayoutManager {
                 } else {
                     button(text(layout.id.name.clone()).align_x(iced::Alignment::Start))
                         .width(iced::Length::Fill)
-                        .style(style::button::layout_name)
+                        .style(|theme, status| style::controls::ghost_button(theme, status, false))
                         .on_press(Message::RequestOverwrite(target))
                         .into()
                 };
@@ -428,12 +436,14 @@ impl LayoutManager {
                     button(
                         row![icon_text(Icon::Clone, 12), text("Save current as new")].spacing(8)
                     )
+                    .style(style::controls::standard_button)
                     .width(iced::Length::Fill)
                     .on_press(Message::SaveCurrentAsNew),
                     button(
                         row![icon_text(Icon::Clone, 12), text("Copy for another market")]
                             .spacing(8)
                     )
+                    .style(style::controls::standard_button)
                     .width(iced::Length::Fill)
                     .on_press(Message::ToggleMarketPicker),
                     button(
@@ -443,6 +453,7 @@ impl LayoutManager {
                         ]
                         .spacing(8),
                     )
+                    .style(style::controls::standard_button)
                     .width(iced::Length::Fill)
                     .on_press(Message::ExportLayout(active)),
                 ]
@@ -468,6 +479,7 @@ impl LayoutManager {
                         text("Templates").size(crate::style::text_size::SECTION),
                         active_actions,
                         button(row![text("+"), text("Create empty template")].spacing(8))
+                            .style(style::controls::standard_button)
                             .width(iced::Length::Fill)
                             .on_press(Message::AddLayout),
                         button(
@@ -477,6 +489,7 @@ impl LayoutManager {
                             ]
                             .spacing(8),
                         )
+                        .style(style::controls::standard_button)
                         .width(iced::Length::Fill)
                         .on_press(Message::ImportLayout),
                         existing,
@@ -484,7 +497,7 @@ impl LayoutManager {
                     .spacing(8),
                 )
                 .padding(8)
-                .style(style::modal_container),
+                .style(style::controls::section_card),
             );
         }
 
@@ -516,6 +529,7 @@ impl LayoutManager {
                 Editing::Renaming(renaming_id, name) => {
                     if *renaming_id == layout_id.unique {
                         let input_box = text_input("New layout name", name)
+                            .style(style::controls::text_input)
                             .on_input(|new_name| Message::Renaming(new_name.clone()))
                             .on_submit(Message::SetLayoutName(*renaming_id, name.clone()));
 
@@ -616,7 +630,7 @@ impl LayoutManager {
         if self.edit_mode != Editing::None {
             content = content.push(
                 button(text("Add layout"))
-                    .style(move |t, s| style::button::transparent(t, s, true))
+                    .style(style::controls::standard_button)
                     .width(iced::Length::Fill)
                     .on_press(Message::AddLayout),
             );
@@ -710,7 +724,7 @@ fn create_delete_button<'a>(layout: &LayoutId) -> Element<'a, Message> {
     create_icon_button(
         style::Icon::TrashBin,
         12,
-        |theme, status| style::button::layout_name(theme, *status),
+        |theme, status| style::controls::icon_button(theme, *status, false),
         Some(Message::ToggleEditMode(Editing::ConfirmingDelete(
             layout.unique,
         ))),
@@ -722,7 +736,7 @@ fn create_rename_button<'a>(layout: &LayoutId) -> button::Button<'a, Message> {
     create_icon_button(
         style::Icon::Edit,
         12,
-        |theme, status| style::button::layout_name(theme, *status),
+        |theme, status| style::controls::icon_button(theme, *status, false),
         Some(Message::ToggleEditMode(Editing::Renaming(
             layout.unique,
             layout.name.clone(),
@@ -735,7 +749,7 @@ fn create_clone_button<'a>(layout: &LayoutId) -> Element<'a, Message> {
         create_icon_button(
             style::Icon::Clone,
             12,
-            |theme, status| style::button::layout_name(theme, *status),
+            |theme, status| style::controls::icon_button(theme, *status, false),
             Some(Message::CloneLayout(layout.unique)),
         ),
         Some("Clone layout"),
@@ -749,14 +763,14 @@ fn create_confirm_delete_buttons<'a>(
     let confirm = create_icon_button(
         style::Icon::Checkmark,
         12,
-        |theme, status| style::button::confirm(theme, *status, true),
+        |theme, status| style::controls::primary_button(theme, *status),
         Some(Message::RemoveLayout(layout.unique)),
     );
 
     let cancel = create_icon_button(
         style::Icon::Close,
         12,
-        |theme, status| style::button::cancel(theme, *status, true),
+        |theme, status| style::controls::danger_button(theme, *status),
         Some(Message::ToggleEditMode(Editing::Preview)),
     );
 
@@ -772,7 +786,7 @@ fn create_layout_button<'a>(
         .width(iced::Length::Fill)
         .style(move |theme, status| {
             let tokens = UiTokens::from_theme(theme);
-            let mut style = style::button::layout_name(theme, status);
+            let mut style = style::controls::ghost_button(theme, status, is_active);
             if is_active || status == button::Status::Disabled {
                 style.text_color = tokens.text_primary;
             }

@@ -2486,7 +2486,8 @@ fn render_m14_2_visual_snapshots() {
             category,
         );
     }
-    let debug_terminal = crate::debug_terminal::State::new(true);
+    let mut debug_terminal = crate::debug_terminal::State::new(true);
+    debug_terminal.seed_sample_logs();
     let mut debug_view = debug_terminal.view();
     render_visual_element(
         &mut renderer,
@@ -2529,6 +2530,63 @@ fn render_m14_2_visual_snapshots() {
         1.0,
         &out_dir,
         "m14_2_secondary_command_palette",
+        iced::mouse::Cursor::Unavailable,
+    );
+
+    let mut add_view: Element<'_, ()> =
+        iced::widget::container(crate::widget::add_view::selector(2, |_| ()))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(24)
+            .style(|theme: &Theme| {
+                let tokens = UiTokens::from_theme(theme);
+                iced::widget::container::Style {
+                    text_color: Some(tokens.text_primary),
+                    background: Some(tokens.app_bg.into()),
+                    ..Default::default()
+                }
+            })
+            .into();
+    render_visual_element(
+        &mut renderer,
+        &mut add_view,
+        &theme,
+        iced::Size::new(720.0, 520.0),
+        iced::Size::new(720, 520),
+        1.0,
+        &out_dir,
+        "m14_2_secondary_add_view",
+        iced::mouse::Cursor::Unavailable,
+    );
+
+    let confirm_dialog = crate::screen::ConfirmDialog::new(
+        "Delete layout \"Main Layout\"? This cannot be undone.".to_string(),
+        Box::new(()),
+    )
+    .with_confirm_btn_text("Delete layout".to_string());
+    let mut confirm_view: Element<'_, ()> =
+        iced::widget::container(crate::widget::confirm_dialog_container(confirm_dialog, ()))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .align_x(iced::Alignment::Center)
+            .align_y(iced::Alignment::Center)
+            .style(|theme: &Theme| {
+                let tokens = UiTokens::from_theme(theme);
+                iced::widget::container::Style {
+                    background: Some(tokens.app_bg.into()),
+                    ..Default::default()
+                }
+            })
+            .into();
+    render_visual_element(
+        &mut renderer,
+        &mut confirm_view,
+        &theme,
+        iced::Size::new(520.0, 260.0),
+        iced::Size::new(520, 260),
+        1.0,
+        &out_dir,
+        "m14_2_secondary_confirm_dialog",
         iced::mouse::Cursor::Unavailable,
     );
 }

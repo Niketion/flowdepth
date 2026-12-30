@@ -152,18 +152,47 @@ pub fn confirm_dialog_container<'a, Message: 'a + Clone>(
 ) -> Element<'a, Message> {
     let dialog = confirm_dialog.message;
     let on_confirm = *confirm_dialog.on_confirm;
-    let on_confirm_msg = confirm_dialog.on_confirm_btn_text;
+    let confirm_label = confirm_dialog
+        .on_confirm_btn_text
+        .unwrap_or_else(|| "Confirm".to_string());
+    let destructive = {
+        let lower = confirm_label.to_ascii_lowercase();
+        [
+            "delete",
+            "remove",
+            "clear",
+            "invalidate",
+            "discard",
+            "reset",
+            "quit",
+        ]
+        .iter()
+        .any(|keyword| lower.contains(keyword))
+    };
+    let confirm_style: fn(&Theme, button::Status) -> button::Style = if destructive {
+        style::controls::danger_button
+    } else {
+        style::controls::primary_button
+    };
 
     container(
         column![
-            text(dialog).size(crate::style::text_size::SECTION),
+            text(dialog)
+                .size(crate::style::text_size::SECTION)
+                .font(style::UI_FONT_SEMIBOLD)
+                .style(style::title_text),
             row![
                 button(text("Cancel"))
-                    .style(|theme, status| style::button::transparent(theme, status, false))
+                    .style(style::controls::standard_button)
+                    .padding([6.0, 14.0])
                     .on_press(on_cancel),
-                button(text(on_confirm_msg.unwrap_or("Confirm".to_string()))).on_press(on_confirm),
+                button(text(confirm_label))
+                    .style(confirm_style)
+                    .padding([6.0, 14.0])
+                    .on_press(on_confirm),
             ]
-            .spacing(8),
+            .spacing(8)
+            .align_y(Alignment::Center),
         ]
         .align_x(Alignment::Center)
         .spacing(16),
