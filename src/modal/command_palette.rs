@@ -48,6 +48,7 @@ pub enum CommandAction {
     CreatePreset(WorkspacePreset),
     SwitchMarket(TickerInfo),
     OpenMenu(sidebar::Menu),
+    OpenAppearance,
     ToggleMarkets,
     ToggleDebugTerminal,
     ToggleFocusedPaneMaximize,
@@ -384,10 +385,10 @@ pub fn matching_entries(ctx: &PaletteContext<'_>, query: &str) -> Vec<CommandEnt
         },
         CommandEntry {
             category: CATEGORY_APPLICATION,
-            title: "Theme Editor".to_string(),
-            subtitle: "Edit theme colors and components".to_string(),
+            title: "Appearance".to_string(),
+            subtitle: "Choose the application theme".to_string(),
             shortcut: None,
-            action: CommandAction::OpenMenu(sidebar::Menu::ThemeEditor),
+            action: CommandAction::OpenAppearance,
         },
         CommandEntry {
             category: CATEGORY_APPLICATION,
@@ -679,10 +680,6 @@ mod tests {
                 CommandAction::OpenMenu(sidebar::Menu::Network),
             ),
             (
-                "theme colors",
-                CommandAction::OpenMenu(sidebar::Menu::ThemeEditor),
-            ),
-            (
                 "audio volume",
                 CommandAction::OpenMenu(sidebar::Menu::Audio),
             ),
@@ -696,6 +693,28 @@ mod tests {
                 "query {query:?} should match {expected:?}"
             );
         }
+
+        for query in ["appearance", "theme"] {
+            let entries = matching_entries(&ctx, query);
+            assert!(
+                entries
+                    .iter()
+                    .any(|entry| entry.action == CommandAction::OpenAppearance),
+                "query {query:?} should match Appearance"
+            );
+        }
+        assert!(
+            matching_entries(&ctx, "")
+                .iter()
+                .all(|entry| entry.title != "Theme Editor"),
+            "legacy Theme Editor command must not exist"
+        );
+        assert!(
+            matching_entries(&ctx, "theme editor")
+                .iter()
+                .all(|entry| entry.title != "Theme Editor"),
+            "legacy Theme Editor command must not be searchable"
+        );
     }
 
     #[test]

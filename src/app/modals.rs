@@ -10,7 +10,7 @@ use crate::{
     connector::client::DataSources,
     debug_terminal,
     modal::{
-        self, ThemeEditor,
+        self,
         audio::AudioStream,
         network_editor::{self, NetworkEditor},
     },
@@ -131,31 +131,6 @@ pub(crate) fn handle_open_url_requested(
 ) -> Task<Message> {
     if let Err(err) = data::open_url(url.as_ref()) {
         notifications.push(Toast::error(format!("Failed to open link: {err}")));
-    }
-    Task::none()
-}
-
-pub(crate) fn handle_theme_editor(
-    theme_editor: &mut ThemeEditor,
-    workspace: &mut WorkspaceState,
-    window_state: &WindowState,
-    msg: modal::theme_editor::Message,
-) -> Task<Message> {
-    let action = theme_editor.update(msg, &workspace.theme.clone().into());
-
-    match action {
-        Some(modal::theme_editor::Action::Exit) => {
-            workspace.sidebar.set_menu(Some(sidebar::Menu::Settings));
-        }
-        Some(modal::theme_editor::Action::UpdateTheme(theme)) => {
-            workspace.theme = data::Theme(theme.clone());
-
-            let main_window = window_state.main_window.id;
-            workspace
-                .active_dashboard_mut()
-                .theme_updated(main_window, &theme);
-        }
-        None => {}
     }
     Task::none()
 }
@@ -448,6 +423,11 @@ pub(crate) fn handle_command_palette(
                 dashboard::sidebar::Message::ToggleSidebarMenu(Some(menu)),
             )),
         },
+        CommandAction::OpenAppearance => {
+            Task::done(Message::SettingsPage(screen::settings_page::Message::Open(
+                Some(screen::settings_page::SettingsCategory::Appearance),
+            )))
+        }
         CommandAction::ToggleMarkets => {
             Task::done(Message::Sidebar(dashboard::sidebar::Message::TickersTable(
                 dashboard::tickers_table::Message::ToggleTable,

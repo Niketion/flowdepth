@@ -11,7 +11,7 @@ use crate::{
     connector::{client::DataSources, gex::GexDataCoordinator, iceberg::IcebergDetectorRegistry},
     debug_terminal,
     market_service::MarketConnectivity,
-    modal::{self, LayoutManager, ThemeEditor, audio::AudioStream, network_editor::NetworkEditor},
+    modal::{self, LayoutManager, audio::AudioStream, network_editor::NetworkEditor},
     screen::{
         self,
         dashboard::{Dashboard, Sidebar},
@@ -67,7 +67,6 @@ pub(crate) struct ModalState {
     pub(crate) command_palette: modal::command_palette::CommandPalette,
     pub(crate) confirm_dialog: Option<screen::ConfirmDialog<Message>>,
     pub(crate) startup_warning: Option<StartupWarning>,
-    pub(crate) theme_editor: ThemeEditor,
     pub(crate) network_editor: NetworkEditor,
     pub(crate) debug_terminal: debug_terminal::State,
     pub(crate) settings_page: screen::settings_page::SettingsPageState,

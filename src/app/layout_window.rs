@@ -23,7 +23,6 @@ pub(crate) struct SaveStateContext<'a> {
     pub(crate) workspace: &'a mut WorkspaceState,
     pub(crate) main_window: window::Id,
     pub(crate) audio_stream: &'a modal::audio::AudioStream,
-    pub(crate) theme_editor: &'a modal::ThemeEditor,
     pub(crate) settings: &'a modal::settings::Settings,
     pub(crate) network_config: &'a data::Network,
     pub(crate) debug_terminal: &'a debug_terminal::State,
@@ -75,7 +74,6 @@ impl SaveStateContext<'_> {
         let state = data::State::from_parts(
             layouts,
             self.workspace.theme.clone(),
-            self.theme_editor.custom_theme.clone().map(data::Theme),
             main_window_spec,
             self.settings.timezone,
             self.workspace.sidebar.state.clone(),

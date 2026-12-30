@@ -136,20 +136,13 @@ impl Serialize for Theme {
         S: serde::Serializer,
     {
         if let iced_core::Theme::Custom(custom) = &self.0 {
-            let name = custom.to_string();
-            let ser_theme = match name.as_str() {
-                "FlowDepth Obsidian" => SerTheme {
-                    name: "flowdepth_obsidian".to_string(),
-                    palette: None,
-                },
-                "Flowsurface Classic" => SerTheme {
-                    name: "flowsurface_classic".to_string(),
-                    palette: None,
-                },
-                _ => SerTheme {
-                    name: "custom".to_string(),
-                    palette: Some(self.0.seed()),
-                },
+            let name = match custom.to_string().as_str() {
+                "Flowsurface Classic" => "flowsurface_classic",
+                _ => "flowdepth_obsidian",
+            };
+            let ser_theme = SerTheme {
+                name: name.to_string(),
+                palette: None,
             };
             ser_theme.serialize(serializer)
         } else {
@@ -215,7 +208,7 @@ impl<'de> Deserialize<'de> for Theme {
                 "moonfly" => iced_core::Theme::Moonfly,
                 "nightfly" => iced_core::Theme::Nightfly,
                 "oxocarbon" => iced_core::Theme::Oxocarbon,
-                "flowdepth_obsidian" | "flowsurface" => Theme::default().0,
+                "flowdepth_obsidian" | "flowsurface" | "custom" => Theme::default().0,
                 "flowsurface_classic" => {
                     iced_core::Theme::Custom(legacy_flowsurface_theme().into())
                 }
@@ -232,17 +225,8 @@ impl<'de> Deserialize<'de> for Theme {
         let serialized = SerTheme::deserialize(value).map_err(serde::de::Error::custom)?;
 
         let theme = match serialized.name.as_str() {
-            "flowdepth_obsidian" | "flowsurface" => Theme::default().0,
+            "flowdepth_obsidian" | "flowsurface" | "custom" => Theme::default().0,
             "flowsurface_classic" => iced_core::Theme::Custom(legacy_flowsurface_theme().into()),
-            "custom" => {
-                if let Some(palette) = serialized.palette {
-                    iced_core::Theme::Custom(Custom::new("Custom".to_string(), palette).into())
-                } else {
-                    return Err(serde::de::Error::custom(
-                        "Custom theme missing palette data",
-                    ));
-                }
-            }
             other => match builtin_theme_from_name(other) {
                 Some(theme) => theme,
                 None => return Err(serde::de::Error::custom("Invalid theme")),
@@ -506,17 +490,6 @@ mod tests {
         Theme(iced_core::Theme::Custom(legacy_flowsurface_theme().into()))
     }
 
-    fn custom_theme() -> Theme {
-        let mut seed = iced_core::Theme::Dark.seed();
-        seed.background = Color::from_rgb8(20, 32, 48);
-        seed.text = Color::from_rgb8(230, 236, 244);
-        seed.primary = Color::from_rgb8(92, 170, 255);
-        seed.success = Color::from_rgb8(64, 200, 140);
-        seed.danger = Color::from_rgb8(225, 85, 95);
-        seed.warning = Color::from_rgb8(230, 190, 80);
-        Theme(iced_core::Theme::custom("Custom".to_string(), seed))
-    }
-
     fn assert_roundtrip(theme: &Theme) -> serde_json::Value {
         let value = serde_json::to_value(theme).expect("theme serializes");
         let restored: Theme =
@@ -561,11 +534,51 @@ mod tests {
     }
 
     #[test]
-    fn custom_theme_roundtrip_preserves_palette() {
-        let value = assert_roundtrip(&custom_theme());
-        assert_eq!(value["name"], "custom");
-        assert!(value.get("palette").is_some());
-        assert!(serde_json::from_value::<Theme>(serde_json::json!({ "name": "custom" })).is_err());
+    fn legacy_custom_themes_fall_back_to_flowdepth_obsidian() {
+        let legacy_palette =
+            serde_json::to_value(iced_core::Theme::Dark.seed()).expect("legacy palette serializes");
+        for source in [
+            serde_json::json!("custom"),
+            serde_json::json!({ "name": "custom" }),
+            serde_json::json!({ "name": "custom", "palette": legacy_palette }),
+        ] {
+            let theme: Theme =
+                serde_json::from_value(source).expect("legacy custom theme loads cleanly");
+            let iced_core::Theme::Custom(custom) = &theme.0 else {
+                panic!("fallback theme must be a custom theme");
+            };
+            assert_eq!(custom.to_string(), "FlowDepth Obsidian");
+            assert_eq!(
+                serde_json::to_value(&theme).expect("fallback theme serializes"),
+                serde_json::json!({ "name": "flowdepth_obsidian" })
+            );
+        }
+
+        let mut seed = iced_core::Theme::Dark.seed();
+        seed.primary = Color::from_rgb8(92, 170, 255);
+        let non_predefined = Theme(iced_core::Theme::custom("Custom".to_string(), seed));
+        let serialized =
+            serde_json::to_value(&non_predefined).expect("non-predefined custom serializes");
+        assert_eq!(
+            serialized,
+            serde_json::json!({ "name": "flowdepth_obsidian" })
+        );
+        let restored: Theme =
+            serde_json::from_value(serialized).expect("serialized custom theme deserializes");
+        assert_eq!(restored.0.to_string(), "FlowDepth Obsidian");
+    }
+
+    #[test]
+    fn predefined_themes_roundtrip_cleanly() {
+        let themes = predefined_themes();
+        assert_eq!(themes.len(), 24);
+        for theme in themes {
+            let wrapped = Theme(theme.clone());
+            let value = assert_roundtrip(&wrapped);
+            let restored: Theme =
+                serde_json::from_value(value).expect("predefined theme deserializes");
+            assert_eq!(restored.0, theme);
+        }
     }
 
     #[test]

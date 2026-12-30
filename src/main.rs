@@ -30,7 +30,7 @@ mod windowing;
 use connector::client::DataSources;
 use data::{layout::WindowSpec, sidebar};
 use layout::LayoutId;
-use modal::{LayoutManager, ThemeEditor, audio::AudioStream, network_editor::NetworkEditor};
+use modal::{LayoutManager, audio::AudioStream, network_editor::NetworkEditor};
 use modal::{dashboard_modal, main_dialog_modal};
 use notify::Notifications;
 use screen::dashboard::{self, Dashboard};
@@ -317,7 +317,6 @@ enum Message {
     StartupWarningNoop,
     ConnectionOverlayNoop,
     ToggleDialogModal(Option<screen::ConfirmDialog<Message>>),
-    ThemeEditor(modal::theme_editor::Message),
     NetworkEditor(modal::network_editor::Message),
     Layouts(modal::layout_manager::Message),
     TemplateImported(Result<Option<Vec<u8>>, String>),
@@ -562,7 +561,6 @@ impl Flowsurface {
                 command_palette: modal::command_palette::CommandPalette::default(),
                 confirm_dialog: None,
                 startup_warning,
-                theme_editor: ThemeEditor::new(saved_state.custom_theme),
                 network_editor: NetworkEditor::new(&saved_state.network),
                 debug_terminal: debug_terminal::State::new(saved_state.debug_terminal_enabled),
                 settings_page: screen::settings_page::SettingsPageState::default(),
@@ -758,7 +756,6 @@ impl Flowsurface {
                     workspace: &mut self.workspace,
                     main_window: self.window.main_window.id,
                     audio_stream: &self.market.audio_stream,
-                    theme_editor: &self.modals.theme_editor,
                     settings: &self.settings.settings,
                     network_config: &self.settings.network_config,
                     debug_terminal: &self.modals.debug_terminal,
@@ -772,7 +769,6 @@ impl Flowsurface {
                         workspace: &mut self.workspace,
                         main_window: self.window.main_window.id,
                         audio_stream: &self.market.audio_stream,
-                        theme_editor: &self.modals.theme_editor,
                         settings: &self.settings.settings,
                         network_config: &self.settings.network_config,
                         debug_terminal: &self.modals.debug_terminal,
@@ -787,7 +783,6 @@ impl Flowsurface {
                         workspace: &mut self.workspace,
                         main_window: self.window.main_window.id,
                         audio_stream: &self.market.audio_stream,
-                        theme_editor: &self.modals.theme_editor,
                         settings: &self.settings.settings,
                         network_config: &self.settings.network_config,
                         debug_terminal: &self.modals.debug_terminal,
@@ -970,12 +965,6 @@ impl Flowsurface {
             Message::OpenUrlRequested(url) => {
                 app::modals::handle_open_url_requested(&mut self.notifications, url)
             }
-            Message::ThemeEditor(msg) => app::modals::handle_theme_editor(
-                &mut self.modals.theme_editor,
-                &mut self.workspace,
-                &self.window,
-                msg,
-            ),
             Message::NetworkEditor(msg) => app::modals::handle_network_editor(
                 &mut self.modals.network_editor,
                 &mut self.settings,
@@ -1243,8 +1232,6 @@ impl Flowsurface {
                 screen::settings_page::view(screen::settings_page::SettingsPageContext {
                     state: &self.modals.settings_page,
                     current_theme: &self.workspace.theme.0,
-                    custom_theme: self.modals.theme_editor.custom_theme.as_ref(),
-                    theme_editor: &self.modals.theme_editor,
                     network_editor: &self.modals.network_editor,
                     network_config: &self.settings.network_config,
                     audio_stream: &self.market.audio_stream,
@@ -1739,7 +1726,6 @@ impl Flowsurface {
             sidebar::Menu::Settings => {
                 let settings_modal = self.settings.settings.view(
                     &self.workspace.theme.0,
-                    self.modals.theme_editor.custom_theme.as_ref(),
                     &self.workspace.sidebar,
                     self.modals.debug_terminal.enabled(),
                 );
@@ -1844,24 +1830,6 @@ impl Flowsurface {
                         .audio_stream
                         .view(trade_streams_list)
                         .map(Message::AudioStream),
-                    Message::Sidebar(dashboard::sidebar::Message::ToggleSidebarMenu(None)),
-                    padding,
-                    Alignment::End,
-                    align_x,
-                )
-            }
-            sidebar::Menu::ThemeEditor => {
-                let (align_x, padding) = match sidebar_pos {
-                    sidebar::Position::Left => (Alignment::Start, padding::left(44).bottom(4)),
-                    sidebar::Position::Right => (Alignment::End, padding::right(44).bottom(4)),
-                };
-
-                dashboard_modal(
-                    base,
-                    self.modals
-                        .theme_editor
-                        .view(&self.workspace.theme.0)
-                        .map(Message::ThemeEditor),
                     Message::Sidebar(dashboard::sidebar::Message::ToggleSidebarMenu(None)),
                     padding,
                     Alignment::End,

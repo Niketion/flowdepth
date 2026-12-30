@@ -270,9 +270,7 @@ impl Sidebar {
         tooltip_position: TooltipPosition,
         settings_page_open: bool,
     ) -> iced::widget::Column<'_, Message> {
-        let settings_active = settings_page_open
-            || self.is_menu_active(sidebar::Menu::Settings)
-            || self.is_menu_active(sidebar::Menu::ThemeEditor);
+        let settings_active = settings_page_open || self.is_menu_active(sidebar::Menu::Settings);
         let layout_active = self.is_menu_active(sidebar::Menu::Layout);
         let add_view_active = self.is_menu_active(sidebar::Menu::AddView);
         let network_active = self.is_menu_active(sidebar::Menu::Network);

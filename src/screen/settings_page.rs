@@ -6,7 +6,7 @@ use crate::{
     Message as AppMessage,
     layout::presets::WorkspacePreset,
     market_service::ConnectivityPhase,
-    modal::{self, LayoutManager, ThemeEditor, audio::AudioStream, network_editor::NetworkEditor},
+    modal::{self, LayoutManager, audio::AudioStream, network_editor::NetworkEditor},
     screen::dashboard::sidebar,
     style::{self, UiTokens, text_size},
     version,
@@ -92,7 +92,7 @@ impl SettingsCategory {
     pub fn subtitle(self) -> &'static str {
         match self {
             Self::General => "Core preferences, timezone, scale, and sidebar placement.",
-            Self::Appearance => "Theme selection and embedded custom palette editor.",
+            Self::Appearance => "Choose the application theme.",
             Self::WorkspacesLayouts => "Starter presets and saved layouts for this window.",
             Self::MarketDataConnections => {
                 "Display units, metadata cache, network proxy, trade fetch, and QuantWheel."
@@ -151,13 +151,11 @@ impl SettingsCategory {
             ],
             Self::Appearance => &[
                 "theme",
-                "theme editor",
-                "custom palette",
-                "palette editor",
+                "appearance",
                 "colors",
                 "palette",
-                "component",
-                "hex",
+                "obsidian",
+                "classic",
                 "dark",
                 "light",
             ],
@@ -276,7 +274,6 @@ impl SettingsCategory {
     pub fn from_sidebar_menu(menu: sidebar_config::Menu) -> Option<Self> {
         match menu {
             sidebar_config::Menu::Network => Some(Self::MarketDataConnections),
-            sidebar_config::Menu::ThemeEditor => Some(Self::Appearance),
             sidebar_config::Menu::Audio => Some(Self::AudioNotifications),
             _ => None,
         }
@@ -451,8 +448,6 @@ pub enum Message {
 pub struct SettingsPageContext<'a> {
     pub state: &'a SettingsPageState,
     pub current_theme: &'a Theme,
-    pub custom_theme: Option<&'a Theme>,
-    pub theme_editor: &'a ThemeEditor,
     pub network_editor: &'a NetworkEditor,
     pub network_config: &'a data::Network,
     pub audio_stream: &'a AudioStream,
@@ -482,8 +477,6 @@ pub fn view<'a>(ctx: SettingsPageContext<'a>) -> Element<'a, AppMessage> {
         let ctx = SettingsPageContext {
             state: ctx.state,
             current_theme: ctx.current_theme,
-            custom_theme: ctx.custom_theme,
-            theme_editor: ctx.theme_editor,
             network_editor: ctx.network_editor,
             network_config: ctx.network_config,
             audio_stream: ctx.audio_stream,
@@ -939,23 +932,12 @@ fn appearance_sections<'a>(
     columns: usize,
 ) -> Vec<Element<'a, AppMessage>> {
     let gallery = theme_gallery(ctx, columns);
-    let palette_editor = ctx
-        .theme_editor
-        .view_embedded(ctx.current_theme)
-        .map(AppMessage::ThemeEditor);
 
-    vec![
-        section_card(
-            "Application theme",
-            "Select a theme to update the application shell, settings, and chart surfaces.",
-            vec![gallery],
-        ),
-        section_card(
-            "Custom Palette Editor",
-            "Adjust individual theme components. Changes apply immediately and are saved with your workspace.",
-            vec![palette_editor],
-        ),
-    ]
+    vec![section_card(
+        "Application theme",
+        "Select a theme to update the application shell, settings, and chart surfaces.",
+        vec![gallery],
+    )]
 }
 
 fn theme_gallery<'a>(ctx: &SettingsPageContext<'a>, columns: usize) -> Element<'a, AppMessage> {
@@ -1624,8 +1606,8 @@ mod tests {
             Some(SettingsCategory::MarketDataConnections)
         );
         assert_eq!(
-            SettingsCategory::from_sidebar_menu(sidebar_config::Menu::ThemeEditor),
-            Some(SettingsCategory::Appearance)
+            SettingsCategory::from_sidebar_menu(sidebar_config::Menu::Settings),
+            None
         );
         assert_eq!(
             SettingsCategory::from_sidebar_menu(sidebar_config::Menu::Audio),
@@ -1648,7 +1630,6 @@ mod tests {
                 active_layout: Some("Workspace".to_string()),
             },
             data::Theme::default(),
-            None,
             None,
             data::UserTimezone::default(),
             data::Sidebar::default(),

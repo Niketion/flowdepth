@@ -4,10 +4,7 @@ use crate::{
     split_column, style, version,
     widget::{pick_list, tooltip},
 };
-use data::{
-    config::theme::{default_theme, legacy_flowsurface_theme},
-    sidebar,
-};
+use data::{config::theme::predefined_themes, sidebar};
 use iced::{
     Alignment, Border, Element,
     widget::{
@@ -26,31 +23,14 @@ impl Settings {
     pub fn view<'a>(
         &'a self,
         theme: &iced_core::Theme,
-        custom_theme: Option<&iced_core::Theme>,
         sidebar: &'a dashboard::sidebar::Sidebar,
         debug_terminal_enabled: bool,
     ) -> Element<'a, Message> {
-        let theme_picklist = {
-            let mut themes: Vec<iced::Theme> = iced_core::Theme::ALL.to_vec();
-
-            let default_theme = iced_core::Theme::Custom(default_theme().into());
-            themes.push(default_theme);
-            themes.push(iced_core::Theme::Custom(legacy_flowsurface_theme().into()));
-
-            if let Some(custom_theme) = custom_theme {
-                themes.push(custom_theme.clone());
-            }
-
-            pick_list(themes, Some(theme.clone()), |theme| {
-                Message::ThemeSelected(theme)
-            })
-        };
-
-        let toggle_theme_editor = button(text("Theme editor"))
-            .style(neutral_button_style)
-            .on_press(Message::Sidebar(
-                dashboard::sidebar::Message::ToggleSidebarMenu(Some(sidebar::Menu::ThemeEditor)),
-            ));
+        let theme_picklist = pick_list(
+            predefined_themes(),
+            Some(theme.clone()),
+            Message::ThemeSelected,
+        );
 
         let timezone_picklist = pick_list(
             [data::UserTimezone::Utc, data::UserTimezone::Local],
@@ -309,11 +289,7 @@ impl Settings {
             column![text("Interface scale").size(crate::style::text_size::SECTION), scale_factor,].spacing(12),
             column![
                 text("Experimental").size(crate::style::text_size::SECTION),
-                column![
-                    debug_terminal_checkbox,
-                    toggle_theme_editor
-                ]
-                .spacing(8),
+                debug_terminal_checkbox,
             ]
             .spacing(12),
             footer,

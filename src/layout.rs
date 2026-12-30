@@ -44,7 +44,6 @@ pub struct SavedState {
     pub timezone: data::UserTimezone,
     pub sidebar: data::Sidebar,
     pub theme: data::Theme,
-    pub custom_theme: Option<data::Theme>,
     pub audio_cfg: data::AudioStream,
     pub volume_size_unit: exchange::SizeUnit,
     pub network: data::Network,
@@ -96,7 +95,6 @@ impl Default for SavedState {
             timezone: UserTimezone::default(),
             sidebar: data::Sidebar::default(),
             theme: data::Theme::default(),
-            custom_theme: None,
             audio_cfg: data::AudioStream::default(),
             volume_size_unit: exchange::SizeUnit::default(),
             network: data::Network::default(),
@@ -799,7 +797,6 @@ fn saved_state_from_config(state: data::State) -> SavedState {
 
     SavedState {
         theme: state.selected_theme,
-        custom_theme: state.custom_theme,
         layout_manager,
         main_window: state.main_window,
         timezone: state.timezone,

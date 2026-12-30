@@ -69,6 +69,5 @@ pub enum Menu {
     Layout,
     Settings,
     Audio,
-    ThemeEditor,
     Network,
 }

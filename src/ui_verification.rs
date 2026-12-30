@@ -73,17 +73,6 @@ fn classic_theme() -> Theme {
     Theme::Custom(legacy_flowsurface_theme().into())
 }
 
-fn custom_theme() -> Theme {
-    let mut seed = Theme::Dark.seed();
-    seed.background = iced::Color::from_rgb8(20, 32, 48);
-    seed.text = iced::Color::from_rgb8(230, 236, 244);
-    seed.primary = iced::Color::from_rgb8(92, 170, 255);
-    seed.success = iced::Color::from_rgb8(64, 200, 140);
-    seed.danger = iced::Color::from_rgb8(225, 85, 95);
-    seed.warning = iced::Color::from_rgb8(230, 190, 80);
-    Theme::custom("Custom Test".to_string(), seed)
-}
-
 fn assert_tokens_contrast(theme: &Theme, label: &str) {
     let tokens = UiTokens::from_theme(theme);
     assert_eq!(
@@ -416,60 +405,101 @@ fn pane_link_group(pane: &data::Pane) -> Option<LinkGroup> {
 
 #[test]
 fn legacy_saved_state_v1_preserves_themes_classic_gex_and_heatmap_defaults() {
-    let custom_iced = custom_theme();
-    let custom_data = data::Theme(custom_iced);
-    let custom_json = serde_json::to_value(&custom_data).expect("custom theme serializes");
-    assert_eq!(custom_json["name"], "custom");
+    let legacy_palette =
+        serde_json::to_value(Theme::Dark.seed()).expect("legacy palette serializes");
+    let custom_json = json!({ "name": "custom", "palette": legacy_palette });
 
     for (label, value, expected) in [
-        ("legacy string", json!("flowsurface"), "FlowDepth Obsidian"),
+        ("legacy custom string", json!("custom"), obsidian_theme()),
         (
-            "legacy object",
-            json!({ "name": "flowsurface" }),
-            "FlowDepth Obsidian",
+            "legacy custom object without palette",
+            json!({ "name": "custom" }),
+            obsidian_theme(),
         ),
+        (
+            "legacy custom object with palette",
+            custom_json.clone(),
+            obsidian_theme(),
+        ),
+        (
+            "legacy flowsurface string",
+            json!("flowsurface"),
+            obsidian_theme(),
+        ),
+        (
+            "legacy flowsurface object",
+            json!({ "name": "flowsurface" }),
+            obsidian_theme(),
+        ),
+        ("builtin light", json!("light"), Theme::Light),
+        (
+            "flowsurface_classic",
+            json!("flowsurface_classic"),
+            classic_theme(),
+        ),
+        ("tokyo_night", json!("tokyo_night"), Theme::TokyoNight),
     ] {
         let theme: data::Theme = serde_json::from_value(value).expect(label);
-        assert_eq!(theme.0.to_string(), expected, "{label}");
+        assert_eq!(theme.0, expected, "{label}: theme deserializes");
+        let restored: data::Theme =
+            serde_json::from_value(serde_json::to_value(&theme).expect("theme serializes"))
+                .expect("serialized theme deserializes");
+        assert_eq!(restored.0, expected, "{label}: theme round-trips");
     }
-    let restored_custom: data::Theme =
-        serde_json::from_value(custom_json.clone()).expect("custom theme deserializes");
-    assert_eq!(restored_custom.0.to_string(), "Custom");
     assert_eq!(
-        serde_json::to_value(&restored_custom).expect("restored custom theme serializes"),
-        custom_json
+        serde_json::to_value(data::Theme(Theme::custom(
+            "Custom".to_string(),
+            Theme::Dark.seed(),
+        )))
+        .expect("non-predefined custom theme serializes"),
+        json!({ "name": "flowdepth_obsidian" })
     );
 
-    let payload = legacy_saved_state_payload(json!("flowsurface"), Some(custom_json.clone()));
+    let payload = legacy_saved_state_payload(custom_json.clone(), Some(custom_json.clone()));
     let state = load_payload(&payload, "legacy-v1");
     assert_eq!(state.saved_state_version, data::CURRENT_SAVED_STATE_VERSION);
-    assert_eq!(state.selected_theme.0.to_string(), "FlowDepth Obsidian");
-    let preserved_custom = state
-        .custom_theme
-        .as_ref()
-        .expect("legacy custom theme must be preserved");
-    assert_eq!(preserved_custom.0.to_string(), "Custom");
+    assert_eq!(state.selected_theme.0, obsidian_theme());
+    assert!(
+        serde_json::to_value(&state)
+            .expect("loaded state serializes")
+            .get("custom_theme")
+            .is_none(),
+        "legacy custom_theme key must be dropped"
+    );
+    let window_spec = state
+        .main_window
+        .expect("legacy window spec must be preserved");
+    assert_eq!(window_spec.width, 1920.0);
+    assert_eq!(window_spec.height, 1080.0);
+    assert_eq!(window_spec.pos_x, 120.0);
+    assert_eq!(window_spec.pos_y, 80.0);
+    assert_eq!(state.sidebar.position, data::sidebar::Position::Left);
+    assert_eq!(state.timezone, data::UserTimezone::Utc);
+    assert!(!state.debug_terminal_enabled);
+    assert!(!state.cache_market_metadata);
 
-    let object_theme_state = load_payload(
-        &legacy_saved_state_payload(json!({ "name": "flowsurface" }), Some(custom_json.clone())),
-        "legacy-v1-theme-object",
-    );
-    assert_eq!(
-        object_theme_state.selected_theme.0.to_string(),
-        "FlowDepth Obsidian"
-    );
-
-    let custom_theme_state = load_payload(
-        &legacy_saved_state_payload(custom_json.clone(), Some(custom_json.clone())),
-        "legacy-v1-theme-custom",
-    );
-    assert_eq!(custom_theme_state.selected_theme.0.to_string(), "Custom");
-
-    let builtin_theme_state = load_payload(
-        &legacy_saved_state_payload(json!("light"), None),
-        "legacy-v1-theme-builtin",
-    );
-    assert!(matches!(builtin_theme_state.selected_theme.0, Theme::Light));
+    for (index, (name, value, expected)) in [
+        ("light", json!("light"), Theme::Light),
+        (
+            "flowsurface_classic",
+            json!("flowsurface_classic"),
+            classic_theme(),
+        ),
+        ("tokyo_night", json!("tokyo_night"), Theme::TokyoNight),
+        ("flowsurface", json!("flowsurface"), obsidian_theme()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let state = load_payload(
+            &legacy_saved_state_payload(value, Some(custom_json.clone())),
+            &format!("legacy-v1-supported-{index}-{name}"),
+        );
+        assert_eq!(
+            state.selected_theme.0, expected,
+            "{name}: supported predefined theme must be preserved"
+        );
+    }
 
     let layout = &state.layout_manager.layouts[0];
     assert_eq!(layout.name, "Legacy M14");
@@ -601,6 +631,33 @@ fn legacy_saved_state_v1_preserves_themes_classic_gex_and_heatmap_defaults() {
             "{kind} link group after round trip"
         );
     }
+
+    let persistence_dir = TempDir::new("legacy-v1-theme-persistence");
+    let persistence_path = persistence_dir.path().join("saved-state.json");
+    let persisted = data::State::from_parts(
+        state.layout_manager.clone(),
+        data::Theme(Theme::TokyoNight),
+        state.main_window,
+        state.timezone,
+        state.sidebar.clone(),
+        state.scale_factor,
+        state.audio_cfg.clone(),
+        state.network.clone(),
+        state.size_in_quote_ccy,
+        state.debug_terminal_enabled,
+        state.cache_market_metadata,
+    );
+    let serialized = serde_json::to_string(&persisted).expect("persisted state serializes");
+    data::write_json_to_file_atomic_at(&serialized, &persistence_path)
+        .expect("write persisted saved-state.json");
+    let restored = match data::load_saved_state_from_path(&persistence_path) {
+        StateLoadOutcome::Loaded(state) => state,
+        StateLoadOutcome::Recovered { warnings, .. } => {
+            panic!("unexpected persistence recovery warnings: {warnings:?}")
+        }
+        _ => panic!("persisted saved state did not load cleanly"),
+    };
+    assert_eq!(restored.selected_theme.0, Theme::TokyoNight);
 }
 
 fn kline_pane(ticker: Ticker, link_group: Option<LinkGroup>) -> data::Pane {
@@ -1974,6 +2031,7 @@ fn visual_render_settings_page(
     physical_h: u32,
     scale_factor: f32,
     category: crate::screen::settings_page::SettingsCategory,
+    focused_theme_index: Option<usize>,
 ) {
     let data_dashboard = WorkspacePreset::FullWorkspace.build_dashboard(None);
     let mut dashboard = crate::layout::dashboard_from_data(data_dashboard, Uuid::new_v4());
@@ -2017,7 +2075,6 @@ fn visual_render_settings_page(
         trade_fetch_mode: data::TradeFetchMode::Server,
         ..data::Network::default()
     };
-    let theme_editor = crate::modal::ThemeEditor::new(None);
     let network_editor = crate::modal::network_editor::NetworkEditor::new(&network_config);
     let layout_manager = crate::modal::LayoutManager::new();
     let audio_stream = crate::modal::audio::AudioStream::headless(Some(60.0));
@@ -2029,6 +2086,7 @@ fn visual_render_settings_page(
     let settings_state = crate::screen::settings_page::SettingsPageState {
         open: true,
         category,
+        focused_theme_index,
         ..Default::default()
     };
     let network_restart_pending = matches!(
@@ -2039,8 +2097,6 @@ fn visual_render_settings_page(
         crate::screen::settings_page::view(crate::screen::settings_page::SettingsPageContext {
             state: &settings_state,
             current_theme: theme,
-            custom_theme: None,
-            theme_editor: &theme_editor,
             network_editor: &network_editor,
             network_config: &network_config,
             audio_stream: &audio_stream,
@@ -2338,13 +2394,13 @@ fn render_m14_1_visual_qualification_snapshots() {
             classic_theme(),
         ),
         (
-            "full_custom_1920x1080",
+            "full_light_1920x1080",
             1920.0,
             1080.0,
             1920,
             1080,
             1.0,
-            custom_theme(),
+            Theme::Light,
         ),
     ];
     for (stem, logical_w, logical_h, physical_w, physical_h, scale, theme) in full_cases {
@@ -2465,10 +2521,6 @@ fn render_m14_2_visual_snapshots() {
             crate::screen::settings_page::SettingsCategory::General,
         ),
         (
-            "m14_2_settings_appearance_1920x1080",
-            crate::screen::settings_page::SettingsCategory::Appearance,
-        ),
-        (
             "m14_2_settings_network_1920x1080",
             crate::screen::settings_page::SettingsCategory::MarketDataConnections,
         ),
@@ -2484,6 +2536,97 @@ fn render_m14_2_visual_snapshots() {
             1080,
             1.0,
             category,
+            None,
+        );
+    }
+
+    let appearance_cases = [
+        (
+            "m14_2_settings_appearance_1920x1080",
+            obsidian_theme(),
+            1920.0,
+            1080.0,
+            1920u32,
+            1080u32,
+            1.0f32,
+            Some(2usize),
+        ),
+        (
+            "m14_2_settings_appearance_light_1920x1080",
+            Theme::Light,
+            1920.0,
+            1080.0,
+            1920,
+            1080,
+            1.0,
+            None,
+        ),
+        (
+            "m14_2_settings_appearance_tokyonight_1920x1080",
+            Theme::TokyoNight,
+            1920.0,
+            1080.0,
+            1920,
+            1080,
+            1.0,
+            None,
+        ),
+        (
+            "m14_2_settings_appearance_1280x720",
+            obsidian_theme(),
+            1280.0,
+            720.0,
+            1280,
+            720,
+            1.0,
+            None,
+        ),
+        (
+            "m14_2_settings_appearance_narrow_960x720",
+            obsidian_theme(),
+            960.0,
+            720.0,
+            960,
+            720,
+            1.0,
+            None,
+        ),
+        (
+            "m14_2_settings_appearance_compact_760x720",
+            obsidian_theme(),
+            760.0,
+            720.0,
+            760,
+            720,
+            1.0,
+            None,
+        ),
+        (
+            "m14_2_settings_appearance_dpi125",
+            obsidian_theme(),
+            1920.0,
+            1080.0,
+            2400,
+            1350,
+            1.25,
+            None,
+        ),
+    ];
+    for (stem, theme, logical_w, logical_h, physical_w, physical_h, scale, focused_theme_index) in
+        appearance_cases
+    {
+        visual_render_settings_page(
+            &mut renderer,
+            &theme,
+            &out_dir,
+            stem,
+            logical_w,
+            logical_h,
+            physical_w,
+            physical_h,
+            scale,
+            crate::screen::settings_page::SettingsCategory::Appearance,
+            focused_theme_index,
         );
     }
     let mut debug_terminal = crate::debug_terminal::State::new(true);
