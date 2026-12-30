@@ -13,6 +13,8 @@ The indicator browser is shared by candlestick, footprint and heatmap panes. It 
 - `src/indicators/editors/` contains independent settings editors. Existing typed configurations and the normal visual-config update path are preserved.
 - `src/indicators/icons.rs` maps reusable icon families to embedded SVG assets in `assets/ui/indicators/`.
 
+Heatmap indicators now also include **Iceberg Detection** (`HeatmapIndicator::IcebergDetection`) for Binance USDⓈ-M linear perpetuals. It is disabled by default, has its own editor in `src/indicators/editors/iceberg.rs` and icon `assets/ui/indicators/iceberg.svg`, migrates automatically from legacy saved-layout heatmap settings, and reuses the shared `IcebergDetectorRegistry` pipeline.
+
 To add an indicator, add a stable ID and one catalog entry. Reuse a runtime adapter and editor when possible. A new script registers its source and typed inputs in the shared script adapter. A new native calculation implements the lifecycle trait and registers one runtime adapter. A custom editor lives in its own file and is selected through the catalog's editor kind. No pane-local popup, extra toolbar action or duplicated market list is needed. Keep enum and catalog order aligned; the registration test checks this invariant.
 
 Saved-state recovery validates indicator IDs through their deserializer, so adding a registered ID does not require maintaining another string whitelist. Retired IDs are removed individually, preserving the remaining chart, streams, indicators, drawings and supported settings.

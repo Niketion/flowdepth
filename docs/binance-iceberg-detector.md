@@ -40,7 +40,11 @@ Defaults require three refill cycles, executed/displayed >= 2.5, refill ratio >=
 
 ## UI and configuration
 
-Heatmap settings contain **Possible iceberg markers (Binance Linear)**. Defaults are disabled, two ticks from touch, 150 ms reorder, 5 s idle timeout, 30 s maximum episode, score 70, and five-minute marker retention. Legacy serialized layouts omit the nested configuration and therefore load it disabled.
+Iceberg / Replenishment Detection is managed as a Heatmap indicator (**Iceberg Detection**, `HeatmapIndicator::IcebergDetection`) inside the Heatmap Indicator Manager, not in Heatmap Settings. It has a dedicated indicator editor (`src/indicators/editors/iceberg.rs`) and a custom iceberg SVG icon. `HeatmapIndicator::IcebergDetection` is the single source of truth for enabling detection; the existing `IcebergDetectorRegistry` pipeline runs only while it is enabled, so there is zero detector overhead when disabled.
+
+Defaults are disabled for new configs, two ticks from touch, 150 ms reorder, 5 s idle timeout, 30 s maximum episode, score 70, and five-minute marker retention. Legacy serialized layouts with `iceberg_detector.enabled: true` migrate automatically to `HeatmapIndicator::IcebergDetection` and preserve all configured parameters; layouts without the nested configuration load disabled.
+
+Detected events are **possible** passive iceberg/replenishment activity, not confirmed exchange-native iceberg orders.
 
 Visible classic-heatmap events use a small upward triangle for possible buy icebergs and downward triangle for possible sell icebergs. Size is capped and based on score; opacity reflects feed quality. Weak candidates are hidden unless explicitly enabled in configuration.
 

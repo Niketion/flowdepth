@@ -1,10 +1,17 @@
 # Flowdepth Architecture
 
-Status: Phase II M9–M14 implemented on Windows x64 (branch
-`refactor/enterprise-reengineering`, latest verified code commit `a16675f`,
-M14 code complete: 16 atomic commits `c3bbcd7`..`a16675f`).
-M14 is Done & Verified (automated cross-platform qualification; manual GUI
-smoke test pending human execution). `Refactor CI` run `52429886641` passed on
+Status: Phase II M9–M14.3 implemented on Windows x64 (branch
+`refactor/enterprise-reengineering`, latest verified code commit `e3a5e85`,
+M14.3 code complete: 11 atomic commits `4bcfecb`..`e3a5e85` on top of
+M14.2L–N documentation HEAD `689c232`; branch local, not pushed/merged/released;
+remote `Refactor CI` pending push). M14.3 is Done & Verified (local 14-command
+quality gate and AGY 11-render real-GPU wgpu headless visual verification;
+interactive manual GUI smoke testing and live GitHub/exchange API runtime
+verification pending human execution). Previous M14.2L–N verified code commit
+`86f77ae` (3 atomic commits `d8fa09d`, `5a964fd`, `86f77ae`). Previous M14
+code commit `a16675f` (16 atomic commits `c3bbcd7`..`a16675f`) is Done &
+Verified (automated cross-platform qualification; manual GUI smoke test
+pending human execution). `Refactor CI` run `52429886641` passed on
 Linux, Windows, and macOS: Linux `ubuntu-latest` job `162186415149` passed in
 12m03s, Windows `windows-latest` job `162186415314` passed in 12m46s, and macOS
 `macos-15-intel` job `162186415429` passed in 18m04s. Previous M13 verified code
@@ -17,8 +24,8 @@ job `162037059193` passed in 16m18s on its rerun after the initial queued job
 Done & Verified (final M12 `Refactor CI` run `52361919885` passed Linux, macOS,
 and Windows at `8932952`). M11.1 was qualified at `36b4a35`; realigned with
 `origin/develop` at `af06eb9` by merge commit `338343f`; upstream reference
-`upstream/main` at `1db6b67`, tag `v0.9.1`. Manual GUI smoke test still requires
-human execution per `AGENTS.md`. Cross-platform CI is configured in
+`upstream/main` at `1db6b67`, tag `v0.9.1`. Manual GUI smoke test and live
+GitHub/exchange API runtime checks still require human execution per `AGENTS.md`. Cross-platform CI is configured in
 `.github/workflows/refactor-ci.yml`; `.github/workflows/develop-ci.yml` runs
 default-features Clippy, tests, and doctests alongside all-features steps.
 This document describes the implemented architecture, the upstream isolation
@@ -77,7 +84,7 @@ through `flowsurface-data`.
 | `flowsurface-cache` | Persistent redb market-data cache and bounded cache worker; single authoritative owner of `CACHE`, `CACHE_EPOCH`, `CACHE_WORKER` and `market.redb` schema 3 / `FSCACHE1` | `cache/src/{lib,codec,coverage,database,error,gex,worker,tests}.rs`; private internal modules/singletons; opt-in `test-support` feature for cross-crate bench/test hooks (`#[doc(hidden)]`, excluded from default features); dev-dependency `uuid` |
 | `flowsurface-gex` | GEX coordinator, provider state owners, fetch and persistence; single authoritative owner of `gex_option_chain_v1.json` schema 1 atomic writer, `GEX_WRITER`, `NEXT_PERSISTENCE_OWNER`, `NEXT_PERSISTENCE_EPOCH`, `TEMP_FILE_SEQUENCE` | `gex/src/{lib,coordinator,fetch,persistence,tests}.rs` + `gex/src/coordinator/{cache_load,chain,derive,failure,proxy,quantwheel}.rs`; reuses `flowsurface-cache` and `flowsurface-data`; private internal modules/singletons; dev-dependencies `flowsurface-cache` (`test-support`) and `uuid` |
 | `flowsurface-indicator-engine` | `.ind` scripting language: parser, compiler, runtime, intrinsics, limits, CLI | Unchanged upstream-shared crate (`lib.rs`, `runtime.rs`, `parser/`, `compiler/`, `intrinsic.rs`, `bin/flowsurface-indicator.rs`) |
-| `flowsurface` (root) | iced desktop application: message dispatch, dashboard/panes, market-data orchestration (`MarketData`), GEX coordination, custom wgpu heatmap, widgets, modals, native popout docking | `main.rs`, `app/{mod,market_events,tick,layout_window,modals}.rs` + `app/state.rs` (8 concrete state groups), `style/tokens.rs` (`UiTokens`, `readable_text_on`, re-exported by `style.rs`), `layout/presets.rs` (`WorkspacePreset`), `screen/shell.rs` (global header and data-health status bar), `screen/dashboard.rs` + `screen/dashboard/{stream_index,streams,backfill,gex,ingestion,docking,layout,sidebar}.rs`, `screen/dashboard/pane.rs` + `pane/{content,gex,view,setup,update,tests}`, `modal/command_palette.rs` (`CommandPalette`, `Ctrl+K`), `ui_verification.rs` (headless UI verification suite), `connector/market.rs`, `connector/iceberg.rs` (`IcebergDetectorRegistry`), `connector/{fetcher,persistent_cache}.rs`, `connector/fetcher/{format,policy,types,handler,request,oi,kline,trades}.rs`, `connector/persistent_cache.rs` (14-line pure compatibility re-export facade over `flowsurface-cache`), `connector/gex.rs` (8-line pure compatibility re-export facade over `flowsurface-gex`), `window/docking.rs`, `window/docking/{peer,overlay}.rs`, `chart/kline.rs` + `chart/kline/{state,fetch,render}.rs` alongside `overlay/` (`overlay/gex.rs` GEX Exposure Heatmap renderer; `GexVisualizationMode`, `GexHeatmapPalette`, `GexHeatmapCellRun`), `drawing`, `tpo`, `chart/heatmap.rs` + `chart/heatmap/{state,render}.rs`, `widget/chart/heatmap/scene/uniform.rs` + `shaders/heatmap_tex.wgsl` (`HeatmapColorScheme` GPU uniform `params.depth.w`), `modal/settings.rs`, `widget/chart/`, `indicators/` (`indicators/editors/gex.rs`) |
+| `flowsurface` (root) | iced desktop application: message dispatch, dashboard/panes, market-data orchestration (`MarketData`), GEX coordination, custom wgpu heatmap, widgets, modals, native popout docking | `main.rs`, `app/{mod,market_events,tick,layout_window,modals}.rs` + `app/state.rs` (8 concrete state groups), `style/tokens.rs` (`UiTokens`, `readable_text_on`, re-exported by `style.rs`), `layout/presets.rs` (`WorkspacePreset`), `screen/shell.rs` (global header, data-health status bar, and dismissible update banner), `screen/dashboard.rs` + `screen/dashboard/{stream_index,streams,backfill,gex,ingestion,docking,layout,sidebar}.rs`, `screen/dashboard/pane.rs` + `pane/{content,gex,view,setup,update,tests}` (responsive pane headers and `Modal::Controls` overflow), `modal/command_palette.rs` (`CommandPalette`, `Ctrl+K`), `widget/tooltip.rs` (`SmartTooltip`), `update.rs` (native GitHub Releases/Tags update checker and `UpdateState`), `ui_verification.rs` (headless UI verification suite), `connector/market.rs`, `connector/iceberg.rs` (`IcebergDetectorRegistry`), `connector/{fetcher,persistent_cache}.rs`, `connector/fetcher/{format,policy,types,handler,request,oi,kline,trades}.rs`, `connector/persistent_cache.rs` (14-line pure compatibility re-export facade over `flowsurface-cache`), `connector/gex.rs` (8-line pure compatibility re-export facade over `flowsurface-gex`), `window/docking.rs`, `window/docking/{peer,overlay}.rs`, `chart/kline.rs` + `chart/kline/{state,fetch,render}.rs` alongside `overlay/` (`overlay/gex.rs` GEX Exposure Heatmap renderer; `GexVisualizationMode`, `GexHeatmapPalette`, `GexHeatmapCellRun`), `drawing` (`Chart::left_rail` fixed `36px` Candlestick rail, `DrawingToolCategory`, favorites), `tpo`, `chart/heatmap.rs` + `chart/heatmap/{state,render}.rs`, `widget/chart/heatmap/scene/uniform.rs` + `shaders/heatmap_tex.wgsl` (`HeatmapColorScheme` GPU uniform `params.depth.w`), `screen/settings_page.rs` (Settings Page, unified action rows, Updates section), `modal/settings.rs`, `widget/chart/`, `indicators/` (`indicators/editors/gex.rs`) |
 
 #### Key market-data components
 
@@ -89,6 +96,11 @@ through `flowsurface-data`.
 | `StreamCache` | `src/screen/dashboard/streams.rs` | Dirty-flag cache for metadata-aware `UniqueStreams`, GEX consumers and `MarketPolicy`; invalidated on pane stream/content changes. |
 | Backfill tracking | `src/screen/dashboard/backfill.rs` | Canonical backfill watermarks and pending backfill tracking keyed by `StreamRouteKey`. |
 | `IcebergDetectorRegistry` | `src/connector/iceberg.rs` | Canonical ticker matching and retargeting for iceberg detection. |
+| `SmartTooltip` | `src/widget/tooltip.rs` | Tooltip widget with explicit suppression, click-to-dismiss, leave/re-enter reset, and flip-before-clamp viewport bounds. |
+| Update checker | `src/update.rs` | Native GitHub Releases/Tags checker for `https://api.github.com/repos/Niketion/flowdepth` (`https://github.com/Niketion/flowdepth`): SemVer 2.0 + `develop-<7-char-sha>` channel comparison, draft filtering, `SourceTagOnly` tag fallback, ETag/304/rate-limit/offline handling, non-blocking startup and 6 h periodic checks, and browser-only open/download validation. |
+| Candlestick drawing rail | `src/chart.rs`, `src/chart/kline/drawing.rs`, `data/src/chart/kline.rs` | `Chart::left_rail()` renders a fixed `36px` rail outside the canvas only for Candlestick charts: `DrawingToolCategory` popovers (`Lines & Levels`, `Shapes & Retracements`, `Volume & Range`, `Annotations`), persistent deduplicated `favorite_drawing_tools`, and a dedicated `3px` scrollbar gutter. |
+| Heatmap iceberg indicator | `data/src/chart/indicator.rs`, `src/chart/heatmap.rs`, `src/screen/dashboard.rs`, `src/connector/iceberg.rs` | `HeatmapIndicator::IcebergDetection` is the single source of truth in the Heatmap Indicator Manager and drives `iceberg_detector.enabled` for the existing `IcebergDetectorRegistry` pipeline; inactive detectors keep zero overhead. |
+| Independent pane interaction | `src/screen/dashboard/pane/{view,gex,setup,update}.rs`, `src/screen/dashboard.rs`, `data/src/layout/pane.rs`, `data/src/persistence/migration.rs` | Runtime linked-pane cross-pane switching is removed; the global market selector acts on the focused compatible pane. `StreamIndex`, `TickerStore`, stream deduplication, `PaneKey`, subscription ownership, and workspace persistence are preserved; legacy `LinkGroup`/`link_group` values sanitize to `None`. |
 
 ### 1.2 Runtime and data flows
 
@@ -211,6 +223,8 @@ Data flow summary:
    with an O(1) gap-bridging guard and bounded discontinuity history; paused
    replay is incremental and timestamp-ordered (`MAX_PAUSE_BUFFER_SNAPSHOTS =
    2,048`, `MAX_PAUSE_REPLAY_PER_STEP = 256`).
+9. M14.3 UI runtime: `SmartTooltip` (suppression, click-to-dismiss, leave/re-enter reset, flip-before-clamp bounds), width-measured all-or-nothing pane-header overflow, the fixed `36px` Candlestick `Chart::left_rail` with categorized popovers and persistent favorites, `HeatmapIndicator::IcebergDetection` as the single heatmap iceberg toggle, and independent pane switching; see Section 1.5.
+10. Update checker flow: non-blocking startup and 6 h periodic GitHub release/tag checks (`src/update.rs`) update `UpdateState` for Settings → About → Updates and the dismissible banner; open/download actions are browser-only. See Section 1.5.
 
 ### 1.3 Concurrency model
 
@@ -262,7 +276,7 @@ directory under `flowsurface/`.
 
 | Artifact | Format | Contract |
 | --- | --- | --- |
-| `saved-state.json` | JSON `data::State`, `saved_state_version = 1` | Atomic write (temp file + sync + rename), rolling `saved-state.backup.json`, timestamped backups, retention 5, migration and sanitization on load |
+| `saved-state.json` | JSON `data::State`, `saved_state_version = 1` | Atomic write (temp file + sync + rename), rolling `saved-state.backup.json`, timestamped backups, retention 5, migration and sanitization on load; M14.3 adds backward-compatible `favorite_drawing_tools`, `automatic_update_checks` (default `true`), and `dismissed_update_version` |
 | `*.flowsurface-template.json` | JSON, format `flowsurface-dashboard-template`, version 1 | Limits: 5 MiB, 128 panes, depth 32 |
 | `market_data/cache/market.redb` | redb, schema 3, magic `FSCACHE1` | `TickerStore`-backed cache for bucketed klines/trades/OI/bubbles/GEX history/Derive trades with bincode + CRC32 and semantic validation; corrupt database is quarantined and recreated; single authoritative owner is `flowsurface-cache` |
 | `gex_option_chain_v1.json` | JSON snapshot cache, schema 1 | Debounced background atomic replacement with `(owner_id, epoch)` ownership, epoch-tagged fetches and non-blocking UI invalidation; interrupted replacement preserves the prior valid file; corrupt file is ignored and reported; single authoritative owner is `flowsurface-gex` |
@@ -287,6 +301,14 @@ Cross-crate contracts:
   `KlineIndicator::ALL` is the catalog contract.
 - `data::chart::gex` and the `data::*` root re-exports keep the original import
   paths after the module split.
+- M14.3 backward-compatible state and runtime contracts: saved-state v1 adds
+  `favorite_drawing_tools` (`#[serde(default)]`, deduplicated, `Select` excluded),
+  `automatic_update_checks` (default `true` for new and legacy saved states), and
+  `dismissed_update_version`; legacy `LinkGroup`/`link_group` values deserialize
+  and sanitize to `None`, GEX `liquidity_reference_follow_link_group` is retained
+  with `#[serde(default)] = false` and ignored at runtime, and legacy
+  `iceberg_detector.enabled: true` migrates to
+  `HeatmapIndicator::IcebergDetection` with parameters retained.
 - `flowsurface-cache` is the single authoritative owner of the `market.redb`
   cache (schema 3 / `FSCACHE1`), `CACHE`, `CACHE_EPOCH` and `CACHE_WORKER`;
   `connector::persistent_cache` is a pure compatibility re-export facade.
@@ -305,6 +327,17 @@ Cross-crate contracts:
   `flowsurface-data`.
 - `indicator-engine` is shared with upstream, unchanged on this branch and
   identical to `origin/develop` (`af06eb9`).
+
+### 1.5 M14.3 runtime components (`e3a5e85`)
+
+| Component | Location | Responsibility |
+| --- | --- | --- |
+| `SmartTooltip` | `src/widget/tooltip.rs` | Tooltip with explicit suppression (`suppressed` / `SuppressedUntilLeave`), click-to-dismiss, leave/re-enter reset, and flip-before-clamp viewport bounds; used by pane controls and overflow triggers. |
+| Update checker | `src/update.rs` | Native GitHub Releases/Tags checker for `https://github.com/Niketion/flowdepth` (`https://api.github.com/repos/Niketion/flowdepth`): SemVer 2.0 plus `develop-<7-char-sha>` channel comparison, draft filtering, `SourceTagOnly` tag fallback, ETag/304/rate-limit/offline handling, non-blocking startup and 6 h periodic checks, and manual browser-only open/download safety (trusted repository URL validation, no automatic install). |
+| Update Settings and banner | `src/screen/settings_page.rs`, `src/screen/shell.rs` | Settings → About → Updates shows release channel, installed/latest known version, last check time in UTC, status, automatic-check toggle, manual check, and availability-specific actions (`View release`, `Download` only for downloadable binaries; `Source tag only · no binary release` otherwise). A discreet dismissible banner below the header distinguishes downloadable releases from `Source tag only · no binary release` and persists `dismissed_update_version`. |
+| `Chart::left_rail` drawing rail | `src/chart.rs`, `src/chart/kline/drawing.rs`, `data/src/chart/kline.rs` | Fixed `36px` Obsidian drawing rail for Candlestick charts integrated outside the canvas (`DRAWING_TOOLBAR_WIDTH = 36.0`): non-draggable, non-collapsible, dedicated `3px` scrollbar gutter never covering icons, `DrawingToolCategory` popovers (`Lines & Levels`, `Shapes & Retracements`, `Volume & Range`, `Annotations`), persistent deduplicated `favorite_drawing_tools` (excluding `Select`), and permanently accessible `Select (Esc)`. |
+| Heatmap iceberg indicator | `data/src/chart/indicator.rs`, `src/chart/heatmap.rs`, `src/screen/dashboard.rs`, `src/connector/iceberg.rs` | `HeatmapIndicator::IcebergDetection` is the single source of truth in the Heatmap Indicator Manager and drives `iceberg_detector.enabled` for the existing `IcebergDetectorRegistry` pipeline; legacy `iceberg_detector.enabled: true` migrates retaining parameters, and disabled detection keeps zero detector overhead. |
+| Independent pane switching | `src/screen/dashboard/pane/{view,gex,setup,update}.rs`, `src/screen/dashboard.rs`, `data/src/layout/pane.rs`, `data/src/persistence/migration.rs` | Runtime Linked Pane cross-pane switching, link-group badges, and chain-link controls are removed; the global market selector acts on the focused compatible pane. `StreamIndex`, `TickerStore`, stream deduplication, `PaneKey`, subscription ownership, and workspace persistence are preserved; legacy `LinkGroup`/`link_group` deserializes cleanly and sanitizes to `None`. |
 
 ## 2. Upstream isolation boundary
 
@@ -400,6 +433,7 @@ paths and scope-adjusted deviations:
 | M12 deep decomposition | Monolithic entry files (`ws.rs` 5,176, `persistent_cache.rs` 4,312, `dashboard.rs` 4,954, `pane.rs` 4,507, `coordinator.rs` 2,314, `fetcher.rs` 2,729, `kline.rs` 5,143, `heatmap.rs` 2,493 lines) with broad `&mut Dashboard` / `&mut Flowsurface` handlers and untyped cache errors | 9 upstream entry paths kept as facades or thin modules with adjacent submodules (`ws/*`, `persistent_cache/*`, `dashboard/{gex,ingestion,docking,layout}.rs`, `pane/{content,gex,view,setup,update,tests}`, `coordinator/*`, `fetcher/{types,handler,request,oi,kline,trades}.rs`, `kline/{state,fetch,render}.rs`, `heatmap/{state,render}.rs`); typed `CacheRecord<T>` / `CacheInvalidKind` / `CacheStorageError` / `CacheLoadState::Invalid`; concrete state structs (`TradeFetchTracker`, `ChainState`/`QuantWheelState`/`ProxyState`/`DeriveState`/`FailureState`, `WindowState`/`DockingState`/`WorkspaceState`/`MarketServices`/`GexServices`/`ModalState`/`SettingsState`) and `app/state.rs` (8 concrete state groups, zero `&mut Flowsurface` in `src/app/*`); zero new Cargo crates |
 | M13 workspace extraction | `persistent_cache` and GEX coordinator/fetch/persistence lived in the root binary; four workspace packages | Extracted `cache/` (`flowsurface-cache`) and `gex/` (`flowsurface-gex`) behind pure compatibility facades (`src/connector/persistent_cache.rs` 14 lines, `src/connector/gex.rs` 8 lines); six workspace packages; single-authority cache/GEX statics and workers; opt-in `test-support` feature gated in dev-dependencies only; zero external dependency additions, upgrades, or removals (`Cargo.lock` adds only the two local packages); root binary drops direct `redb`/`bincode` dependencies; invariant test `tests/workspace_architecture.rs` |
 | M14 UI/UX redesign | Hard-coded colors, duplicated local contrast helpers, ad-hoc pane chrome, single heatmap color ramp, classic-only GEX overlay | `src/style/tokens.rs` (`UiTokens`, shared `readable_text_on`), `data/src/config/theme.rs` (FlowDepth Obsidian default theme with `Flowsurface Classic` selectable), `src/layout/presets.rs` (`WorkspacePreset`), `src/screen/shell.rs` (global header and data-health status bar), `src/screen/dashboard/sidebar.rs` (navigation rail), `src/modal/command_palette.rs` (`Ctrl+K` `CommandPalette`), `data/src/chart/heatmap.rs` (`HeatmapColorScheme`) with `widget/chart/heatmap/scene/uniform.rs`/`shaders/heatmap_tex.wgsl` (`params.depth.w`), `data/src/chart/gex/{config,types,zones}.rs` (`GexVisualizationMode`/`GexHeatmapPalette`/`GexHeatmapCellRun`/`build_gex_heatmap_runs`), `src/chart/kline/overlay/gex.rs` (layered GEX Exposure Heatmap renderer, `GexRenderCache`, tooltips), `src/indicators/editors/gex.rs`, `src/ui_verification.rs` (4 headless UI tests); zero new external dependencies, zero `Cargo.lock` / `indicator-engine/` M14 drift, preserved saved-state v1 and internal `flowsurface` identifiers |
+| M14.3 UI hardening and update surfaces | Floating drawing toolbar, linked-pane switching, always-expanded pane headers, per-pane iceberg toggle | `SmartTooltip` + overflow lifecycle; width-measured all-or-nothing pane headers; fixed `36px` Candlestick drawing rail (`Chart::left_rail`) with `DrawingToolCategory` popovers and persistent `favorite_drawing_tools`; `HeatmapIndicator::IcebergDetection` single heatmap toggle; independent pane switching; native GitHub release/tag update checker (`src/update.rs`), Settings → About → Updates, and dismissible update banner; zero new external dependencies |
 
 ### 3.1 Before-and-after LOC (`6ca3a05`)
 
@@ -424,16 +458,31 @@ M12 lines are at `8932952`; M13 facade lines are at `6ca3a05`.
 
 | Attribute | Measure |
 | --- | --- |
-| Correctness | Unit tests, characterization tests (`exchange/tests`, `data/tests`), deterministic concurrency/backpressure tests, workspace doctests, headless M14 UI verification (`src/ui_verification.rs`, 4 tests), and workspace architecture invariant tests (`tests/workspace_architecture.rs`, 3 tests) enforcing package boundaries, acyclicity, pure facades and private crate modules/singletons; 763 default / 742 all-features tests pass on `a16675f` (+66 M14 tests vs M13's 697 / 676), with 6 doctests, 9/9 core + 27/27 catalog indicator sources, standalone `flowsurface-cache` 32/32 and `flowsurface-gex` 47/47 |
+| Correctness | Unit tests, characterization tests (`exchange/tests`, `data/tests`), deterministic concurrency/backpressure tests, workspace doctests, headless M14 UI verification (`src/ui_verification.rs`, including opt-in GPU visual suites), and workspace architecture invariant tests (`tests/workspace_architecture.rs`, 3 tests) enforcing package boundaries, acyclicity, pure facades and private crate modules/singletons; at M14.3 `e3a5e85`, 851 default / 830 all-features tests pass (0 failed; 16/15 ignored; +44 passed in each configuration vs `86f77ae`'s 807 / 786), with 6 doctests, 9/9 core + 27/27 catalog indicator sources, standalone `flowsurface-cache` 32/32, `flowsurface-gex` 47/47, and `workspace_architecture` 3/3; AGY automated real-GPU wgpu headless visual verification passed 11 renders in `render_m14_3_visual_snapshots` (Windows 11 Pro x64 / NVIDIA GeForce RTX 5070) |
 | Performance | Release microbenchmarks (`exchange/benches`, `data/benches`) and zero-dependency end-to-end replay benchmarks (`data/benches/e2e_replay.rs`) recorded in `BENCHMARKS.md`; GEX scenario ~2.2x faster than M3 before-state; measured warm-dependency crate test builds 7.3x faster (`flowsurface-cache`, 5.91s) and 4.8x faster (`flowsurface-gex`, 8.98s) than the desktop binary test build (43.61s); five M14 release benchmark suites on `a16675f` show zero confirmed regressions vs M13 `6ca3a05` |
-| Compatibility | Saved-state v1 tests, `market.redb` schema 3 / `FSCACHE1` validation, template v1 limits, GEX snapshot schema 1, indicator catalog v1 and `.ind` CLI validation; at `a16675f`, `git diff c7fa474..a16675f -- Cargo.lock` is empty (zero M14 drift) and `Cargo.lock` vs `origin/develop` (`af06eb9`) adds only the two local workspace packages with zero external dependency additions, upgrades, or removals; `indicator-engine/`, `data/indicators/sources` and `indicators/sources` are unchanged at `a16675f` with empty M14 diffs vs `c7fa474`; all persistence contracts (including backward-compatible M14 defaults) and compatibility facade import paths are preserved; upstream compatibility in [UPSTREAM.md](UPSTREAM.md) |
-| Maintainability | Six-package workspace with compiler-enforced boundaries; cohesive M12 modules (facades plus adjacent submodules for ws, persistent_cache, dashboard, pane, GEX coordinator, fetcher, kline and heatmap), explicit state ownership, shared render contexts and `oi_request_limit`, `KlineIndicator::ALL` catalog contract, M14 tokenized UI modules (`UiTokens`, `readable_text_on`, shell, command palette, workspace presets, GEX Exposure Heatmap), ADRs 01–18, upstream seam inventory, and `tests/workspace_architecture.rs` invariants |
-| Operability | Logger levels, debug terminal, connectivity state machine, bounded cache worker (`flowsurface-cache`), event-aware WebSocket backpressure, canonical backfill watermarks |
-| CI | [develop-ci.yml](../../.github/workflows/develop-ci.yml) quality job: fmt, default-features check, all-features check, default-features and all-features clippy/tests/doctests, core and catalog indicator validation; [.github/workflows/refactor-ci.yml](../../.github/workflows/refactor-ci.yml) quality-only cross-platform workflow (Ubuntu, Windows, macOS) configured for `refactor/**`; M14 `Refactor CI` run `52429886641` on `a16675f` passed Linux `ubuntu-latest` (job `162186415149`, 12m03s), Windows `windows-latest` (job `162186415314`, 12m46s), and macOS `macos-15-intel` (job `162186415429`, 18m04s); M13 `Refactor CI` run `52382916696` on `6ca3a05` passed Linux `ubuntu-latest` (job `162037061709`, 8m12s), Windows `windows-latest` (job `162037060907`, 15m03s), and macOS `macos-15-intel` (job `162037059193`, 16m18s; rerun after initial queued job `162027771508` was cancelled before starting); final M12 run `52361919885` passed Linux, macOS, and Windows on `8932952`; release procedure in [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) |
+| Compatibility | Saved-state v1 tests, `market.redb` schema 3 / `FSCACHE1` validation, template v1 limits, GEX snapshot schema 1, indicator catalog v1 and `.ind` CLI validation; at `a16675f`, `git diff c7fa474..a16675f -- Cargo.lock` is empty (zero M14 drift) and `Cargo.lock` vs `origin/develop` (`af06eb9`) adds only the two local workspace packages with zero external dependency additions, upgrades, or removals; `indicator-engine/`, `data/indicators/sources` and `indicators/sources` are unchanged at `a16675f` with empty M14 diffs vs `c7fa474`; all persistence contracts (including backward-compatible M14 defaults) and compatibility facade import paths are preserved; at M14.3 `e3a5e85`, `git diff 689c232..e3a5e85 -- Cargo.lock indicator-engine/ data/indicators/sources indicators/sources` is empty (0 lines; zero new external dependencies vs `86f77ae`), and the six M14.3 compatibility decisions preserve saved-state v1, `market.redb` schema 3 / `FSCACHE1`, `gex_option_chain_v1.json` schema 1, template v1, and indicator catalog v1; upstream compatibility in [UPSTREAM.md](UPSTREAM.md) |
+| Maintainability | Six-package workspace with compiler-enforced boundaries; cohesive M12 modules (facades plus adjacent submodules for ws, persistent_cache, dashboard, pane, GEX coordinator, fetcher, kline and heatmap), explicit state ownership, shared render contexts and `oi_request_limit`, `KlineIndicator::ALL` catalog contract, M14 tokenized UI modules (`UiTokens`, `readable_text_on`, shell, command palette, workspace presets, GEX Exposure Heatmap); M14.3 `SmartTooltip`, fixed Candlestick drawing rail with categories/favorites, native update checker, `HeatmapIndicator::IcebergDetection` as the single heatmap toggle, and independent pane switching; ADRs 01–18, upstream seam inventory, and `tests/workspace_architecture.rs` invariants |
+| Operability | Logger levels, debug terminal, connectivity state machine, bounded cache worker (`flowsurface-cache`), event-aware WebSocket backpressure, canonical backfill watermarks, native GitHub release/tag update checks (Settings → About → Updates, dismissible banner, browser-only open/download, no automatic install), and independent pane controls |
+| CI | [develop-ci.yml](../../.github/workflows/develop-ci.yml) quality job: fmt, default-features check, all-features check, default-features and all-features clippy/tests/doctests, core and catalog indicator validation; [.github/workflows/refactor-ci.yml](../../.github/workflows/refactor-ci.yml) quality-only cross-platform workflow (Ubuntu, Windows, macOS) configured for `refactor/**`; M14 `Refactor CI` run `52429886641` on `a16675f` passed Linux `ubuntu-latest` (job `162186415149`, 12m03s), Windows `windows-latest` (job `162186415314`, 12m46s), and macOS `macos-15-intel` (job `162186415429`, 18m04s); M13 `Refactor CI` run `52382916696` on `6ca3a05` passed Linux `ubuntu-latest` (job `162037061709`, 8m12s), Windows `windows-latest` (job `162037060907`, 15m03s), and macOS `macos-15-intel` (job `162037059193`, 16m18s; rerun after initial queued job `162027771508` was cancelled before starting); final M12 run `52361919885` passed Linux, macOS, and Windows on `8932952`; M14.3 `e3a5e85` is verified by the local 14-command quality gate and AGY 11-render real-GPU wgpu headless visual verification only, with the branch local and remote `Refactor CI` pending push; release procedure in [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) |
 
 ### 3.3 Known limitations
 
-- Phase II M9–M14 is implemented on Windows x64. M14 code is complete at
+- Phase II M9–M14.3 is implemented on Windows x64. M14.3 is Done & Verified at
+  `e3a5e85` (11 atomic commits `4bcfecb`..`e3a5e85` on top of M14.2L–N
+  documentation HEAD `689c232`): complete 14-command local Windows quality gate
+  passed (fmt/check/clippy default and `--all-features` with zero warnings;
+  851 default / 830 all-features tests passed, 0 failed, 16/15 ignored; 6
+  doctests; 9/9 core + 27/27 catalog indicator sources; standalone
+  `flowsurface-cache` 32/32, `flowsurface-gex` 47/47, `workspace_architecture`
+  3/3) and AGY automated real-GPU wgpu headless visual verification passed 11
+  renders in `render_m14_3_visual_snapshots` (Windows 11 Pro x64 / NVIDIA
+  GeForce RTX 5070). M14.3 adds zero new external dependencies (`git diff
+  689c232..e3a5e85 -- Cargo.lock indicator-engine/ data/indicators/sources
+  indicators/sources` is empty). The branch remains local (not
+  pushed/merged/released); remote `Refactor CI` is pending push. Interactive
+  manual GUI smoke testing and live GitHub/exchange API runtime verification
+  remain pending human execution (desktop GUI not launched per `AGENTS.md`).
+- M14 code is complete at
   `a16675f` and Done & Verified (automated cross-platform qualification; manual
   GUI smoke test pending human execution); `Refactor CI` run `52429886641`
   passed Linux `ubuntu-latest` (job `162186415149`, 12m03s), Windows
@@ -453,14 +502,21 @@ M12 lines are at `8932952`; M13 facade lines are at `6ca3a05`.
   rendering, clean exit/restart with persisted cache, and the M14 visual checks
   (FlowDepth Obsidian theme, Global Header/Rail/Status Bar, `Ctrl+K` Command
   Palette, Workspace Presets, Liquidity Heatmap color schemes, and GEX Exposure
-  Heatmap overlay).
+  Heatmap overlay), plus M14.3 checks (responsive pane headers and overflow
+  menu, fixed Candlestick drawing rail with categories and favorites, Settings
+  → About → Updates, and update banners). Live GitHub API runtime verification
+  (release/tag discovery, ETag/304, rate-limit, and offline behavior) and live
+  exchange API checks remain pending human execution.
 - Against `origin/develop` (`af06eb9`), `Cargo.lock` at `a16675f` adds only the
   two new local workspace packages (`flowsurface-cache`, `flowsurface-gex`) and
   updates the `flowsurface` dependency list; zero external dependencies were
   added, upgraded, or removed, and `git diff c7fa474..a16675f -- Cargo.lock` is
-  empty (zero M14 drift). `indicator-engine/`, `data/indicators/sources` and
-  `indicators/sources` are unchanged vs `origin/develop` (`af06eb9`) at
-  `a16675f`, and their M14 diffs vs `c7fa474` are empty. Against `upstream/main`
+  empty (zero M14 drift); at M14.3 `e3a5e85`,
+  `git diff 689c232..e3a5e85 -- Cargo.lock indicator-engine/ data/indicators/sources indicators/sources`
+  is empty (0 lines; zero new external dependencies). `indicator-engine/`,
+  `data/indicators/sources` and `indicators/sources` are unchanged vs
+  `origin/develop` (`af06eb9`) at `a16675f`, and their M14 diffs vs `c7fa474`
+  are empty. Against `upstream/main`
   (`1db6b67`, tag `v0.9.1`), the read-only merge-tree comparison at `a16675f`
   (merge tree OID `86c421bd8de7195b0d132af77369b9a678e81fce`) reports 117
   conflicting paths / 119 conflict notices (59 content, 5 add/add, 53
@@ -475,6 +531,11 @@ M12 lines are at `8932952`; M13 facade lines are at `6ca3a05`.
   and MEXC stream; `Event::DepthReceived` is kept unchanged in upstream adapters
   (`bybit`, `hyperliquid`, `okex`) to minimize merge surface; see
   [UPSTREAM.md](UPSTREAM.md).
+- Update checking is covered by mocked-HTTP tests, SemVer/channel unit tests,
+  and deterministic Update UI fixtures. Live GitHub API behavior and runtime
+  browser open/download behavior remain pending human verification; updates are
+  never automatically downloaded or installed, and open/download actions are
+  browser-only.
 - Backpressure is event-aware: raw frames are bounded at 512 slots / 8 MiB,
   per-event queues keep the strict `queue.len() <= slot_capacity` invariant,
   critical control delivery uses `send_critical_async` without starving
