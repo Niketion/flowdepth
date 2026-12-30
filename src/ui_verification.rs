@@ -904,8 +904,9 @@ fn views_construct_cleanly_across_resolutions_dpi_themes_and_data_states() {
                             expected_streams: 4,
                             offline_reason: (phase == ConnectivityPhase::Offline)
                                 .then_some("websocket closed"),
-                            timezone: data::UserTimezone::Utc,
                             debug_terminal_enabled: false,
+                            active_venue: Some(Venue::Binance),
+                            now_utc: chrono::DateTime::from_timestamp(1_735_689_600, 0),
                         });
                         let palette_view = palette.view(&PaletteContext {
                             layouts: &layouts,
@@ -1958,8 +1959,9 @@ fn visual_render_full_workspace(
         connected_streams: 12,
         expected_streams: 12,
         offline_reason: None,
-        timezone: data::UserTimezone::Utc,
         debug_terminal_enabled: false,
+        active_venue: Some(Venue::Binance),
+        now_utc: chrono::DateTime::from_timestamp(1_735_689_600, 0),
     });
     let sidebar_view = sidebar.view(None).map(crate::Message::Sidebar);
     let dashboard_view = dashboard

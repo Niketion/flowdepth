@@ -2,20 +2,21 @@ use super::tickers_table::{self, TickersTable};
 use crate::{
     TooltipPosition,
     layout::SavedState,
-    style::{Icon, UiTokens, icon_text, radius, sizing, spacing, split_ruler},
-    widget::button_with_tooltip,
+    style::{self, UiTokens, radius, sizing, spacing},
+    widget::tooltip,
 };
 use data::sidebar;
 
 use iced::{
     Alignment, Border, Color, Element, Length, Subscription, Task, Theme, padding,
-    widget::{Space, column, container, responsive, row, rule, space, svg},
+    widget::{Space, button, column, container, responsive, row, rule, space},
 };
 use rustc_hash::FxHashMap;
 
-const RAIL_BUTTON_SIZE: f32 = 30.0;
-const RAIL_ICON_SIZE: u16 = sizing::ICON_MD;
-const RAIL_PLUS_ICON: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#ffffff" stroke-width="1.7" stroke-linecap="round"><path d="M8 3v10M3 8h10"/></svg>"##;
+const RAIL_BUTTON_SIZE: f32 = 34.0;
+const RAIL_ICON_SIZE: u16 = sizing::ICON_LG;
+const RAIL_INDICATOR_WIDTH: f32 = 2.0;
+const RAIL_INDICATOR_HEIGHT: f32 = 20.0;
 
 fn rail_color(theme: &Theme, is_active: bool) -> Color {
     let tokens = UiTokens::from_theme(theme);
@@ -26,77 +27,53 @@ fn rail_color(theme: &Theme, is_active: bool) -> Color {
     }
 }
 
-fn rail_icon<'a>(icon: Icon, is_active: bool) -> iced::widget::Text<'a, Theme, iced::Renderer> {
-    icon_text(icon, RAIL_ICON_SIZE)
-        .width(RAIL_BUTTON_SIZE)
-        .height(RAIL_BUTTON_SIZE)
+fn rail_tile<'a>(icon: style::icons::UiIcon, is_active: bool) -> Element<'a, Message> {
+    let glyph = style::icons::ui_icon_styled(icon, RAIL_ICON_SIZE, move |theme| {
+        rail_color(theme, is_active)
+    });
+
+    container(glyph)
+        .width(Length::Fill)
+        .height(Length::Fill)
         .align_x(Alignment::Center)
         .align_y(Alignment::Center)
-        .style(move |theme: &Theme| iced::widget::text::Style {
-            color: Some(rail_color(theme, is_active)),
-        })
+        .into()
 }
 
-fn rail_plus(is_active: bool) -> svg::Svg<'static> {
-    svg(svg::Handle::from_memory(RAIL_PLUS_ICON))
-        .width(f32::from(RAIL_ICON_SIZE))
-        .height(f32::from(RAIL_ICON_SIZE))
-        .style(move |theme: &Theme, _| svg::Style {
-            color: Some(rail_color(theme, is_active)),
-        })
-}
-
-fn rail_button_style(
-    theme: &Theme,
-    status: iced::widget::button::Status,
+fn rail_button<'a>(
+    icon: style::icons::UiIcon,
     is_active: bool,
-) -> iced::widget::button::Style {
-    let tokens = UiTokens::from_theme(theme);
+    tooltip_label: &'a str,
+    message: Message,
+    tooltip_position: TooltipPosition,
+) -> Element<'a, Message> {
+    let button = button(rail_tile(icon, is_active))
+        .width(Length::Fixed(RAIL_BUTTON_SIZE))
+        .height(Length::Fixed(RAIL_BUTTON_SIZE))
+        .padding(0)
+        .style(move |theme, status| style::controls::nav_item_button(theme, status, is_active))
+        .on_press(message);
 
-    let (background, text_color): (Option<iced::Background>, Color) = match status {
-        iced::widget::button::Status::Disabled if is_active => (
-            Some(tokens.accent_subtle.scale_alpha(0.55).into()),
-            tokens.text_disabled,
-        ),
-        iced::widget::button::Status::Disabled => (None, tokens.text_disabled),
-        iced::widget::button::Status::Pressed => (
-            Some(tokens.accent_pressed.scale_alpha(0.35).into()),
-            tokens.text_primary,
-        ),
-        iced::widget::button::Status::Hovered if is_active => {
-            (Some(tokens.accent_subtle.into()), tokens.accent)
-        }
-        iced::widget::button::Status::Hovered => (
-            Some(tokens.accent_subtle.scale_alpha(0.55).into()),
-            tokens.text_primary,
-        ),
-        iced::widget::button::Status::Active if is_active => {
-            (Some(tokens.accent_subtle.into()), tokens.accent)
-        }
-        iced::widget::button::Status::Active => (None, tokens.text_primary),
-    };
+    tooltip(button, Some(tooltip_label), tooltip_position)
+}
 
-    iced::widget::button::Style {
-        text_color,
-        background,
-        border: Border {
-            radius: radius::MD.into(),
-            width: 0.0,
-            color: Color::TRANSPARENT,
-        },
-        ..Default::default()
+fn rail_divider(theme: &Theme) -> iced::widget::rule::Style {
+    iced::widget::rule::Style {
+        color: UiTokens::from_theme(theme).divider,
+        radius: iced::border::Radius::default(),
+        fill_mode: iced::widget::rule::FillMode::Full,
+        snap: true,
     }
 }
 
-fn rail_item<'a>(
-    control: impl Into<Element<'a, Message>>,
-    is_active: bool,
-) -> Element<'a, Message> {
+fn rail_item<'a>(control: Element<'a, Message>, is_active: bool) -> Element<'a, Message> {
     let indicator = container(
         Space::new()
-            .width(Length::Fixed(2.0))
-            .height(Length::Fixed(22.0)),
+            .width(Length::Fixed(RAIL_INDICATOR_WIDTH))
+            .height(Length::Fixed(RAIL_INDICATOR_HEIGHT)),
     )
+    .width(Length::Fixed(RAIL_INDICATOR_WIDTH))
+    .height(Length::Fixed(RAIL_INDICATOR_HEIGHT))
     .style(move |theme: &Theme| container::Style {
         background: if is_active {
             Some(UiTokens::from_theme(theme).accent.into())
@@ -256,7 +233,7 @@ impl Sidebar {
                 }
             });
 
-        let workspace_edge = rule::vertical(1.0).style(split_ruler);
+        let workspace_edge = rule::vertical(1.0).style(rail_divider);
 
         match state.position {
             sidebar::Position::Left => row![nav_rail, workspace_edge, tickers_table],
@@ -279,61 +256,68 @@ impl Sidebar {
     ) -> iced::widget::Column<'_, Message> {
         let settings_active = self.is_menu_active(sidebar::Menu::Settings)
             || self.is_menu_active(sidebar::Menu::ThemeEditor);
-        let settings_modal_button = button_with_tooltip(
-            rail_icon(Icon::Cog, settings_active),
-            Message::ToggleSidebarMenu(Some(sidebar::Menu::Settings)),
-            Some("Settings"),
-            tooltip_position,
-            move |theme, status| rail_button_style(theme, status, settings_active),
-        );
-
         let layout_active = self.is_menu_active(sidebar::Menu::Layout);
-        let layout_modal_button = button_with_tooltip(
-            rail_icon(Icon::Layout, layout_active),
-            Message::ToggleSidebarMenu(Some(sidebar::Menu::Layout)),
-            Some("Workspace layouts"),
-            tooltip_position,
-            move |theme, status| rail_button_style(theme, status, layout_active),
-        );
-
-        let ticker_search_button = button_with_tooltip(
-            rail_icon(Icon::Search, is_table_open),
-            Message::TickersTable(super::tickers_table::Message::ToggleTable),
-            Some("Markets"),
-            tooltip_position,
-            move |theme, status| rail_button_style(theme, status, is_table_open),
-        );
-
         let add_view_active = self.is_menu_active(sidebar::Menu::AddView);
-        let add_view_button = button_with_tooltip(
-            rail_plus(add_view_active),
-            Message::ToggleSidebarMenu(Some(sidebar::Menu::AddView)),
-            Some("Add view (Ctrl+Shift+A)"),
-            tooltip_position,
-            move |theme, status| rail_button_style(theme, status, add_view_active),
-        );
-
+        let network_active = self.is_menu_active(sidebar::Menu::Network);
         let audio_active = self.is_menu_active(sidebar::Menu::Audio);
+
         let audio_icon = match audio_volume.unwrap_or(0.0) {
-            v if v >= 40.0 => Icon::SpeakerHigh,
-            v if v > 0.0 => Icon::SpeakerLow,
-            _ => Icon::SpeakerOff,
+            v if v >= 40.0 => style::icons::UiIcon::VolumeOn,
+            v if v > 0.0 => style::icons::UiIcon::VolumeLow,
+            _ => style::icons::UiIcon::VolumeOff,
         };
-        let audio_btn = button_with_tooltip(
-            rail_icon(audio_icon, audio_active),
-            Message::ToggleSidebarMenu(Some(sidebar::Menu::Audio)),
-            Some("Audio"),
+
+        let ticker_search_button = rail_button(
+            style::icons::UiIcon::Search,
+            is_table_open,
+            "Markets",
+            Message::TickersTable(super::tickers_table::Message::ToggleTable),
             tooltip_position,
-            move |theme, status| rail_button_style(theme, status, audio_active),
+        );
+        let add_view_button = rail_button(
+            style::icons::UiIcon::Plus,
+            add_view_active,
+            "Add view (Ctrl+Shift+A)",
+            Message::ToggleSidebarMenu(Some(sidebar::Menu::AddView)),
+            tooltip_position,
+        );
+        let layout_button = rail_button(
+            style::icons::UiIcon::Grid,
+            layout_active,
+            "Workspace layouts",
+            Message::ToggleSidebarMenu(Some(sidebar::Menu::Layout)),
+            tooltip_position,
+        );
+        let network_button = rail_button(
+            style::icons::UiIcon::Globe,
+            network_active,
+            "Network & feeds",
+            Message::ToggleSidebarMenu(Some(sidebar::Menu::Network)),
+            tooltip_position,
+        );
+        let audio_button = rail_button(
+            audio_icon,
+            audio_active,
+            "Audio",
+            Message::ToggleSidebarMenu(Some(sidebar::Menu::Audio)),
+            tooltip_position,
+        );
+        let settings_button = rail_button(
+            style::icons::UiIcon::Settings,
+            settings_active,
+            "Settings",
+            Message::ToggleSidebarMenu(Some(sidebar::Menu::Settings)),
+            tooltip_position,
         );
 
         column![
             rail_item(ticker_search_button, is_table_open),
             rail_item(add_view_button, add_view_active),
-            rail_item(layout_modal_button, layout_active),
+            rail_item(layout_button, layout_active),
+            rail_item(network_button, network_active),
+            rail_item(audio_button, audio_active),
             space::vertical(),
-            rail_item(audio_btn, audio_active),
-            rail_item(settings_modal_button, settings_active),
+            rail_item(settings_button, settings_active),
         ]
         .width(Length::Fill)
         .height(Length::Fill)

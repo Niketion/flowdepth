@@ -1157,8 +1157,8 @@ impl Flowsurface {
                 sidebar::Position::Left => row![sidebar_view, dashboard_view],
                 sidebar::Position::Right => row![dashboard_view, sidebar_view],
             }
-            .spacing(6)
-            .padding(6);
+            .spacing(style::sizing::PANE_GAP)
+            .padding(style::sizing::PANE_GAP);
 
             // In embedded mode, keep the docked debug terminal inside the
             // workspace area so shell chrome stays at the top and bottom.
@@ -1203,8 +1203,10 @@ impl Flowsurface {
                 connected_streams: self.market.market_connectivity.connected_count(),
                 expected_streams: self.market.market_connectivity.expected_count(),
                 offline_reason: self.market.market_connectivity.last_reason(),
-                timezone: self.settings.settings.timezone,
                 debug_terminal_enabled: self.modals.debug_terminal.enabled(),
+                active_venue: active_market
+                    .map(|(ticker_info, _)| ticker_info.ticker.exchange.venue()),
+                now_utc: None,
             });
 
             let base = column![header, workspace_area, status_bar]
