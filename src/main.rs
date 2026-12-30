@@ -871,9 +871,17 @@ impl Flowsurface {
                 Task::none()
             }
             Message::Layouts(message) => {
-                self.modals
-                    .settings_page
-                    .update(screen::settings_page::Message::Close);
+                let switches_workspace = matches!(
+                    &message,
+                    modal::layout_manager::Message::SelectActive(_)
+                        | modal::layout_manager::Message::AddLayout
+                        | modal::layout_manager::Message::CreateFromPreset(_)
+                );
+                if switches_workspace {
+                    self.modals
+                        .settings_page
+                        .update(screen::settings_page::Message::Close);
+                }
                 app::layout_window::handle_layouts(
                     &self.window,
                     &mut self.workspace,
@@ -915,16 +923,29 @@ impl Flowsurface {
                 &mut self.gex,
                 msg,
             ),
-            Message::Sidebar(message) => app::modals::handle_sidebar(
-                &mut self.workspace,
-                &mut self.modals.settings_page,
-                &mut self.modals.network_editor,
-                &self.settings.network_config,
-                &self.market.data_sources,
-                &self.window,
-                &mut self.notifications,
-                message,
-            ),
+            Message::Sidebar(message) => {
+                let settings_category = match &message {
+                    dashboard::sidebar::Message::ToggleSidebarMenu(Some(menu)) => {
+                        screen::settings_page::SettingsCategory::from_sidebar_menu(*menu)
+                    }
+                    _ => None,
+                };
+                if let Some(category) = settings_category {
+                    return Task::done(Message::SettingsPage(
+                        screen::settings_page::Message::Open(Some(category)),
+                    ));
+                }
+                app::modals::handle_sidebar(
+                    &mut self.workspace,
+                    &mut self.modals.settings_page,
+                    &mut self.modals.network_editor,
+                    &self.settings.network_config,
+                    &self.market.data_sources,
+                    &self.window,
+                    &mut self.notifications,
+                    message,
+                )
+            }
             Message::ApplyVolumeSizeUnit(pref) => {
                 app::layout_window::handle_apply_volume_size_unit(
                     &self.workspace,
@@ -1154,13 +1175,22 @@ impl Flowsurface {
                     .map_or("Workspace", |id| id.name.as_str());
                 let layout_count = self.workspace.layout_manager.layouts.len();
                 let pane_count = dashboard.panes.len();
+                let active_streams = dashboard
+                    .streams
+                    .trade_streams(None, |ticker| self.workspace.sidebar.ticker_info(ticker));
                 screen::settings_page::view(screen::settings_page::SettingsPageContext {
                     state: &self.modals.settings_page,
                     current_theme: &self.workspace.theme.0,
                     custom_theme: self.modals.theme_editor.custom_theme.as_ref(),
+                    theme_editor: &self.modals.theme_editor,
+                    network_editor: &self.modals.network_editor,
+                    network_config: &self.settings.network_config,
+                    audio_stream: &self.market.audio_stream,
+                    layout_manager: &self.workspace.layout_manager,
                     timezone: self.settings.settings.timezone,
                     ui_scale_factor: self.settings.settings.ui_scale_factor,
                     sidebar_position: sidebar_pos,
+                    volume_size_unit: self.settings.settings.volume_size_unit,
                     cache_enabled: self.workspace.sidebar.cache_enabled(),
                     metadata_loading: self.workspace.sidebar.is_metadata_loading(),
                     metadata_last_update: self.workspace.sidebar.last_metadata_update(),
@@ -1169,16 +1199,14 @@ impl Flowsurface {
                     connected_streams: self.market.market_connectivity.connected_count(),
                     expected_streams: self.market.market_connectivity.expected_count(),
                     offline_reason: self.market.market_connectivity.last_reason(),
-                    audio_volume: self.market.audio_stream.volume(),
                     active_layout_name,
                     layout_count,
                     pane_count,
-                    network_proxy_configured: self.settings.network_config.proxy.is_some(),
-                    network_server_configured: self.settings.network_config.server_url.is_some(),
                     network_restart_pending: self
                         .settings
                         .network_config
                         .requires_restart_from(&self.settings.running_network_config),
+                    active_streams,
                 })
             } else {
                 dashboard_view

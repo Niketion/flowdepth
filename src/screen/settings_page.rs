@@ -4,7 +4,9 @@ use std::borrow::Cow;
 
 use crate::{
     Message as AppMessage,
+    layout::presets::WorkspacePreset,
     market_service::ConnectivityPhase,
+    modal::{self, LayoutManager, ThemeEditor, audio::AudioStream, network_editor::NetworkEditor},
     screen::dashboard::sidebar,
     style::{self, UiTokens, text_size},
     version,
@@ -17,6 +19,7 @@ use data::{
     },
     sidebar as sidebar_config,
 };
+use exchange::SizeUnit;
 use iced::{
     Alignment, Element, Length, Theme, padding,
     widget::{button, column, container, row, rule, scrollable, text, text_input, toggler},
@@ -76,15 +79,17 @@ impl SettingsCategory {
     pub fn subtitle(self) -> &'static str {
         match self {
             Self::General => "Core preferences, timezone, scale, and sidebar placement.",
-            Self::Appearance => "Theme selection and visual customization.",
-            Self::WorkspacesLayouts => "Manage saved layouts, presets, and startup workspaces.",
+            Self::Appearance => "Theme selection and embedded custom palette editor.",
+            Self::WorkspacesLayouts => "Starter presets and saved layouts for this window.",
             Self::MarketDataConnections => {
-                "Network proxy, market-data server, and trade fetch mode."
+                "Display units, metadata cache, network proxy, trade fetch, and QuantWheel."
             }
-            Self::ChartsOrderFlow => "Defaults for chart panes, footprint, ladder, and tape.",
-            Self::IndicatorsAnalytics => "Indicator palette, GEX analytics, and study defaults.",
-            Self::AudioNotifications => "Alert sounds, volume routing, and feed notifications.",
-            Self::StorageCache => "Ticker metadata cache, market-data cache, and data folder.",
+            Self::ChartsOrderFlow => "Global defaults and per-pane chart configuration.",
+            Self::IndicatorsAnalytics => {
+                "QuantWheel connection and per-pane indicator configuration."
+            }
+            Self::AudioNotifications => "Playback volume, stream alerts, and trigger thresholds.",
+            Self::StorageCache => "Market-data cache and data folder.",
             Self::Diagnostics => "Debug terminal, connectivity health, and runtime diagnostics.",
             Self::About => "Version, build information, license, and attribution.",
         }
@@ -134,8 +139,12 @@ impl SettingsCategory {
             Self::Appearance => &[
                 "theme",
                 "theme editor",
+                "custom palette",
+                "palette editor",
                 "colors",
                 "palette",
+                "component",
+                "hex",
                 "dark",
                 "light",
             ],
@@ -146,28 +155,45 @@ impl SettingsCategory {
                 "layout manager",
                 "presets",
                 "templates",
+                "starter presets",
+                "saved layouts",
+                "new blank layout",
+                "import layout",
+                "clone",
+                "delete",
                 "startup layout",
             ],
             Self::MarketDataConnections => &[
                 "market data",
                 "connections",
+                "display",
+                "size in quote currency",
+                "quote currency",
+                "requires restart",
+                "cache ticker metadata",
+                "metadata cache",
+                "refresh now",
+                "last updated",
                 "network",
                 "proxy",
                 "server",
                 "url",
                 "trade fetch mode",
+                "quantwheel",
                 "feeds",
             ],
             Self::ChartsOrderFlow => &[
                 "charts",
                 "order flow",
                 "orderflow",
+                "size unit",
                 "footprint",
                 "ladder",
                 "time and sales",
                 "tape",
                 "candles",
                 "panes",
+                "workspace presets",
             ],
             Self::IndicatorsAnalytics => &[
                 "indicators",
@@ -176,6 +202,8 @@ impl SettingsCategory {
                 "gex",
                 "gamma",
                 "studies",
+                "quantwheel",
+                "command palette",
             ],
             Self::AudioNotifications => &[
                 "audio",
@@ -183,16 +211,15 @@ impl SettingsCategory {
                 "sound",
                 "volume",
                 "alerts",
+                "streams",
+                "threshold",
                 "alert routing",
             ],
             Self::StorageCache => &[
                 "storage",
                 "cache",
-                "ticker metadata",
-                "metadata cache",
-                "refresh now",
-                "last updated",
                 "data folder",
+                "market-data cache",
                 "invalidate market-data cache",
                 "clear cache",
             ],
@@ -231,6 +258,15 @@ impl SettingsCategory {
         query
             .split_whitespace()
             .all(|token| haystack.contains(token))
+    }
+
+    pub fn from_sidebar_menu(menu: sidebar_config::Menu) -> Option<Self> {
+        match menu {
+            sidebar_config::Menu::Network => Some(Self::MarketDataConnections),
+            sidebar_config::Menu::ThemeEditor => Some(Self::Appearance),
+            sidebar_config::Menu::Audio => Some(Self::AudioNotifications),
+            _ => None,
+        }
     }
 }
 
@@ -284,9 +320,15 @@ pub struct SettingsPageContext<'a> {
     pub state: &'a SettingsPageState,
     pub current_theme: &'a Theme,
     pub custom_theme: Option<&'a Theme>,
+    pub theme_editor: &'a ThemeEditor,
+    pub network_editor: &'a NetworkEditor,
+    pub network_config: &'a data::Network,
+    pub audio_stream: &'a AudioStream,
+    pub layout_manager: &'a LayoutManager,
     pub timezone: data::UserTimezone,
     pub ui_scale_factor: data::ScaleFactor,
     pub sidebar_position: sidebar_config::Position,
+    pub volume_size_unit: SizeUnit,
     pub cache_enabled: bool,
     pub metadata_loading: bool,
     pub metadata_last_update: Option<chrono::DateTime<chrono::Utc>>,
@@ -295,13 +337,11 @@ pub struct SettingsPageContext<'a> {
     pub connected_streams: usize,
     pub expected_streams: usize,
     pub offline_reason: Option<&'a str>,
-    pub audio_volume: Option<f32>,
     pub active_layout_name: &'a str,
     pub layout_count: usize,
     pub pane_count: usize,
-    pub network_proxy_configured: bool,
-    pub network_server_configured: bool,
     pub network_restart_pending: bool,
+    pub active_streams: Vec<exchange::TickerInfo>,
 }
 
 pub fn view<'a>(ctx: SettingsPageContext<'a>) -> Element<'a, AppMessage> {
@@ -595,6 +635,34 @@ fn danger_button<'a>(label: impl Into<String>, message: AppMessage) -> Element<'
     .into()
 }
 
+fn badge<'a>(
+    label: impl Into<String>,
+    tone: style::controls::BadgeTone,
+) -> Element<'a, AppMessage> {
+    container(
+        text(label.into())
+            .size(text_size::META)
+            .font(style::UI_FONT_MEDIUM),
+    )
+    .padding(padding::top(2.0).bottom(2.0).left(8.0).right(8.0))
+    .style(move |theme: &Theme| style::controls::badge(theme, tone))
+    .into()
+}
+
+fn item_card(theme: &Theme) -> container::Style {
+    let tokens = UiTokens::from_theme(theme);
+    container::Style {
+        text_color: Some(tokens.text_primary),
+        background: Some(tokens.input_bg.into()),
+        border: iced::Border {
+            radius: style::radius::MD.into(),
+            width: 1.0,
+            color: tokens.border_default,
+        },
+        ..container::Style::default()
+    }
+}
+
 fn category_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMessage>> {
     match ctx.state.category {
         SettingsCategory::General => general_sections(ctx),
@@ -604,7 +672,7 @@ fn category_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMe
         SettingsCategory::ChartsOrderFlow => charts_sections(ctx),
         SettingsCategory::IndicatorsAnalytics => indicators_sections(ctx),
         SettingsCategory::AudioNotifications => audio_sections(ctx),
-        SettingsCategory::StorageCache => storage_sections(ctx),
+        SettingsCategory::StorageCache => storage_sections(),
         SettingsCategory::Diagnostics => diagnostics_sections(ctx),
         SettingsCategory::About => about_sections(),
     }
@@ -620,27 +688,32 @@ fn general_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMes
     let scale_value: f32 = ctx.ui_scale_factor.into();
     let decrease_enabled = scale_value > MIN_SCALE + 0.001;
     let increase_enabled = scale_value < MAX_SCALE - 0.001;
-    let mut decrease = button(
-        text("-")
-            .size(text_size::SECTION)
-            .font(style::UI_FONT_MEDIUM),
-    )
-    .width(Length::Fixed(CONTROL_HEIGHT))
-    .height(Length::Fixed(CONTROL_HEIGHT))
-    .padding(0)
-    .style(style::controls::standard_button);
+    let stepper_label = |label: &'static str| {
+        container(
+            text(label)
+                .size(text_size::SECTION)
+                .font(style::UI_FONT_MEDIUM)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+    };
+    let mut decrease = button(stepper_label("-"))
+        .width(Length::Fixed(CONTROL_HEIGHT))
+        .height(Length::Fixed(CONTROL_HEIGHT))
+        .padding(0)
+        .style(style::controls::standard_button);
     if decrease_enabled {
         decrease = decrease.on_press(AppMessage::ScaleFactorChanged((scale_value - 0.1).into()));
     }
-    let mut increase = button(
-        text("+")
-            .size(text_size::SECTION)
-            .font(style::UI_FONT_MEDIUM),
-    )
-    .width(Length::Fixed(CONTROL_HEIGHT))
-    .height(Length::Fixed(CONTROL_HEIGHT))
-    .padding(0)
-    .style(style::controls::standard_button);
+    let mut increase = button(stepper_label("+"))
+        .width(Length::Fixed(CONTROL_HEIGHT))
+        .height(Length::Fixed(CONTROL_HEIGHT))
+        .padding(0)
+        .style(style::controls::standard_button);
     if increase_enabled {
         increase = increase.on_press(AppMessage::ScaleFactorChanged((scale_value + 0.1).into()));
     }
@@ -689,10 +762,18 @@ fn general_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMes
 }
 
 fn appearance_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMessage>> {
-    let mut themes: Vec<Theme> = Theme::ALL.to_vec();
-    themes.push(Theme::Custom(default_theme().into()));
-    themes.push(Theme::Custom(legacy_flowsurface_theme().into()));
-    if let Some(custom_theme) = ctx.custom_theme {
+    let mut themes: Vec<Theme> = vec![
+        Theme::Custom(default_theme().into()),
+        Theme::Custom(legacy_flowsurface_theme().into()),
+    ];
+    for built_in in Theme::ALL.iter().cloned() {
+        if !themes.contains(&built_in) {
+            themes.push(built_in);
+        }
+    }
+    if let Some(custom_theme) = ctx.custom_theme
+        && !themes.contains(custom_theme)
+    {
         themes.push(custom_theme.clone());
     }
     let theme_picker = pick_list(
@@ -700,218 +781,227 @@ fn appearance_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, App
         Some(ctx.current_theme.clone()),
         AppMessage::ThemeSelected,
     );
-    let theme_editor = standard_button(
-        "Open Theme Editor",
-        Some(style::icons::UiIcon::Palette),
-        Some(AppMessage::Sidebar(sidebar::Message::ToggleSidebarMenu(
-            Some(sidebar_config::Menu::ThemeEditor),
-        ))),
-    );
+    let palette_editor = ctx
+        .theme_editor
+        .view_embedded(ctx.current_theme)
+        .map(AppMessage::ThemeEditor);
 
     vec![
         section_card(
             "Theme",
-            "Choose the application theme and customize individual components.",
-            vec![
-                setting_row(
-                    "Active theme",
-                    "Applies to every pane and shell surface.",
-                    theme_picker,
-                ),
-                setting_row(
-                    "Theme editor",
-                    "Open the full theme editor for detailed color controls.",
-                    theme_editor,
-                ),
-            ],
+            "Choose the application theme. FlowDepth Obsidian is the default.",
+            vec![setting_row(
+                "Active theme",
+                "Applies to every pane and shell surface.",
+                theme_picker,
+            )],
         ),
         section_card(
-            "Appearance status",
-            "Current visual configuration for the workspace.",
-            vec![setting_row(
-                "Current theme",
-                "The theme applied to all windows.",
-                value_text(ctx.current_theme.to_string()),
-            )],
+            "Custom Palette Editor",
+            "Adjust individual theme components. Changes apply immediately and are saved with your workspace.",
+            vec![palette_editor],
         ),
     ]
 }
 
 fn workspaces_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMessage>> {
-    let open_manager = standard_button(
-        "Open Layout Manager",
-        Some(style::icons::UiIcon::Grid),
-        Some(AppMessage::Sidebar(sidebar::Message::ToggleSidebarMenu(
-            Some(sidebar_config::Menu::Layout),
-        ))),
-    );
-    vec![section_card(
-        "Workspaces & layouts",
-        "Manage saved layouts, presets, and startup workspaces. Full layout management stays in the layout manager.",
-        vec![
-            setting_row(
-                "Active layout",
-                "The workspace currently shown in this window.",
-                value_text(ctx.active_layout_name),
-            ),
-            setting_row(
-                "Saved layouts",
-                "Layouts available in the layout manager.",
-                value_text(ctx.layout_count.to_string()),
-            ),
-            setting_row(
-                "Layout manager",
-                "Create, clone, export, or switch workspaces.",
-                open_manager,
-            ),
-        ],
-    )]
+    let preset_rows = WorkspacePreset::ALL
+        .into_iter()
+        .map(|preset| {
+            container(
+                row![
+                    column![
+                        text(preset.name())
+                            .size(text_size::BODY)
+                            .font(style::UI_FONT_SEMIBOLD)
+                            .style(style::title_text),
+                        text(preset.summary())
+                            .size(text_size::SMALL)
+                            .style(style::secondary_text)
+                            .wrapping(iced::widget::text::Wrapping::Word),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                    standard_button(
+                        "Create editable copy",
+                        Some(style::icons::UiIcon::Clone),
+                        Some(AppMessage::Layouts(
+                            modal::layout_manager::Message::CreateFromPreset(preset),
+                        )),
+                    ),
+                ]
+                .spacing(16)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding(12.0)
+            .style(item_card)
+            .into()
+        })
+        .collect::<Vec<Element<'a, AppMessage>>>();
+
+    let active_id = ctx
+        .layout_manager
+        .active_layout_id()
+        .map(|layout| layout.unique);
+
+    let mut layout_rows: Vec<Element<'a, AppMessage>> = vec![
+        container(
+            row![
+                text(format!(
+                    "{} saved {}",
+                    ctx.layout_count,
+                    if ctx.layout_count == 1 {
+                        "layout"
+                    } else {
+                        "layouts"
+                    }
+                ))
+                .size(text_size::SMALL)
+                .style(style::secondary_text),
+                iced::widget::space::horizontal(),
+                standard_button(
+                    "New blank layout",
+                    Some(style::icons::UiIcon::Plus),
+                    Some(AppMessage::Layouts(
+                        modal::layout_manager::Message::AddLayout
+                    )),
+                ),
+                standard_button(
+                    "Import layout",
+                    Some(style::icons::UiIcon::Folder),
+                    Some(AppMessage::Layouts(
+                        modal::layout_manager::Message::ImportLayout,
+                    )),
+                ),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+        )
+        .width(Length::Fill)
+        .into(),
+    ];
+
+    for layout in &ctx.layout_manager.layouts {
+        let is_active = active_id == Some(layout.id.unique);
+        let mut actions = row![].spacing(6).align_y(Alignment::Center);
+        if is_active {
+            actions = actions.push(badge("Active", style::controls::BadgeTone::Accent));
+        } else {
+            actions = actions.push(standard_button(
+                "Switch",
+                None,
+                Some(AppMessage::Layouts(
+                    modal::layout_manager::Message::SelectActive(layout.id.unique),
+                )),
+            ));
+        }
+        actions = actions.push(standard_button(
+            "Clone",
+            Some(style::icons::UiIcon::Copy),
+            Some(AppMessage::Layouts(
+                modal::layout_manager::Message::CloneLayout(layout.id.unique),
+            )),
+        ));
+        actions = actions.push(standard_button(
+            "Export",
+            Some(style::icons::UiIcon::Download),
+            Some(AppMessage::Layouts(
+                modal::layout_manager::Message::ExportLayout(layout.id.unique),
+            )),
+        ));
+        if !is_active {
+            let delete_dialog = crate::screen::ConfirmDialog::new(
+                format!(
+                    "Delete layout \"{}\"? This cannot be undone.",
+                    layout.id.name
+                ),
+                Box::new(AppMessage::Layouts(
+                    modal::layout_manager::Message::RemoveLayout(layout.id.unique),
+                )),
+            )
+            .with_confirm_btn_text("Delete layout".to_string());
+            actions = actions.push(danger_button(
+                "Delete",
+                AppMessage::ToggleDialogModal(Some(delete_dialog)),
+            ));
+        }
+
+        let pane_count = layout.dashboard.panes.len();
+        let status_line = if is_active {
+            "Currently active workspace".to_string()
+        } else {
+            format!("{pane_count} panes")
+        };
+        layout_rows.push(
+            container(
+                row![
+                    column![
+                        text(layout.id.name.clone())
+                            .size(text_size::BODY)
+                            .font(style::UI_FONT_SEMIBOLD)
+                            .style(style::title_text),
+                        text(status_line)
+                            .size(text_size::SMALL)
+                            .style(style::secondary_text),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                    actions,
+                ]
+                .spacing(16)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding(12.0)
+            .style(item_card)
+            .into(),
+        );
+    }
+
+    vec![
+        section_card(
+            "Starter Presets",
+            "Editable starting points. Creating a copy never overwrites existing layouts.",
+            preset_rows,
+        ),
+        section_card(
+            "Saved Layouts",
+            "Switch, clone, export, or remove layouts. Opening Settings keeps the active workspace loaded.",
+            layout_rows,
+        ),
+    ]
 }
 
 fn market_data_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMessage>> {
-    let open_network = standard_button(
-        "Open Network & Feeds",
-        Some(style::icons::UiIcon::Globe),
-        Some(AppMessage::Sidebar(sidebar::Message::ToggleSidebarMenu(
-            Some(sidebar_config::Menu::Network),
-        ))),
-    );
-    let proxy_status = if ctx.network_proxy_configured {
-        "Configured"
-    } else {
-        "Direct connection"
-    };
-    let server_status = if ctx.network_server_configured {
-        "Configured"
-    } else {
-        "Exchange APIs only"
-    };
-    let restart_status = if ctx.network_restart_pending {
-        "Restart required"
-    } else {
-        "In sync"
-    };
-    vec![section_card(
-        "Network & market data",
-        "Proxy, market-data server, and trade fetch settings are applied on restart. The full network editor remains available from the network panel.",
-        vec![
-            setting_row(
-                "Proxy",
-                "Outbound HTTP and WebSocket proxy configuration.",
-                value_text(proxy_status),
-            ),
-            setting_row(
-                "Market-data server",
-                "Remote market-data server endpoint.",
-                value_text(server_status),
-            ),
-            setting_row(
-                "Restart state",
-                "Whether saved network changes need a restart.",
-                value_text(restart_status),
-            ),
-            setting_row(
-                "Network editor",
-                "Configure proxy, server URL, authentication, and trade fetch mode.",
-                open_network,
-            ),
-        ],
-    )]
-}
+    let size_unit_active = matches!(ctx.volume_size_unit, SizeUnit::Quote);
+    let size_unit_toggle: Element<'a, AppMessage> = toggler(size_unit_active)
+        .on_toggle(|checked| {
+            let target = if checked {
+                SizeUnit::Quote
+            } else {
+                SizeUnit::Base
+            };
+            let dialog = crate::screen::ConfirmDialog::new(
+                "Changing the size display currency requires an application restart.".to_string(),
+                Box::new(AppMessage::ApplyVolumeSizeUnit(target)),
+            )
+            .with_confirm_btn_text("Restart now".to_string());
+            AppMessage::ToggleDialogModal(Some(dialog))
+        })
+        .style(style::controls::toggler)
+        .into();
+    let size_unit_control: Element<'a, AppMessage> = row![
+        badge("Requires restart", style::controls::BadgeTone::Highlight),
+        size_unit_toggle,
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center)
+    .into();
 
-fn charts_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMessage>> {
-    let open_add_view = standard_button(
-        "Open Add View",
-        Some(style::icons::UiIcon::Plus),
-        Some(AppMessage::Sidebar(sidebar::Message::ToggleSidebarMenu(
-            Some(sidebar_config::Menu::AddView),
-        ))),
-    );
-    vec![section_card(
-        "Charts & order flow",
-        "Chart, footprint, ladder, and tape options live with each pane. This page previews the active workspace and will host global defaults in the next update.",
-        vec![
-            setting_row(
-                "Active layout",
-                "The workspace currently shown in this window.",
-                value_text(ctx.active_layout_name),
-            ),
-            setting_row(
-                "Open panes",
-                "Panes in the active dashboard.",
-                value_text(ctx.pane_count.to_string()),
-            ),
-            setting_row(
-                "Add view",
-                "Open the view picker to add or replace a pane.",
-                open_add_view,
-            ),
-        ],
-    )]
-}
-
-fn indicators_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMessage>> {
-    let open_palette = standard_button(
-        "Open Command Palette",
-        Some(style::icons::UiIcon::Search),
-        Some(AppMessage::CommandPalette(
-            crate::modal::command_palette::Message::Toggle,
-        )),
-    );
-    vec![section_card(
-        "Indicators & analytics",
-        "Indicator settings and GEX analytics are configured from each chart pane. Use the command palette to find indicator and pane commands.",
-        vec![
-            setting_row(
-                "Active layout",
-                "The workspace currently shown in this window.",
-                value_text(ctx.active_layout_name),
-            ),
-            setting_row(
-                "Open panes",
-                "Panes in the active dashboard.",
-                value_text(ctx.pane_count.to_string()),
-            ),
-            setting_row(
-                "Indicator editor",
-                "Open the command palette to jump to indicator commands.",
-                open_palette,
-            ),
-        ],
-    )]
-}
-
-fn audio_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMessage>> {
-    let open_audio = standard_button(
-        "Open Audio Controls",
-        Some(style::icons::UiIcon::VolumeOn),
-        Some(AppMessage::Sidebar(sidebar::Message::ToggleSidebarMenu(
-            Some(sidebar_config::Menu::Audio),
-        ))),
-    );
-    let audio_status = ctx.audio_volume.map_or_else(
-        || "Unavailable".to_string(),
-        |volume| format!("{volume:.0}%"),
-    );
-    vec![section_card(
-        "Audio & notifications",
-        "Audio alerts and route controls are managed in the audio panel. Global alert defaults will be embedded here in the next update.",
-        vec![
-            setting_row(
-                "Audio output",
-                "Current playback volume.",
-                value_text(audio_status),
-            ),
-            setting_row(
-                "Audio controls",
-                "Configure stream volume, mute, and alert routing.",
-                open_audio,
-            ),
-        ],
-    )]
-}
-
-fn storage_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMessage>> {
     let cache_toggle: Element<'a, AppMessage> = toggler(ctx.cache_enabled)
         .on_toggle(AppMessage::SetMetadataCaching)
         .style(style::controls::toggler)
@@ -934,6 +1024,158 @@ fn storage_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMes
             None => "Metadata not fetched yet".to_string(),
         }
     };
+    let network_editor = ctx
+        .network_editor
+        .view_embedded(ctx.network_config, ctx.network_restart_pending)
+        .map(AppMessage::NetworkEditor);
+
+    vec![
+        section_card(
+            "Display & Metadata",
+            "Global display units and ticker metadata cache behavior.",
+            vec![
+                setting_row(
+                    "Size in quote currency",
+                    "Display sizes and volumes in quote currency (USD). Has no effect on inverse perpetuals or open interest.",
+                    size_unit_control,
+                ),
+                setting_row(
+                    "Cache ticker metadata",
+                    "Store ticker metadata on disk between sessions to speed up startup.",
+                    cache_toggle,
+                ),
+                setting_row("Metadata refresh", last_updated, refresh),
+            ],
+        ),
+        section_card(
+            "Network, Proxy, Trade Fetch & QuantWheel",
+            "Saved proxy, market-data server, trade fetch mode, and QuantWheel sign-in. Network changes take effect after restart.",
+            vec![network_editor],
+        ),
+    ]
+}
+
+fn charts_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMessage>> {
+    let open_market_data = standard_button(
+        "Open Market Data & Connections",
+        Some(style::icons::UiIcon::Globe),
+        Some(AppMessage::SettingsPage(Message::SelectCategory(
+            SettingsCategory::MarketDataConnections,
+        ))),
+    );
+    let open_layouts = standard_button(
+        "Open Workspaces & Layouts",
+        Some(style::icons::UiIcon::Grid),
+        Some(AppMessage::SettingsPage(Message::SelectCategory(
+            SettingsCategory::WorkspacesLayouts,
+        ))),
+    );
+    let open_add_view = standard_button(
+        "Open Add View",
+        Some(style::icons::UiIcon::Plus),
+        Some(AppMessage::Sidebar(sidebar::Message::ToggleSidebarMenu(
+            Some(sidebar_config::Menu::AddView),
+        ))),
+    );
+
+    vec![
+        section_card(
+            "Global defaults",
+            "Chart panes share a few global settings. Everything else is configured inside the pane that uses it.",
+            vec![
+                setting_row(
+                    "Size unit",
+                    "Charts, heatmaps, footprint, and Time & Sales use the Size in quote currency setting.",
+                    open_market_data,
+                ),
+                setting_row(
+                    "Workspace presets",
+                    "Starter presets include chart, footprint, heatmap, ladder, tape, GEX, and News panes.",
+                    open_layouts,
+                ),
+                setting_row(
+                    "Active workspace",
+                    "Panes in the active dashboard.",
+                    value_text(format!(
+                        "{} · {} panes",
+                        ctx.active_layout_name, ctx.pane_count
+                    )),
+                ),
+            ],
+        ),
+        section_card(
+            "Per-pane configuration",
+            "Candlestick, footprint, heatmap, ladder, Time & Sales, GEX, and News options live in each pane's Settings modal. Open a pane's Settings from its header, or use Add view to add or replace a pane.",
+            vec![setting_row(
+                "Add view",
+                "Open the view picker to add or replace a pane.",
+                open_add_view,
+            )],
+        ),
+    ]
+}
+
+fn indicators_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMessage>> {
+    let open_market_data = standard_button(
+        "Open Market Data & Connections",
+        Some(style::icons::UiIcon::Globe),
+        Some(AppMessage::SettingsPage(Message::SelectCategory(
+            SettingsCategory::MarketDataConnections,
+        ))),
+    );
+    let open_palette = standard_button(
+        "Open Command Palette",
+        Some(style::icons::UiIcon::Search),
+        Some(AppMessage::CommandPalette(
+            crate::modal::command_palette::Message::Toggle,
+        )),
+    );
+
+    vec![
+        section_card(
+            "Global analytics connections",
+            "QuantWheel authentication for GEX analytics is configured in Market Data & Connections.",
+            vec![setting_row(
+                "QuantWheel",
+                "Sign in to QuantWheel to unlock GEX analytics results beyond anonymous access.",
+                open_market_data,
+            )],
+        ),
+        section_card(
+            "Per-pane indicators & analytics",
+            "Indicators, GEX levels, GEX overlays, heatmap indicators, and study parameters live in each pane's Indicators modal. There are no global indicator defaults in this build.",
+            vec![
+                setting_row(
+                    "Active workspace",
+                    "Panes in the active dashboard.",
+                    value_text(format!(
+                        "{} · {} panes",
+                        ctx.active_layout_name, ctx.pane_count
+                    )),
+                ),
+                setting_row(
+                    "Indicators",
+                    "Open the Command Palette to run indicator and pane commands.",
+                    open_palette,
+                ),
+            ],
+        ),
+    ]
+}
+
+fn audio_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMessage>> {
+    let audio_controls = ctx
+        .audio_stream
+        .view_embedded(ctx.active_streams.clone())
+        .map(AppMessage::AudioStream);
+    vec![section_card(
+        "Playback & Stream Alerts",
+        "Control output volume and choose which trade streams trigger sounds. Thresholds are stored per stream.",
+        vec![audio_controls],
+    )]
+}
+
+fn storage_sections<'a>() -> Vec<Element<'a, AppMessage>> {
     let open_folder = standard_button(
         "Open Data Folder",
         Some(style::icons::UiIcon::Folder),
@@ -951,36 +1193,22 @@ fn storage_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMes
         )),
     );
 
-    vec![
-        section_card(
-            "Ticker metadata cache",
-            "Cache ticker metadata locally to speed up startup and symbol resolution.",
-            vec![
-                setting_row(
-                    "Cache ticker metadata",
-                    "Store ticker metadata on disk between sessions.",
-                    cache_toggle,
-                ),
-                setting_row("Refresh now", last_updated, refresh),
-            ],
-        ),
-        section_card(
-            "Local storage",
-            "Manage local application data and cached market history.",
-            vec![
-                setting_row(
-                    "Data folder",
-                    "Open the folder that stores configuration and cached data.",
-                    open_folder,
-                ),
-                setting_row(
-                    "Market-data cache",
-                    "Delete cached klines, trades, open interest, and bubble summaries, then fetch them again.",
-                    invalidate,
-                ),
-            ],
-        ),
-    ]
+    vec![section_card(
+        "Local storage",
+        "Manage local application data and cached market history.",
+        vec![
+            setting_row(
+                "Data folder",
+                "Open the folder that stores configuration and cached data.",
+                open_folder,
+            ),
+            setting_row(
+                "Market-data cache",
+                "Delete cached klines, trades, open interest, and bubble summaries, then fetch them again.",
+                invalidate,
+            ),
+        ],
+    )]
 }
 
 fn diagnostics_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMessage>> {
@@ -1139,6 +1367,26 @@ mod tests {
         assert!(state.open);
         assert_eq!(state.category, SettingsCategory::About);
         assert!(state.search_query.is_empty());
+    }
+
+    #[test]
+    fn sidebar_menus_route_to_settings_categories() {
+        assert_eq!(
+            SettingsCategory::from_sidebar_menu(sidebar_config::Menu::Network),
+            Some(SettingsCategory::MarketDataConnections)
+        );
+        assert_eq!(
+            SettingsCategory::from_sidebar_menu(sidebar_config::Menu::ThemeEditor),
+            Some(SettingsCategory::Appearance)
+        );
+        assert_eq!(
+            SettingsCategory::from_sidebar_menu(sidebar_config::Menu::Audio),
+            Some(SettingsCategory::AudioNotifications)
+        );
+        assert_eq!(
+            SettingsCategory::from_sidebar_menu(sidebar_config::Menu::Layout),
+            None
+        );
     }
 
     #[test]

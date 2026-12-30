@@ -83,6 +83,17 @@ impl AudioStream {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn headless(volume: Option<f32>) -> Self {
+        Self {
+            cache: None,
+            volume,
+            init_error: None,
+            streams: HashMap::new(),
+            expanded_card: None,
+        }
+    }
+
     pub fn update(&mut self, message: Message) -> Option<UpdateEvent> {
         match message {
             Message::SoundLevelChanged(value) => {
@@ -153,16 +164,31 @@ impl AudioStream {
     }
 
     pub fn view(&self, active_streams: Vec<exchange::TickerInfo>) -> Element<'_, Message> {
+        container(self.view_embedded(active_streams))
+            .width(iced::Length::Fit.max(320))
+            .padding(24)
+            .style(style::dashboard_modal)
+            .into()
+    }
+
+    pub fn view_embedded(&self, active_streams: Vec<exchange::TickerInfo>) -> Element<'_, Message> {
         let audio_output_error = self.init_error.as_ref().map(|err| {
             container(
                 column![
-                    text("Audio output unavailable").size(crate::style::text_size::SECTION),
-                    text(err.to_string()).size(crate::style::text_size::BODY),
-                    button(text("Retry")).on_press(Message::RetryInit),
+                    text("Audio output unavailable")
+                        .size(crate::style::text_size::SECTION)
+                        .font(style::UI_FONT_SEMIBOLD)
+                        .style(style::title_text),
+                    text(err.to_string())
+                        .size(crate::style::text_size::BODY)
+                        .style(style::secondary_text),
+                    button(text("Retry"))
+                        .on_press(Message::RetryInit)
+                        .style(style::controls::standard_button),
                 ]
                 .spacing(8),
             )
-            .style(style::modal_container)
+            .style(style::controls::section_card)
             .padding(8)
         });
 
@@ -181,7 +207,10 @@ impl AudioStream {
             };
 
             column![
-                text("Sound").size(crate::style::text_size::SECTION),
+                text("Sound")
+                    .size(crate::style::text_size::SECTION)
+                    .font(style::UI_FONT_SEMIBOLD)
+                    .style(style::title_text),
                 volume_slider,
             ]
             .spacing(8)
@@ -191,7 +220,8 @@ impl AudioStream {
             let mut available_streams = column![].spacing(4);
 
             if active_streams.is_empty() {
-                available_streams = available_streams.push(text("No trade streams found"));
+                available_streams = available_streams
+                    .push(text("No trade streams found").style(style::secondary_text));
             } else {
                 // de-dup by (exchange, ticker)
                 let mut streams = active_streams;
@@ -219,7 +249,8 @@ impl AudioStream {
                         .label(format!("{exchange} - {ticker}"))
                         .on_toggle(move |is_checked| {
                             Message::ToggleStream(is_checked, (exchange, ticker))
-                        });
+                        })
+                        .style(style::controls::checkbox);
 
                     let mut stream_row = row![stream_checkbox, space::horizontal(),]
                         .height(36)
@@ -236,7 +267,7 @@ impl AudioStream {
                             button(icon_text(style::Icon::Cog, 12))
                                 .on_press(Message::ToggleCard(exchange, ticker))
                                 .style(move |theme, status| {
-                                    style::button::transparent(theme, status, is_expanded)
+                                    style::controls::icon_button(theme, status, is_expanded)
                                 }),
                             Some("Toggle filters for triggering a sound"),
                             TooltipPosition::Top,
@@ -282,27 +313,26 @@ impl AudioStream {
                         }
                     }
 
-                    available_streams =
-                        available_streams.push(container(column).style(style::modal_container));
+                    available_streams = available_streams
+                        .push(container(column).style(style::controls::section_card));
                 }
             }
 
             column![
-                text("Audio streams").size(crate::style::text_size::SECTION),
+                text("Audio streams")
+                    .size(crate::style::text_size::SECTION)
+                    .font(style::UI_FONT_SEMIBOLD)
+                    .style(style::title_text),
                 available_streams,
             ]
             .spacing(8)
         };
 
-        container(if let Some(output_error) = audio_output_error {
-            column![output_error]
+        if let Some(output_error) = audio_output_error {
+            column![output_error].into()
         } else {
-            column![volume_container, audio_contents,].spacing(20)
-        })
-        .width(iced::Length::Fit.max(320))
-        .padding(24)
-        .style(style::dashboard_modal)
-        .into()
+            column![volume_container, audio_contents].spacing(20).into()
+        }
     }
 
     pub fn volume(&self) -> Option<f32> {

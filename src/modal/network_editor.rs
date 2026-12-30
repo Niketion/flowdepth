@@ -100,10 +100,27 @@ impl NetworkEditor {
         restart_required: bool,
     ) -> Element<'a, Message> {
         let modal_header = row![
-            button(style::icon_text(style::Icon::Return, 11)).on_press(Message::GoBack),
+            button(style::icon_text(style::Icon::Return, 11))
+                .on_press(Message::GoBack)
+                .style(style::controls::standard_button),
             iced::widget::space::horizontal(),
         ];
 
+        let content =
+            column![modal_header, self.view_embedded(network, restart_required)].spacing(12);
+
+        container(content)
+            .width(iced::Length::Fit.max(320))
+            .padding(24)
+            .style(style::dashboard_modal)
+            .into()
+    }
+
+    pub fn view_embedded<'a>(
+        &'a self,
+        network: &'a data::Network,
+        restart_required: bool,
+    ) -> Element<'a, Message> {
         let proxy_settings = self
             .proxy
             .view(network.proxy.as_ref(), self.confirm)
@@ -119,33 +136,22 @@ impl NetworkEditor {
             .map(Message::Fetch);
         let quantwheel_settings = self.quantwheel.view().map(Message::QuantWheel);
 
-        let mut content = column![
-            modal_header,
-            quantwheel_settings,
-            fetch_settings,
-            proxy_settings
-        ]
-        .spacing(12);
+        let mut content = column![quantwheel_settings, fetch_settings, proxy_settings].spacing(12);
 
         if restart_required {
             let banner = container(
                 text("Restart required.\nChanges will take effect after restart")
                     .size(crate::style::text_size::SMALL)
-                    .style(|theme: &iced::Theme| {
-                        let palette = theme.palette();
-                        iced::widget::text::Style {
-                            color: Some(palette.primary.base.color),
-                        }
-                    }),
+                    .style(style::title_text),
             )
             .padding(6)
             .width(iced::Length::Fill)
             .align_x(iced::Alignment::Center)
-            .style(style::modal_container);
+            .style(style::controls::section_card);
             content = content.push(banner);
         }
 
-        let content = if let Some(err) = &self.error {
+        if let Some(err) = &self.error {
             let error_line =
                 text(err)
                     .size(crate::style::text_size::BODY)
@@ -155,20 +161,14 @@ impl NetworkEditor {
                             color: Some(palette.danger.base.color),
                         }
                     });
-            content.push(
+            content = content.push(
                 container(error_line)
                     .align_x(iced::Alignment::Center)
                     .width(iced::Length::Fill),
-            )
-        } else {
-            content
-        };
+            );
+        }
 
-        container(content)
-            .width(iced::Length::Fit.max(320))
-            .padding(24)
-            .style(style::dashboard_modal)
-            .into()
+        content.into()
     }
 }
 
@@ -274,27 +274,39 @@ impl QuantWheelForm {
         } else {
             "Anonymous access (5 results/day)"
         };
-        let mut form = column![text(status).size(crate::style::text_size::SMALL)].spacing(6);
+        let mut form = column![
+            text(status)
+                .size(crate::style::text_size::SMALL)
+                .style(style::secondary_text)
+        ]
+        .spacing(6);
         if self.authenticated {
-            form = form.push(button("Sign out").on_press(QuantWheelMsg::Logout));
+            form = form.push(
+                button("Sign out")
+                    .on_press(QuantWheelMsg::Logout)
+                    .style(style::controls::standard_button),
+            );
         } else {
             form = form.push(
                 text_input("QuantWheel email", &self.email)
                     .on_input(QuantWheelMsg::EmailChanged)
-                    .on_submit(QuantWheelMsg::RequestCode),
+                    .on_submit(QuantWheelMsg::RequestCode)
+                    .style(style::controls::text_input),
             );
             if self.code_sent {
                 form = form.push(
                     row![
                         text_input("6-digit code", &self.code)
                             .on_input(QuantWheelMsg::CodeChanged)
-                            .on_submit(QuantWheelMsg::VerifyCode),
+                            .on_submit(QuantWheelMsg::VerifyCode)
+                            .style(style::controls::text_input),
                         button(if self.busy {
                             "Signing in…"
                         } else {
                             "Sign in"
                         })
-                        .on_press_maybe((!self.busy).then_some(QuantWheelMsg::VerifyCode)),
+                        .on_press_maybe((!self.busy).then_some(QuantWheelMsg::VerifyCode))
+                        .style(style::controls::primary_button),
                     ]
                     .spacing(6),
                 );
@@ -305,21 +317,25 @@ impl QuantWheelForm {
                     } else {
                         "Send login code"
                     })
-                    .on_press_maybe((!self.busy).then_some(QuantWheelMsg::RequestCode)),
+                    .on_press_maybe((!self.busy).then_some(QuantWheelMsg::RequestCode))
+                    .style(style::controls::primary_button),
                 );
             }
         }
         column![
             row![
                 iced::widget::rule::horizontal(1),
-                text("QuantWheel").size(crate::style::text_size::SECTION),
+                text("QuantWheel")
+                    .size(crate::style::text_size::SECTION)
+                    .font(style::UI_FONT_SEMIBOLD)
+                    .style(style::title_text),
                 iced::widget::rule::horizontal(1),
             ]
             .spacing(4)
             .align_y(iced::Alignment::Center),
             container(form)
                 .width(iced::Length::Fill)
-                .style(style::modal_container)
+                .style(style::controls::section_card)
                 .padding(8),
         ]
         .spacing(8)
@@ -486,6 +502,7 @@ impl ProxyForm {
             text("Host:"),
             text_input("e.g. 127.0.0.1", &self.host)
                 .on_input(ProxyMsg::HostChanged)
+                .style(style::controls::text_input)
                 .width(200)
         ]
         .spacing(8)
@@ -496,6 +513,7 @@ impl ProxyForm {
             text("Port:"),
             text_input("e.g. 8080", &self.port)
                 .on_input(ProxyMsg::PortChanged)
+                .style(style::controls::text_input)
                 .width(200)
         ]
         .spacing(8)
@@ -506,6 +524,7 @@ impl ProxyForm {
             text("Username:"),
             text_input("(optional)", &self.username)
                 .on_input(ProxyMsg::UsernameChanged)
+                .style(style::controls::text_input)
                 .width(200)
         ]
         .spacing(8)
@@ -516,10 +535,13 @@ impl ProxyForm {
             text("Password:"),
             text_input("(optional)", &self.password)
                 .on_input(ProxyMsg::PasswordChanged)
+                .style(style::controls::text_input)
                 .width(180)
                 .secure(self.hide_password),
             tooltip(
-                checkbox(self.hide_password).on_toggle(ProxyMsg::ToggleShowPassword),
+                checkbox(self.hide_password)
+                    .on_toggle(ProxyMsg::ToggleShowPassword)
+                    .style(style::controls::checkbox),
                 Some("Hide"),
                 iced::widget::tooltip::Position::Top,
             ),
@@ -546,13 +568,16 @@ impl ProxyForm {
         let body = column![
             row![
                 iced::widget::rule::horizontal(1),
-                text("Proxy").size(crate::style::text_size::SECTION),
+                text("Proxy")
+                    .size(crate::style::text_size::SECTION)
+                    .font(style::UI_FONT_SEMIBOLD)
+                    .style(style::title_text),
                 iced::widget::rule::horizontal(1),
             ]
             .spacing(4)
             .align_y(iced::Alignment::Center),
             container(applied_proxy)
-                .style(style::modal_container)
+                .style(style::controls::section_card)
                 .padding(8),
             column![
                 scheme_row,
@@ -748,7 +773,8 @@ impl FetchForm {
 
         let fetch_checkbox = checkbox(self.draft_active)
             .label("Fetch trades for other exchanges")
-            .on_toggle(FetchMsg::ToggleFetchTrades);
+            .on_toggle(FetchMsg::ToggleFetchTrades)
+            .style(style::controls::checkbox);
 
         let mut fetch_section = column![tooltip(
             fetch_checkbox,
@@ -765,7 +791,7 @@ impl FetchForm {
                 FetchMsg::SelectFetchMode,
             ))
             .height(32)
-            .style(style::modal_container)
+            .style(style::controls::section_card)
             .padding(iced::padding::left(8).top(4).bottom(4).right(4))
             .align_y(iced::Alignment::Center)
             .width(iced::Length::Fill);
@@ -782,7 +808,7 @@ impl FetchForm {
                     button(icon_text(style::Icon::Cog, 11))
                         .on_press(FetchMsg::ToggleServerConfig)
                         .style(move |theme, status| {
-                            style::button::transparent(theme, status, self.expanded_server)
+                            style::controls::icon_button(theme, status, self.expanded_server)
                         })
                 ]
                 .align_y(iced::Alignment::Center);
@@ -793,6 +819,7 @@ impl FetchForm {
                         text("URL:"),
                         text_input("http://127.0.0.1:8080", &self.server_url_input)
                             .on_input(FetchMsg::ServerUrlChanged)
+                            .style(style::controls::text_input)
                             .width(180),
                     ]
                     .spacing(8)
@@ -803,10 +830,13 @@ impl FetchForm {
                         text("Auth:"),
                         text_input("(optional)", &self.server_auth_token_input)
                             .on_input(FetchMsg::ServerAuthTokenChanged)
+                            .style(style::controls::text_input)
                             .width(160)
                             .secure(self.hide_token),
                         tooltip(
-                            checkbox(self.hide_token).on_toggle(FetchMsg::ToggleShowToken),
+                            checkbox(self.hide_token)
+                                .on_toggle(FetchMsg::ToggleShowToken)
+                                .style(style::controls::checkbox),
                             Some("Hide"),
                             iced::widget::tooltip::Position::Top,
                         ),
@@ -824,7 +854,7 @@ impl FetchForm {
                 };
 
                 container(column![radio_row, config].spacing(4))
-                    .style(style::modal_container)
+                    .style(style::controls::section_card)
                     .padding(iced::padding::left(8).top(4).bottom(4).right(4))
                     .width(iced::Length::Fill)
             };
@@ -862,14 +892,17 @@ impl FetchForm {
         column![
             row![
                 iced::widget::rule::horizontal(1),
-                text("Historical backfill").size(crate::style::text_size::SECTION),
+                text("Historical backfill")
+                    .size(crate::style::text_size::SECTION)
+                    .font(style::UI_FONT_SEMIBOLD)
+                    .style(style::title_text),
                 iced::widget::rule::horizontal(1),
             ]
             .spacing(4)
             .align_y(iced::Alignment::Center),
             container(fetch_section)
                 .width(iced::Length::Fill)
-                .style(style::modal_container)
+                .style(style::controls::section_card)
                 .padding(8),
             buttons,
         ]
@@ -973,14 +1006,14 @@ fn confirm_row<'a, M: Clone + 'a>(label: &'a str, confirm_msg: M, cancel_msg: M)
                 create_icon_button(
                     style::Icon::Checkmark,
                     12,
-                    |theme, status| style::button::confirm(theme, *status, true),
+                    |theme, status| style::controls::primary_button(theme, *status),
                     Some(confirm_msg),
                 )
                 .height(28),
                 create_icon_button(
                     style::Icon::Close,
                     12,
-                    |theme, status| style::button::cancel(theme, *status, true),
+                    |theme, status| style::controls::danger_button(theme, *status),
                     Some(cancel_msg),
                 )
                 .height(28),
@@ -988,7 +1021,7 @@ fn confirm_row<'a, M: Clone + 'a>(label: &'a str, confirm_msg: M, cancel_msg: M)
             .padding(iced::padding::left(8))
             .align_y(iced::Alignment::Center)
         )
-        .style(style::modal_container)
+        .style(style::controls::section_card)
     ]
     .align_y(iced::Alignment::Center)
     .into()
@@ -1011,7 +1044,12 @@ fn apply_action_row<'a, M: Clone + 'a + 'static>(
     .spacing(8);
 
     if draft_differs {
-        row_buttons = row_buttons.push(button("Apply").on_press(apply_msg).height(28));
+        row_buttons = row_buttons.push(
+            button("Apply")
+                .on_press(apply_msg)
+                .height(28)
+                .style(style::controls::primary_button),
+        );
     }
 
     if has_config {
@@ -1019,7 +1057,7 @@ fn apply_action_row<'a, M: Clone + 'a + 'static>(
             button(style::icon_text(style::Icon::TrashBin, 11))
                 .on_press(clear_msg)
                 .height(28)
-                .style(|theme, status| style::button::modifier(theme, status, false)),
+                .style(|theme, status| style::controls::icon_button(theme, status, false)),
             Some(clear_tooltip),
             iced::widget::tooltip::Position::Top,
         ));
@@ -1032,7 +1070,9 @@ fn apply_action_row<'a, M: Clone + 'a + 'static>(
 fn pending_info<M: Clone + 'static>(is_pending: bool) -> Option<Element<'static, M>> {
     if is_pending {
         Some(tooltip(
-            button("i").style(style::button::info).height(28),
+            button("i")
+                .style(style::controls::standard_button)
+                .height(28),
             Some("Pending changes require a full restart"),
             iced::widget::tooltip::Position::Top,
         ))

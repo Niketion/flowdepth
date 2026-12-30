@@ -1973,6 +1973,7 @@ fn visual_render_settings_page(
     physical_w: u32,
     physical_h: u32,
     scale_factor: f32,
+    category: crate::screen::settings_page::SettingsCategory,
 ) {
     let data_dashboard = WorkspacePreset::FullWorkspace.build_dashboard(None);
     let mut dashboard = crate::layout::dashboard_from_data(data_dashboard, Uuid::new_v4());
@@ -2011,18 +2012,43 @@ fn visual_render_settings_page(
         now_utc: chrono::DateTime::from_timestamp(1_735_689_600, 0),
     });
     let sidebar_view = sidebar.view(None, true).map(crate::Message::Sidebar);
+    let network_config = data::Network {
+        server_url: Some("http://127.0.0.1:8080".to_string()),
+        trade_fetch_mode: data::TradeFetchMode::Server,
+        ..data::Network::default()
+    };
+    let theme_editor = crate::modal::ThemeEditor::new(None);
+    let network_editor = crate::modal::network_editor::NetworkEditor::new(&network_config);
+    let layout_manager = crate::modal::LayoutManager::new();
+    let audio_stream = crate::modal::audio::AudioStream::headless(Some(60.0));
+    let active_layout_name = layout_manager
+        .active_layout_id()
+        .map_or("Workspace", |layout| layout.name.as_str());
+    let layout_count = layout_manager.layouts.len();
+    let pane_count = dashboard.panes.len();
     let settings_state = crate::screen::settings_page::SettingsPageState {
         open: true,
+        category,
         ..Default::default()
     };
+    let network_restart_pending = matches!(
+        category,
+        crate::screen::settings_page::SettingsCategory::MarketDataConnections
+    );
     let settings_view =
         crate::screen::settings_page::view(crate::screen::settings_page::SettingsPageContext {
             state: &settings_state,
             current_theme: theme,
             custom_theme: None,
+            theme_editor: &theme_editor,
+            network_editor: &network_editor,
+            network_config: &network_config,
+            audio_stream: &audio_stream,
+            layout_manager: &layout_manager,
             timezone: data::UserTimezone::Utc,
             ui_scale_factor: data::ScaleFactor::from(1.0_f32),
             sidebar_position: data::sidebar::Position::Left,
+            volume_size_unit: exchange::SizeUnit::Base,
             cache_enabled: true,
             metadata_loading: false,
             metadata_last_update: chrono::DateTime::from_timestamp(1_735_689_600, 0),
@@ -2031,13 +2057,11 @@ fn visual_render_settings_page(
             connected_streams: 12,
             expected_streams: 12,
             offline_reason: None,
-            audio_volume: Some(0.6),
-            active_layout_name: "Full Workspace",
-            layout_count: 3,
-            pane_count: 4,
-            network_proxy_configured: false,
-            network_server_configured: true,
-            network_restart_pending: false,
+            active_layout_name,
+            layout_count,
+            pane_count,
+            network_restart_pending,
+            active_streams: Vec::new(),
         });
     let workspace_row = iced::widget::row![sidebar_view, settings_view]
         .spacing(crate::style::sizing::PANE_GAP)
@@ -2435,17 +2459,33 @@ fn render_m14_2_visual_snapshots() {
     }
 
     let theme = obsidian_theme();
-    visual_render_settings_page(
-        &mut renderer,
-        &theme,
-        &out_dir,
-        "m14_2_settings_page_1920x1080",
-        1920.0,
-        1080.0,
-        1920,
-        1080,
-        1.0,
-    );
+    for (stem, category) in [
+        (
+            "m14_2_settings_page_1920x1080",
+            crate::screen::settings_page::SettingsCategory::General,
+        ),
+        (
+            "m14_2_settings_appearance_1920x1080",
+            crate::screen::settings_page::SettingsCategory::Appearance,
+        ),
+        (
+            "m14_2_settings_network_1920x1080",
+            crate::screen::settings_page::SettingsCategory::MarketDataConnections,
+        ),
+    ] {
+        visual_render_settings_page(
+            &mut renderer,
+            &theme,
+            &out_dir,
+            stem,
+            1920.0,
+            1080.0,
+            1920,
+            1080,
+            1.0,
+            category,
+        );
+    }
     let debug_terminal = crate::debug_terminal::State::new(true);
     let mut debug_view = debug_terminal.view();
     render_visual_element(

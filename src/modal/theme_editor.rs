@@ -1,11 +1,11 @@
 use crate::widget::pick_list;
 use iced::{
-    Alignment, Element,
-    widget::{button, column, container, row, space, text_input::default},
+    Alignment, Element, Length,
+    widget::{button, column, container, row, space, text_input},
 };
 
 use crate::{
-    style::{self, Icon, icon_text},
+    style::{self, Icon, UiTokens, icon_text},
     widget::color_picker::color_picker,
 };
 use palette::Hsva;
@@ -139,13 +139,11 @@ impl ThemeEditor {
         }
     }
 
-    pub fn view(&self, theme: &iced_core::Theme) -> Element<'_, Message> {
+    fn view_content(&self, theme: &iced_core::Theme, show_close: bool) -> Element<'_, Message> {
         let color = self.focused_color(theme);
         let hsva_in = self
             .editing
             .unwrap_or_else(|| data::config::theme::to_hsva(color));
-
-        let close_editor = button(icon_text(Icon::Return, 11)).on_press(Message::CloseRequested);
 
         let is_input_valid = self.hex_input.is_none()
             || self
@@ -154,29 +152,22 @@ impl ThemeEditor {
                 .and_then(data::config::theme::hex_to_color)
                 .is_some();
 
-        let hex_input = iced::widget::text_input(
-            "",
+        let hex_input = text_input(
+            "Hex",
             self.hex_input
                 .clone()
                 .unwrap_or_else(|| data::config::theme::color_to_hex(color)),
         )
         .on_input(Message::HexInput)
-        .width(80)
+        .width(Length::Fixed(88.0))
+        .padding(iced::padding::left(8.0).right(8.0).top(7.0).bottom(7.0))
+        .size(style::text_size::CONTROL)
         .style(move |theme: &iced::Theme, status| {
-            let palette = theme.palette();
-
-            iced::widget::text_input::Style {
-                border: iced::Border {
-                    color: if is_input_valid {
-                        palette.background.strong.color
-                    } else {
-                        palette.danger.base.color
-                    },
-                    width: 1.0,
-                    radius: 2.0.into(),
-                },
-                ..default(theme, status)
+            let mut input_style = style::controls::text_input(theme, status);
+            if !is_input_valid {
+                input_style.border.color = UiTokens::from_theme(theme).destructive;
             }
+            input_style
         });
 
         let focused_field = pick_list(
@@ -185,22 +176,36 @@ impl ThemeEditor {
             Message::ComponentChanged,
         );
 
-        let content = column![
-            row![
-                close_editor,
-                space::horizontal(),
-                row![hex_input, focused_field,].spacing(4),
-            ]
+        let controls = row![hex_input, focused_field]
             .spacing(8)
-            .align_y(Alignment::Center),
-            color_picker(hsva_in, Message::Color),
-        ]
-        .spacing(10);
+            .align_y(Alignment::Center);
 
-        container(content)
-            .width(iced::Length::Fit.max(380))
+        let header = if show_close {
+            let close_editor = button(icon_text(Icon::Return, 11))
+                .on_press(Message::CloseRequested)
+                .style(style::controls::standard_button);
+            row![close_editor, space::horizontal(), controls]
+                .spacing(8)
+                .align_y(Alignment::Center)
+        } else {
+            row![controls].width(Length::Fill)
+        };
+
+        column![header, color_picker(hsva_in, Message::Color)]
+            .spacing(12)
+            .width(Length::Fill)
+            .into()
+    }
+
+    pub fn view(&self, theme: &iced_core::Theme) -> Element<'_, Message> {
+        container(self.view_content(theme, true))
+            .width(Length::Fit.max(380))
             .padding(24)
             .style(style::dashboard_modal)
             .into()
+    }
+
+    pub fn view_embedded(&self, theme: &iced_core::Theme) -> Element<'_, Message> {
+        self.view_content(theme, false)
     }
 }
