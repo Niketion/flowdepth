@@ -1963,6 +1963,109 @@ fn visual_render_gex_state(
     );
 }
 
+fn visual_render_settings_page(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+    stem: &str,
+    logical_w: f32,
+    logical_h: f32,
+    physical_w: u32,
+    physical_h: u32,
+    scale_factor: f32,
+) {
+    let data_dashboard = WorkspacePreset::FullWorkspace.build_dashboard(None);
+    let mut dashboard = crate::layout::dashboard_from_data(data_dashboard, Uuid::new_v4());
+    visual_prime_dashboard(&mut dashboard, logical_w, logical_h);
+    let client = reqwest::Client::new();
+    let handles = AdapterHandles::spawn_venues(&client, std::iter::empty::<Venue>(), None);
+    let (tickers_table, _task) =
+        dashboard::tickers_table::TickersTable::new(handles, data::MarketMetadata::default());
+    let sidebar = dashboard::sidebar::Sidebar {
+        state: data::Sidebar::default(),
+        tickers_table,
+    };
+    let main_window = Window::new(window::Id::unique());
+    let stats = TickerStats {
+        mark_price: Price::from_f64(50_125.0),
+        daily_price_chg: 1.85,
+        daily_volume: Qty::from_f64(2_450_000_000.0),
+    };
+    let health = dashboard.health_summary(main_window.id);
+    let header = shell::header_view(shell::HeaderContext {
+        layout_name: "Full Workspace",
+        active_market: Some((market_info("BTCUSDT"), Some(LinkGroup::A))),
+        ticker_stats: Some(stats),
+        connectivity_phase: ConnectivityPhase::Online,
+        connected_streams: 12,
+        expected_streams: 12,
+    });
+    let status_bar = shell::status_bar_view(shell::StatusBarContext {
+        health,
+        connectivity_phase: ConnectivityPhase::Online,
+        connected_streams: 12,
+        expected_streams: 12,
+        offline_reason: None,
+        debug_terminal_enabled: false,
+        active_venue: Some(Venue::Binance),
+        now_utc: chrono::DateTime::from_timestamp(1_735_689_600, 0),
+    });
+    let sidebar_view = sidebar.view(None, true).map(crate::Message::Sidebar);
+    let settings_state = crate::screen::settings_page::SettingsPageState {
+        open: true,
+        ..Default::default()
+    };
+    let settings_view =
+        crate::screen::settings_page::view(crate::screen::settings_page::SettingsPageContext {
+            state: &settings_state,
+            current_theme: theme,
+            custom_theme: None,
+            timezone: data::UserTimezone::Utc,
+            ui_scale_factor: data::ScaleFactor::from(1.0_f32),
+            sidebar_position: data::sidebar::Position::Left,
+            cache_enabled: true,
+            metadata_loading: false,
+            metadata_last_update: chrono::DateTime::from_timestamp(1_735_689_600, 0),
+            debug_terminal_enabled: false,
+            connectivity_phase: ConnectivityPhase::Online,
+            connected_streams: 12,
+            expected_streams: 12,
+            offline_reason: None,
+            audio_volume: Some(0.6),
+            active_layout_name: "Full Workspace",
+            layout_count: 3,
+            pane_count: 4,
+            network_proxy_configured: false,
+            network_server_configured: true,
+            network_restart_pending: false,
+        });
+    let workspace_row = iced::widget::row![sidebar_view, settings_view]
+        .spacing(crate::style::sizing::PANE_GAP)
+        .padding(crate::style::sizing::PANE_GAP);
+    let mut element: Element<'_, crate::Message> = iced::widget::column![
+        header,
+        container(workspace_row)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .clip(true),
+        status_bar,
+    ]
+    .width(Length::Fixed(logical_w))
+    .height(Length::Fixed(logical_h))
+    .into();
+    render_visual_element(
+        renderer,
+        &mut element,
+        theme,
+        iced::Size::new(logical_w, logical_h),
+        iced::Size::new(physical_w, physical_h),
+        scale_factor,
+        out_dir,
+        stem,
+        iced::mouse::Cursor::Unavailable,
+    );
+}
+
 fn visual_render_full_workspace(
     renderer: &mut iced::Renderer,
     theme: &Theme,
@@ -2010,7 +2113,7 @@ fn visual_render_full_workspace(
         active_venue: Some(Venue::Binance),
         now_utc: chrono::DateTime::from_timestamp(1_735_689_600, 0),
     });
-    let sidebar_view = sidebar.view(None).map(crate::Message::Sidebar);
+    let sidebar_view = sidebar.view(None, false).map(crate::Message::Sidebar);
     let dashboard_view = dashboard
         .view(
             &main_window,
@@ -2332,6 +2435,17 @@ fn render_m14_2_visual_snapshots() {
     }
 
     let theme = obsidian_theme();
+    visual_render_settings_page(
+        &mut renderer,
+        &theme,
+        &out_dir,
+        "m14_2_settings_page_1920x1080",
+        1920.0,
+        1080.0,
+        1920,
+        1080,
+        1.0,
+    );
     let debug_terminal = crate::debug_terminal::State::new(true);
     let mut debug_view = debug_terminal.view();
     render_visual_element(

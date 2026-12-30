@@ -1,4 +1,5 @@
 pub mod dashboard;
+pub mod settings_page;
 pub mod shell;
 
 #[derive(thiserror::Error, Debug, Clone)]

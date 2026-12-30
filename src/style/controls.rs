@@ -660,8 +660,8 @@ pub fn section_card(theme: &Theme) -> container::Style {
 
     container::Style {
         text_color: Some(tokens.text_primary),
-        background: Some(tokens.app_bg.into()),
-        border: outline(radius::MD, tokens.border_subtle),
+        background: Some(tokens.panel_bg.into()),
+        border: outline(radius::MD, tokens.border_default),
         ..Default::default()
     }
 }
@@ -1004,8 +1004,8 @@ mod tests {
         assert_eq!(elevated.border.color, tokens.border_strong);
 
         let section = section_card(&theme);
-        assert_eq!(bg_color(section.background), Some(tokens.app_bg));
-        assert_eq!(section.border.color, tokens.border_subtle);
+        assert_eq!(bg_color(section.background), Some(tokens.panel_bg));
+        assert_eq!(section.border.color, tokens.border_default);
 
         for (tone, background, text_color) in [
             (

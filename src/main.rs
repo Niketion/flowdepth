@@ -298,6 +298,7 @@ enum Message {
     SaveStateRequested(HashMap<window::Id, WindowSpec>),
     GoBack,
     CommandPalette(modal::command_palette::Message),
+    SettingsPage(screen::settings_page::Message),
     DataFolderRequested,
     OpenUrlRequested(Cow<'static, str>),
     ThemeSelected(iced_core::Theme),
@@ -510,6 +511,7 @@ impl Flowsurface {
                 theme_editor: ThemeEditor::new(saved_state.custom_theme),
                 network_editor: NetworkEditor::new(&saved_state.network),
                 debug_terminal: debug_terminal::State::new(saved_state.debug_terminal_enabled),
+                settings_page: screen::settings_page::SettingsPageState::default(),
             },
             settings: app::state::SettingsState {
                 settings: modal::settings::Settings {
@@ -757,6 +759,13 @@ impl Flowsurface {
                     )
                 }
             }
+            Message::SettingsPage(message) => {
+                if matches!(&message, screen::settings_page::Message::Open(_)) {
+                    self.workspace.sidebar.close_overlays();
+                }
+                self.modals.settings_page.update(message);
+                Task::none()
+            }
             Message::CommandPalette(message) => {
                 let (task, action) = {
                     let ctx = command_palette_context(
@@ -861,12 +870,17 @@ impl Flowsurface {
                 self.modals.confirm_dialog = dialog;
                 Task::none()
             }
-            Message::Layouts(message) => app::layout_window::handle_layouts(
-                &self.window,
-                &mut self.workspace,
-                &mut self.notifications,
-                message,
-            ),
+            Message::Layouts(message) => {
+                self.modals
+                    .settings_page
+                    .update(screen::settings_page::Message::Close);
+                app::layout_window::handle_layouts(
+                    &self.window,
+                    &mut self.workspace,
+                    &mut self.notifications,
+                    message,
+                )
+            }
             Message::TemplateImported(result) => app::layout_window::handle_template_imported(
                 &mut self.workspace,
                 &mut self.notifications,
@@ -903,6 +917,7 @@ impl Flowsurface {
             ),
             Message::Sidebar(message) => app::modals::handle_sidebar(
                 &mut self.workspace,
+                &mut self.modals.settings_page,
                 &mut self.modals.network_editor,
                 &self.settings.network_config,
                 &self.market.data_sources,
@@ -1086,10 +1101,11 @@ impl Flowsurface {
         let tickers_table = &self.workspace.sidebar.tickers_table;
 
         let content = if id == self.window.main_window.id {
+            let settings_page_open = self.modals.settings_page.open;
             let sidebar_view = self
                 .workspace
                 .sidebar
-                .view(self.market.audio_stream.volume())
+                .view(self.market.audio_stream.volume(), settings_page_open)
                 .map(Message::Sidebar);
 
             let dashboard_view = dashboard
@@ -1130,6 +1146,44 @@ impl Flowsurface {
                     .into()
             };
 
+            let pane_area: Element<'_, Message> = if settings_page_open {
+                let active_layout_name = self
+                    .workspace
+                    .layout_manager
+                    .active_layout_id()
+                    .map_or("Workspace", |id| id.name.as_str());
+                let layout_count = self.workspace.layout_manager.layouts.len();
+                let pane_count = dashboard.panes.len();
+                screen::settings_page::view(screen::settings_page::SettingsPageContext {
+                    state: &self.modals.settings_page,
+                    current_theme: &self.workspace.theme.0,
+                    custom_theme: self.modals.theme_editor.custom_theme.as_ref(),
+                    timezone: self.settings.settings.timezone,
+                    ui_scale_factor: self.settings.settings.ui_scale_factor,
+                    sidebar_position: sidebar_pos,
+                    cache_enabled: self.workspace.sidebar.cache_enabled(),
+                    metadata_loading: self.workspace.sidebar.is_metadata_loading(),
+                    metadata_last_update: self.workspace.sidebar.last_metadata_update(),
+                    debug_terminal_enabled: self.modals.debug_terminal.enabled(),
+                    connectivity_phase: self.market.market_connectivity.phase(),
+                    connected_streams: self.market.market_connectivity.connected_count(),
+                    expected_streams: self.market.market_connectivity.expected_count(),
+                    offline_reason: self.market.market_connectivity.last_reason(),
+                    audio_volume: self.market.audio_stream.volume(),
+                    active_layout_name,
+                    layout_count,
+                    pane_count,
+                    network_proxy_configured: self.settings.network_config.proxy.is_some(),
+                    network_server_configured: self.settings.network_config.server_url.is_some(),
+                    network_restart_pending: self
+                        .settings
+                        .network_config
+                        .requires_restart_from(&self.settings.running_network_config),
+                })
+            } else {
+                dashboard_view
+            };
+
             let health = dashboard.health_summary(self.window.main_window.id);
             let active_market = health.active_market;
             let ticker_stats = active_market.and_then(|(ticker_info, _)| {
@@ -1154,8 +1208,8 @@ impl Flowsurface {
             });
 
             let workspace_row = match sidebar_pos {
-                sidebar::Position::Left => row![sidebar_view, dashboard_view],
-                sidebar::Position::Right => row![dashboard_view, sidebar_view],
+                sidebar::Position::Left => row![sidebar_view, pane_area],
+                sidebar::Position::Right => row![pane_area, sidebar_view],
             }
             .spacing(style::sizing::PANE_GAP)
             .padding(style::sizing::PANE_GAP);
@@ -1209,14 +1263,23 @@ impl Flowsurface {
                 now_utc: None,
             });
 
-            let base = column![header, workspace_area, status_bar]
+            let base: Element<'_, Message> = column![header, workspace_area, status_bar]
                 .width(Length::Fill)
-                .height(Length::Fill);
+                .height(Length::Fill)
+                .into();
 
-            if let Some(menu) = self.workspace.sidebar.active_menu() {
-                self.view_with_modal(base.into(), dashboard, menu)
+            if settings_page_open {
+                if let Some(dialog) = &self.modals.confirm_dialog {
+                    let dialog_content =
+                        confirm_dialog_container(dialog.clone(), Message::ToggleDialogModal(None));
+                    main_dialog_modal(base, dialog_content, Message::ToggleDialogModal(None))
+                } else {
+                    base
+                }
+            } else if let Some(menu) = self.workspace.sidebar.active_menu() {
+                self.view_with_modal(base, dashboard, menu)
             } else {
-                base.into()
+                base
             }
         } else {
             container(

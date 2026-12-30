@@ -101,6 +101,7 @@ fn rail_item<'a>(control: Element<'a, Message>, is_active: bool) -> Element<'a, 
 #[derive(Debug, Clone)]
 pub enum Message {
     ToggleSidebarMenu(Option<sidebar::Menu>),
+    ToggleSettingsPage,
     AddViewSelected(data::layout::pane::ContentKind),
     SetSidebarPosition(sidebar::Position),
     TickersTable(super::tickers_table::Message),
@@ -112,6 +113,7 @@ pub struct Sidebar {
 }
 
 pub enum Action {
+    ToggleSettingsPage,
     AddViewSelected(data::layout::pane::ContentKind),
     TickerSelected(
         exchange::TickerInfo,
@@ -147,6 +149,10 @@ impl Sidebar {
 
     pub fn update(&mut self, message: Message) -> (Task<Message>, Option<Action>) {
         match message {
+            Message::ToggleSettingsPage => {
+                self.close_overlays();
+                return (Task::none(), Some(Action::ToggleSettingsPage));
+            }
             Message::ToggleSidebarMenu(menu) => {
                 if menu.is_some() {
                     self.tickers_table.is_shown = false;
@@ -197,7 +203,11 @@ impl Sidebar {
         (Task::none(), None)
     }
 
-    pub fn view(&self, audio_volume: Option<f32>) -> Element<'_, Message> {
+    pub fn view(
+        &self,
+        audio_volume: Option<f32>,
+        settings_page_open: bool,
+    ) -> Element<'_, Message> {
         let state = &self.state;
 
         let tooltip_position = if state.position == sidebar::Position::Left {
@@ -208,7 +218,12 @@ impl Sidebar {
 
         let is_table_open = self.tickers_table.is_shown;
 
-        let nav_buttons = self.nav_buttons(is_table_open, audio_volume, tooltip_position);
+        let nav_buttons = self.nav_buttons(
+            is_table_open,
+            audio_volume,
+            tooltip_position,
+            settings_page_open,
+        );
 
         let tickers_table = if is_table_open {
             column![responsive(move |size| self
@@ -253,8 +268,10 @@ impl Sidebar {
         is_table_open: bool,
         audio_volume: Option<f32>,
         tooltip_position: TooltipPosition,
+        settings_page_open: bool,
     ) -> iced::widget::Column<'_, Message> {
-        let settings_active = self.is_menu_active(sidebar::Menu::Settings)
+        let settings_active = settings_page_open
+            || self.is_menu_active(sidebar::Menu::Settings)
             || self.is_menu_active(sidebar::Menu::ThemeEditor);
         let layout_active = self.is_menu_active(sidebar::Menu::Layout);
         let add_view_active = self.is_menu_active(sidebar::Menu::AddView);
@@ -306,7 +323,7 @@ impl Sidebar {
             style::icons::UiIcon::Settings,
             settings_active,
             "Settings",
-            Message::ToggleSidebarMenu(Some(sidebar::Menu::Settings)),
+            Message::ToggleSettingsPage,
             tooltip_position,
         );
 
@@ -323,6 +340,12 @@ impl Sidebar {
         .height(Length::Fill)
         .align_x(Alignment::Center)
         .spacing(spacing::XS + 2.0)
+    }
+
+    pub fn close_overlays(&mut self) {
+        self.set_menu(None);
+        self.tickers_table.is_shown = false;
+        self.tickers_table.expand_ticker_card = None;
     }
 
     pub fn hide_tickers_table(&mut self) -> bool {

@@ -313,6 +313,7 @@ pub(crate) fn handle_network_editor(
 
 pub(crate) fn handle_sidebar(
     workspace: &mut WorkspaceState,
+    settings_page: &mut screen::settings_page::SettingsPageState,
     network_editor: &mut NetworkEditor,
     network_config: &data::Network,
     data_sources: &Arc<DataSources>,
@@ -320,16 +321,43 @@ pub(crate) fn handle_sidebar(
     notifications: &mut Notifications,
     message: crate::screen::dashboard::sidebar::Message,
 ) -> Task<Message> {
+    let close_settings_page = matches!(
+        &message,
+        crate::screen::dashboard::sidebar::Message::TickersTable(
+            crate::screen::dashboard::tickers_table::Message::ToggleTable
+        )
+    ) || matches!(
+        &message,
+        crate::screen::dashboard::sidebar::Message::ToggleSidebarMenu(Some(
+            sidebar::Menu::Layout | sidebar::Menu::AddView
+        ))
+    );
     let (task, action) = workspace.sidebar.update(message);
+    if close_settings_page {
+        settings_page.update(screen::settings_page::Message::Close);
+    }
 
     match action {
+        Some(crate::screen::dashboard::sidebar::Action::ToggleSettingsPage) => {
+            if settings_page.open {
+                settings_page.update(screen::settings_page::Message::Close);
+            } else {
+                settings_page.update(screen::settings_page::Message::Open(None));
+            }
+        }
         Some(crate::screen::dashboard::sidebar::Action::MenuChanged(Some(
             sidebar::Menu::Network,
         ))) => {
             *network_editor = NetworkEditor::new(network_config);
         }
+        Some(crate::screen::dashboard::sidebar::Action::MenuChanged(Some(
+            sidebar::Menu::Layout | sidebar::Menu::AddView,
+        ))) => {
+            settings_page.update(screen::settings_page::Message::Close);
+        }
         Some(crate::screen::dashboard::sidebar::Action::MenuChanged(_)) => {}
         Some(crate::screen::dashboard::sidebar::Action::AddViewSelected(kind)) => {
+            settings_page.update(screen::settings_page::Message::Close);
             let handles = data_sources.exchange.clone();
             let main_window = window_state.main_window.id;
             return workspace
@@ -412,9 +440,14 @@ pub(crate) fn handle_command_palette(
                     event,
                 })
         }
-        CommandAction::OpenMenu(menu) => Task::done(Message::Sidebar(
-            dashboard::sidebar::Message::ToggleSidebarMenu(Some(menu)),
-        )),
+        CommandAction::OpenMenu(menu) => match menu {
+            sidebar::Menu::Settings => Task::done(Message::SettingsPage(
+                screen::settings_page::Message::Open(None),
+            )),
+            menu => Task::done(Message::Sidebar(
+                dashboard::sidebar::Message::ToggleSidebarMenu(Some(menu)),
+            )),
+        },
         CommandAction::ToggleMarkets => {
             Task::done(Message::Sidebar(dashboard::sidebar::Message::TickersTable(
                 dashboard::tickers_table::Message::ToggleTable,

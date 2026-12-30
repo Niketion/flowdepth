@@ -69,6 +69,7 @@ pub(crate) struct ModalState {
     pub(crate) theme_editor: ThemeEditor,
     pub(crate) network_editor: NetworkEditor,
     pub(crate) debug_terminal: debug_terminal::State,
+    pub(crate) settings_page: screen::settings_page::SettingsPageState,
 }
 
 pub(crate) struct SettingsState {
