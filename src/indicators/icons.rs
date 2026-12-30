@@ -19,6 +19,7 @@ pub(super) fn indicator(icon: Icon, size: f32) -> svg::Svg<'static> {
             Icon::Trend => include_bytes!("../../assets/ui/indicators/trend.svg"),
             Icon::Levels => include_bytes!("../../assets/ui/indicators/levels.svg"),
             Icon::Bars => include_bytes!("../../assets/ui/indicators/bars.svg"),
+            Icon::Iceberg => include_bytes!("../../assets/ui/indicators/iceberg.svg"),
         },
         size,
     )

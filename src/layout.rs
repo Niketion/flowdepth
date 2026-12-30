@@ -429,27 +429,45 @@ impl From<&pane::State> for data::Pane {
                 studies,
                 layout,
                 ..
-            } => data::Pane::HeatmapChart {
-                layout: chart.as_ref().map_or(layout.clone(), |c| c.chart_layout()),
-                stream_type: streams,
-                settings: pane.settings.clone(),
-                indicators: indicators.clone(),
-                studies: chart
-                    .as_ref()
-                    .map_or(studies.clone(), |c| c.studies.clone()),
-                link_group: pane.link_group,
-            },
+            } => {
+                let mut settings = pane.settings.clone();
+                if let Some(data::layout::pane::VisualConfig::Heatmap(config)) =
+                    &mut settings.visual_config
+                {
+                    config.iceberg_detector.enabled = indicators
+                        .contains(&data::chart::indicator::HeatmapIndicator::IcebergDetection);
+                }
+                data::Pane::HeatmapChart {
+                    layout: chart.as_ref().map_or(layout.clone(), |c| c.chart_layout()),
+                    stream_type: streams,
+                    settings,
+                    indicators: indicators.clone(),
+                    studies: chart
+                        .as_ref()
+                        .map_or(studies.clone(), |c| c.studies.clone()),
+                    link_group: pane.link_group,
+                }
+            }
             pane::Content::ShaderHeatmap {
                 indicators,
                 studies,
                 ..
-            } => data::Pane::ShaderHeatmap {
-                stream_type: streams,
-                studies: studies.clone(),
-                indicators: indicators.clone(),
-                settings: pane.settings.clone(),
-                link_group: pane.link_group,
-            },
+            } => {
+                let mut settings = pane.settings.clone();
+                if let Some(data::layout::pane::VisualConfig::Heatmap(config)) =
+                    &mut settings.visual_config
+                {
+                    config.iceberg_detector.enabled = indicators
+                        .contains(&data::chart::indicator::HeatmapIndicator::IcebergDetection);
+                }
+                data::Pane::ShaderHeatmap {
+                    stream_type: streams,
+                    studies: studies.clone(),
+                    indicators: indicators.clone(),
+                    settings,
+                    link_group: pane.link_group,
+                }
+            }
             pane::Content::Kline {
                 chart,
                 indicators,
@@ -542,10 +560,16 @@ pub fn configuration(pane: data::Pane) -> Configuration<pane::State> {
         data::Pane::ShaderHeatmap {
             stream_type,
             settings,
-            indicators,
+            mut indicators,
             studies,
             link_group,
         } => {
+            if let Some(data::layout::pane::VisualConfig::Heatmap(config)) = &settings.visual_config
+                && config.iceberg_detector.enabled
+                && !indicators.contains(&data::chart::indicator::HeatmapIndicator::IcebergDetection)
+            {
+                indicators.push(data::chart::indicator::HeatmapIndicator::IcebergDetection);
+            }
             let content = pane::Content::ShaderHeatmap {
                 chart: None,
                 indicators: indicators.clone(),
@@ -564,9 +588,15 @@ pub fn configuration(pane: data::Pane) -> Configuration<pane::State> {
             studies,
             stream_type,
             settings,
-            indicators,
+            mut indicators,
             link_group,
         } => {
+            if let Some(data::layout::pane::VisualConfig::Heatmap(config)) = &settings.visual_config
+                && config.iceberg_detector.enabled
+                && !indicators.contains(&data::chart::indicator::HeatmapIndicator::IcebergDetection)
+            {
+                indicators.push(data::chart::indicator::HeatmapIndicator::IcebergDetection);
+            }
             let content = pane::Content::Heatmap {
                 chart: None,
                 indicators: indicators.clone(),

@@ -1,7 +1,7 @@
 use crate::{screen::dashboard::pane::Content, widget::column_drag::DragEvent};
 use data::chart::indicator::{
-    Indicator, KlineIndicator, UiIndicator,
-    catalog::{Definition, Editor},
+    HeatmapIndicator, Indicator, IndicatorPlacement, KlineIndicator, UiIndicator,
+    catalog::{Editor, Group, Icon},
 };
 use exchange::adapter::MarketKind;
 
@@ -93,14 +93,51 @@ impl State {
             .or_else(|| available.first().copied())
     }
 }
-pub fn definition(indicator: UiIndicator) -> &'static Definition {
+#[derive(Debug, Clone, Copy)]
+pub struct IndicatorMeta {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub group: Group,
+    pub icon: Icon,
+    pub editor: Editor,
+    pub placement: IndicatorPlacement,
+}
+pub fn meta(indicator: UiIndicator) -> IndicatorMeta {
     match indicator {
-        UiIndicator::Kline(kind) => kind.definition(),
-        UiIndicator::Heatmap(_) => KlineIndicator::Volume.definition(),
+        UiIndicator::Kline(kind) => {
+            let definition = kind.definition();
+            IndicatorMeta {
+                name: definition.name,
+                description: definition.description,
+                group: definition.group,
+                icon: definition.icon,
+                editor: definition.editor,
+                placement: definition.placement,
+            }
+        }
+        UiIndicator::Heatmap(HeatmapIndicator::Volume) => {
+            let definition = KlineIndicator::Volume.definition();
+            IndicatorMeta {
+                name: definition.name,
+                description: definition.description,
+                group: definition.group,
+                icon: definition.icon,
+                editor: definition.editor,
+                placement: definition.placement,
+            }
+        }
+        UiIndicator::Heatmap(HeatmapIndicator::IcebergDetection) => IndicatorMeta {
+            name: "Iceberg Detection",
+            description: "Detects possible iceberg or replenishment activity on Binance Linear using raw trades and repeated L2 orderbook refills. Disabled by default.",
+            group: Group::OrderFlow,
+            icon: Icon::Iceberg,
+            editor: Editor::Iceberg,
+            placement: IndicatorPlacement::Overlay,
+        },
     }
 }
 pub fn has_advanced(indicator: UiIndicator) -> bool {
-    matches!(definition(indicator).editor, Editor::Bubbles | Editor::Gex)
+    matches!(meta(indicator).editor, Editor::Bubbles | Editor::Gex)
 }
 pub fn available(content: &Content, market: MarketKind) -> Vec<UiIndicator> {
     let candidates: Vec<_> = match content {
@@ -109,9 +146,13 @@ pub fn available(content: &Content, market: MarketKind) -> Vec<UiIndicator> {
             .copied()
             .map(UiIndicator::from)
             .collect(),
-        Content::Heatmap { .. } | Content::ShaderHeatmap { .. } => vec![UiIndicator::Heatmap(
-            data::chart::indicator::HeatmapIndicator::Volume,
-        )],
+        Content::Heatmap { .. } | Content::ShaderHeatmap { .. } => {
+            HeatmapIndicator::for_market(market)
+                .iter()
+                .copied()
+                .map(UiIndicator::from)
+                .collect()
+        }
         _ => vec![],
     };
     candidates
@@ -131,7 +172,7 @@ pub fn active(content: &Content) -> Vec<UiIndicator> {
     }
 }
 pub fn matches_query(indicator: UiIndicator, query: &str) -> bool {
-    let entry = definition(indicator);
+    let entry = meta(indicator);
     let haystack = format!(
         "{} {} {}",
         entry.name,

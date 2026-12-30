@@ -60,7 +60,44 @@ pub(super) fn sanitize_state(state: &mut State, warnings: &mut Vec<String>) {
             .map(|layout| layout.name.clone());
     }
 
+    for layout in &mut state.layout_manager.layouts {
+        migrate_legacy_heatmap_iceberg_indicator(&mut layout.dashboard.pane);
+        for (pane, _) in &mut layout.dashboard.popout {
+            migrate_legacy_heatmap_iceberg_indicator(pane);
+        }
+    }
+
     sanitize_main_window(state, warnings);
+}
+
+pub fn migrate_legacy_heatmap_iceberg_indicator(pane: &mut crate::layout::pane::Pane) {
+    use crate::chart::indicator::HeatmapIndicator;
+    use crate::layout::pane::{Pane, VisualConfig};
+
+    match pane {
+        Pane::Split { a, b, .. } => {
+            migrate_legacy_heatmap_iceberg_indicator(a);
+            migrate_legacy_heatmap_iceberg_indicator(b);
+        }
+        Pane::HeatmapChart {
+            indicators,
+            settings,
+            ..
+        }
+        | Pane::ShaderHeatmap {
+            indicators,
+            settings,
+            ..
+        } => {
+            if let Some(VisualConfig::Heatmap(config)) = &settings.visual_config
+                && config.iceberg_detector.enabled
+                && !indicators.contains(&HeatmapIndicator::IcebergDetection)
+            {
+                indicators.push(HeatmapIndicator::IcebergDetection);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn sanitize_main_window(state: &mut State, warnings: &mut Vec<String>) {
@@ -234,11 +271,29 @@ pub(super) fn sanitize_pane(value: &mut serde_json::Value, warnings: &mut Vec<St
             {
                 sanitize_vec_tagged_enum(
                     pane.get_mut("indicators"),
-                    &["Volume"],
+                    &["Volume", "IcebergDetection"],
                     warnings,
                     "heatmap indicator",
                 );
                 sanitize_streams(pane.get_mut("stream_type"), warnings);
+                let legacy_iceberg_enabled = pane
+                    .get("settings")
+                    .and_then(|settings| settings.get("visual_config"))
+                    .and_then(|config| config.get("Heatmap"))
+                    .and_then(|heatmap| heatmap.get("iceberg_detector"))
+                    .and_then(|detector| detector.get("enabled"))
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                if legacy_iceberg_enabled
+                    && let Some(indicators) = pane
+                        .get_mut("indicators")
+                        .and_then(serde_json::Value::as_array_mut)
+                    && !indicators
+                        .iter()
+                        .any(|entry| entry.as_str() == Some("IcebergDetection"))
+                {
+                    indicators.push(serde_json::json!("IcebergDetection"));
+                }
                 sanitize_settings(
                     pane.entry("settings")
                         .or_insert_with(|| serde_json::json!({})),

@@ -176,6 +176,216 @@ fn synthetic_pane() -> pane::State {
     ));
     state
 }
+fn iceberg_ticker() -> exchange::TickerInfo {
+    exchange::TickerInfo::new(
+        exchange::Ticker::new("BTCUSDT", exchange::adapter::Exchange::BinanceLinear),
+        0.01,
+        0.001,
+        None,
+    )
+}
+fn iceberg_config() -> data::chart::heatmap::Config {
+    data::chart::heatmap::Config {
+        iceberg_detector: data::orderflow::iceberg::IcebergDetectorConfig {
+            enabled: true,
+            minimum_score: 88,
+            minimum_refill_count: 7,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+fn heatmap_state(
+    kind: data::layout::pane::ContentKind,
+    indicators: &[data::chart::indicator::HeatmapIndicator],
+    config: data::chart::heatmap::Config,
+) -> pane::State {
+    use crate::chart::heatmap::HeatmapChart;
+    use crate::widget::chart::heatmap::HeatmapShader;
+    use data::chart::{Basis, ViewConfig};
+    use exchange::unit::PriceStep;
+
+    let ticker = iceberg_ticker();
+    let step = PriceStep { units: 1 };
+    let basis = Basis::Time(exchange::Timeframe::M1);
+    let content = match kind {
+        data::layout::pane::ContentKind::HeatmapChart => pane::Content::Heatmap {
+            chart: Some(Box::new(HeatmapChart::new(
+                ViewConfig::default(),
+                basis,
+                step,
+                indicators,
+                ticker,
+                Some(config),
+                Vec::new(),
+            ))),
+            indicators: indicators.to_vec(),
+            layout: ViewConfig::default(),
+            studies: Vec::new(),
+        },
+        data::layout::pane::ContentKind::ShaderHeatmap => pane::Content::ShaderHeatmap {
+            chart: Some(Box::new(HeatmapShader::new(
+                basis,
+                step,
+                ticker,
+                Vec::new(),
+                indicators.to_vec(),
+                Some(config),
+            ))),
+            indicators: indicators.to_vec(),
+            studies: Vec::new(),
+        },
+        _ => unreachable!("heatmap kind expected"),
+    };
+    pane::State::from_config(
+        content,
+        Vec::new(),
+        data::layout::pane::Settings::default(),
+        None,
+    )
+}
+
+#[test]
+fn iceberg_indicator_is_linear_perps_only_and_toggles_via_indicator_manager() {
+    use super::model::{active, available};
+    use crate::screen::dashboard::pane::Event;
+    use data::chart::indicator::{HeatmapIndicator, UiIndicator};
+    use data::layout::pane::ContentKind;
+    use exchange::adapter::MarketKind;
+
+    let iceberg = UiIndicator::Heatmap(HeatmapIndicator::IcebergDetection);
+    for kind in [ContentKind::HeatmapChart, ContentKind::ShaderHeatmap] {
+        let mut state = pane::State::default();
+        let _ = state.set_content_and_streams(vec![iceberg_ticker()], kind);
+        assert!(available(&state.content, MarketKind::LinearPerps).contains(&iceberg));
+        assert!(!available(&state.content, MarketKind::Spot).contains(&iceberg));
+        assert!(!available(&state.content, MarketKind::InversePerps).contains(&iceberg));
+        assert!(!state.content.indicator_enabled(iceberg));
+        assert!(!active(&state.content).contains(&iceberg));
+
+        let _ = state.update(Event::IndicatorMenu(Action::Enable {
+            indicator: iceberg,
+            enabled: true,
+        }));
+        assert!(state.content.indicator_enabled(iceberg));
+        assert!(active(&state.content).contains(&iceberg));
+        match &state.content {
+            pane::Content::Heatmap {
+                chart: Some(chart), ..
+            } => assert!(chart.visual_config().iceberg_detector.enabled),
+            pane::Content::ShaderHeatmap {
+                chart: Some(chart), ..
+            } => assert!(chart.visual_config().iceberg_detector.enabled),
+            _ => panic!("heatmap chart missing for {kind:?}"),
+        }
+
+        let _ = state.update(Event::IndicatorMenu(Action::Enable {
+            indicator: iceberg,
+            enabled: false,
+        }));
+        assert!(!state.content.indicator_enabled(iceberg));
+        assert!(!active(&state.content).contains(&iceberg));
+        match &state.content {
+            pane::Content::Heatmap {
+                chart: Some(chart), ..
+            } => assert!(!chart.visual_config().iceberg_detector.enabled),
+            pane::Content::ShaderHeatmap {
+                chart: Some(chart), ..
+            } => assert!(!chart.visual_config().iceberg_detector.enabled),
+            _ => panic!("heatmap chart missing for {kind:?}"),
+        }
+    }
+}
+
+#[test]
+fn iceberg_requirements_follow_indicator_activation() {
+    use crate::screen::dashboard::Dashboard;
+    use crate::window;
+    use data::chart::indicator::HeatmapIndicator;
+    use data::layout::pane::ContentKind;
+
+    for kind in [ContentKind::HeatmapChart, ContentKind::ShaderHeatmap] {
+        let disabled = heatmap_state(kind, &[HeatmapIndicator::Volume], iceberg_config());
+        let dashboard = Dashboard::from_config(
+            pane_grid::Configuration::Pane(disabled),
+            Vec::new(),
+            uuid::Uuid::new_v4(),
+        );
+        assert!(
+            dashboard
+                .iceberg_requirements(window::Id::unique())
+                .is_empty(),
+            "{kind:?} must not request detector work while disabled"
+        );
+
+        let enabled = heatmap_state(
+            kind,
+            &[HeatmapIndicator::Volume, HeatmapIndicator::IcebergDetection],
+            iceberg_config(),
+        );
+        let dashboard = Dashboard::from_config(
+            pane_grid::Configuration::Pane(enabled),
+            Vec::new(),
+            uuid::Uuid::new_v4(),
+        );
+        let requirements = dashboard.iceberg_requirements(window::Id::unique());
+        assert_eq!(requirements.len(), 1, "{kind:?}");
+        let (_, detector) = &requirements[0];
+        assert!(detector.enabled);
+        assert_eq!(detector.minimum_score, 88);
+        assert_eq!(detector.minimum_refill_count, 7);
+    }
+}
+
+#[test]
+fn heatmap_settings_cannot_override_indicator_activation() {
+    use crate::chart::heatmap::HeatmapChart;
+    use crate::widget::chart::heatmap::HeatmapShader;
+    use data::chart::indicator::HeatmapIndicator;
+    use data::chart::{Basis, ViewConfig};
+    use exchange::unit::PriceStep;
+
+    let ticker = iceberg_ticker();
+    let step = PriceStep { units: 1 };
+    let basis = Basis::Time(exchange::Timeframe::M1);
+    let mut disabled_settings = iceberg_config();
+    disabled_settings.iceberg_detector.enabled = false;
+    let mut chart = HeatmapChart::new(
+        ViewConfig::default(),
+        basis,
+        step,
+        &[HeatmapIndicator::Volume, HeatmapIndicator::IcebergDetection],
+        ticker,
+        Some(disabled_settings),
+        Vec::new(),
+    );
+    assert!(chart.visual_config().iceberg_detector.enabled);
+    chart.set_visual_config(disabled_settings);
+    assert!(chart.visual_config().iceberg_detector.enabled);
+    chart.toggle_indicator(HeatmapIndicator::IcebergDetection);
+    assert!(!chart.visual_config().iceberg_detector.enabled);
+    chart.set_visual_config(iceberg_config());
+    assert!(!chart.visual_config().iceberg_detector.enabled);
+    assert_eq!(chart.visual_config().iceberg_detector.minimum_score, 88);
+
+    let mut shader = HeatmapShader::new(
+        basis,
+        step,
+        ticker,
+        Vec::new(),
+        vec![HeatmapIndicator::Volume, HeatmapIndicator::IcebergDetection],
+        Some(disabled_settings),
+    );
+    assert!(shader.visual_config().iceberg_detector.enabled);
+    shader.set_visual_config(disabled_settings);
+    assert!(shader.visual_config().iceberg_detector.enabled);
+    shader.toggle_indicator(HeatmapIndicator::IcebergDetection);
+    assert!(!shader.visual_config().iceberg_detector.enabled);
+    shader.set_visual_config(iceberg_config());
+    assert!(!shader.visual_config().iceberg_detector.enabled);
+    assert_eq!(shader.visual_config().iceberg_detector.minimum_score, 88);
+}
+
 fn assert_inside(bounds: iced::Rectangle, size: Size, name: &str) {
     assert!(
         bounds.x >= -0.1

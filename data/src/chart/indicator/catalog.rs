@@ -29,6 +29,7 @@ pub enum Icon {
     Trend,
     Levels,
     Bars,
+    Iceberg,
 }
 #[derive(Debug, Clone, Copy)]
 pub enum Runtime {
@@ -49,6 +50,7 @@ pub enum Editor {
     Bubbles,
     Vwap,
     Gex,
+    Iceberg,
 }
 #[derive(Debug, Clone, Copy)]
 pub struct Definition {

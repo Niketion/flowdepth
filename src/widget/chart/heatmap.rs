@@ -121,6 +121,8 @@ impl HeatmapShader {
         let (basis, timeframe) = data::chart::heatmap::normalize_basis(basis, ticker_info);
         let depth_history = HistoricalDepth::new(ticker_info.min_qty, step, timeframe);
         let trades = TimeSeries::<HeatmapDataPoint>::new(timeframe, step);
+        let mut config = config.unwrap_or_default();
+        config.iceberg_detector.enabled = indicators.contains(&HeatmapIndicator::IcebergDetection);
 
         let qty_scale: f32 = match exchange::unit::qty::volume_size_unit() {
             exchange::SizeUnit::Base => {
@@ -156,7 +158,7 @@ impl HeatmapShader {
             rebuild_policy: view::RebuildPolicy::Idle,
             indicators,
             anchor: view::Anchor::default(),
-            config: config.unwrap_or_default(),
+            config,
             studies,
             study_configurator: study::Configurator::new(),
             iceberg_events: std::collections::VecDeque::new(),
@@ -614,7 +616,10 @@ impl HeatmapShader {
         self.try_rebuild_instances();
     }
 
-    pub fn set_visual_config(&mut self, config: data::chart::heatmap::Config) {
+    pub fn set_visual_config(&mut self, mut config: data::chart::heatmap::Config) {
+        config.iceberg_detector.enabled = self
+            .indicators
+            .contains(&HeatmapIndicator::IcebergDetection);
         if self.config == config {
             return;
         }
@@ -664,8 +669,16 @@ impl HeatmapShader {
             self.indicators.push(indicator);
         }
 
+        self.config.iceberg_detector.enabled = self
+            .indicators
+            .contains(&HeatmapIndicator::IcebergDetection);
+        if !self.config.iceberg_detector.enabled {
+            self.iceberg_events.clear();
+        }
+
         self.canvas_invalidation.mark_overlay_tooltip();
         self.canvas_invalidation.mark_overlay_scale_labels();
+        self.canvas_invalidation.apply(&self.canvas_caches);
         self.try_rebuild_instances();
     }
 

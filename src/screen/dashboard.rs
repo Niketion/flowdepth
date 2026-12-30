@@ -1369,25 +1369,38 @@ impl Dashboard {
         self.iter_all_panes(main_window)
             .filter_map(|(_, _, pane_state)| match &pane_state.content {
                 pane::Content::Heatmap {
-                    chart: Some(chart), ..
-                } => {
-                    let config = chart.visual_config().iceberg_detector;
-                    config.enabled.then(|| (chart.detector_key(), config))
-                }
+                    chart: Some(chart),
+                    indicators,
+                    ..
+                } => indicators
+                    .contains(&data::chart::indicator::HeatmapIndicator::IcebergDetection)
+                    .then(|| {
+                        (
+                            chart.detector_key(),
+                            data::orderflow::iceberg::IcebergDetectorConfig {
+                                enabled: true,
+                                ..chart.visual_config().iceberg_detector
+                            },
+                        )
+                    }),
                 pane::Content::ShaderHeatmap {
-                    chart: Some(chart), ..
-                } => {
-                    let config = chart.visual_config().iceberg_detector;
-                    config.enabled.then(|| {
+                    chart: Some(chart),
+                    indicators,
+                    ..
+                } => indicators
+                    .contains(&data::chart::indicator::HeatmapIndicator::IcebergDetection)
+                    .then(|| {
                         (
                             crate::connector::iceberg::DetectorKey {
                                 ticker_info: chart.ticker_info,
                                 tick_size: chart.tick_size(),
                             },
-                            config,
+                            data::orderflow::iceberg::IcebergDetectorConfig {
+                                enabled: true,
+                                ..chart.visual_config().iceberg_detector
+                            },
                         )
-                    })
-                }
+                    }),
                 _ => None,
             })
             .collect()

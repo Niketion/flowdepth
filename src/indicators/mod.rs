@@ -10,7 +10,7 @@ use crate::{
     widget::column_drag,
 };
 use data::chart::indicator::{
-    UiIndicator,
+    IndicatorPlacement, UiIndicator,
     catalog::{Group, Icon},
 };
 use iced::{
@@ -21,7 +21,7 @@ use iced::{
     },
 };
 pub use model::{Action, State};
-use model::{Filter, active, available, definition, has_advanced, matching};
+use model::{Filter, active, available, has_advanced, matching, meta};
 
 fn message(pane: pane_grid::Pane, action: Action) -> Message {
     Message::PaneEvent(pane, pane::Event::IndicatorMenu(action))
@@ -326,12 +326,12 @@ fn listing<'a>(
         let panels: Vec<_> = matches
             .iter()
             .copied()
-            .filter(|id| !definition(*id).kind.is_overlay())
+            .filter(|id| meta(*id).placement != IndicatorPlacement::Overlay)
             .collect();
         let overlays: Vec<_> = matches
             .iter()
             .copied()
-            .filter(|id| definition(*id).kind.is_overlay())
+            .filter(|id| meta(*id).placement == IndicatorPlacement::Overlay)
             .collect();
         let can_reorder = menu.can_reorder() && panels.len() > 1;
         if !panels.is_empty() {
@@ -386,7 +386,7 @@ fn listing<'a>(
             let entries: Vec<_> = matches
                 .iter()
                 .copied()
-                .filter(|id| definition(*id).group == group)
+                .filter(|id| meta(*id).group == group)
                 .collect();
             if entries.is_empty() {
                 continue;
@@ -437,7 +437,7 @@ fn indicator_row<'a>(
     focused: bool,
     draggable: bool,
 ) -> Element<'a, Message> {
-    let entry = definition(indicator);
+    let entry = meta(indicator);
     let icon = icons::indicator(entry.icon, 16.0).style(move |theme: &iced::Theme, _| {
         let tokens = style::UiTokens::from_theme(theme);
         iced::widget::svg::Style {
@@ -531,8 +531,8 @@ fn detail<'a>(
         .style(panel_style)
         .into();
     };
-    let entry = definition(indicator);
-    let placement = if entry.kind.is_overlay() {
+    let entry = meta(indicator);
+    let placement = if entry.placement == IndicatorPlacement::Overlay {
         "On price chart"
     } else {
         "Separate panel"
@@ -606,6 +606,22 @@ fn detail<'a>(
             state,
             chart.visual_config(),
             chart.volume_bubble_qty_scale(),
+        ),
+        pane::Content::Heatmap {
+            chart: Some(chart), ..
+        } => editors::view_heatmap(
+            entry.editor,
+            pane,
+            chart.visual_config(),
+            state.stream_pair().map(|ti| ti.exchange()),
+        ),
+        pane::Content::ShaderHeatmap {
+            chart: Some(chart), ..
+        } => editors::view_heatmap(
+            entry.editor,
+            pane,
+            chart.visual_config(),
+            state.stream_pair().map(|ti| ti.exchange()),
         ),
         _ => text("This indicator has no additional settings.")
             .size(style::text_size::BODY)

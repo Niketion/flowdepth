@@ -121,6 +121,7 @@ impl PlotConstants for HeatmapChart {
 enum IndicatorData {
     #[default]
     Volume,
+    IcebergDetection,
 }
 
 /// Time-and-price heatmap backed by historical depth runs and trade bubbles.
@@ -172,8 +173,12 @@ impl HeatmapChart {
         for &indicator in enabled_indicators {
             indicators[indicator] = Some(match indicator {
                 HeatmapIndicator::Volume => IndicatorData::Volume,
+                HeatmapIndicator::IcebergDetection => IndicatorData::IcebergDetection,
             });
         }
+        let mut visual_config = config.unwrap_or_default();
+        visual_config.iceberg_detector.enabled =
+            enabled_indicators.contains(&HeatmapIndicator::IcebergDetection);
 
         let heatmap = HistoricalDepth::new(ticker_info.min_qty, step, timeframe);
 
@@ -198,7 +203,7 @@ impl HeatmapChart {
             pause_dropped_snapshots: 0,
             heatmap,
             trades: TimeSeries::<HeatmapDataPoint>::new(timeframe, step),
-            visual_config: config.unwrap_or_default(),
+            visual_config,
             study_configurator: study::Configurator::new(),
             studies,
             last_tick: Instant::now(),
@@ -239,7 +244,9 @@ impl HeatmapChart {
         }
     }
 
-    pub fn set_visual_config(&mut self, visual_config: Config) {
+    pub fn set_visual_config(&mut self, mut visual_config: Config) {
+        visual_config.iceberg_detector.enabled =
+            self.indicators[HeatmapIndicator::IcebergDetection].is_some();
         self.visual_config = visual_config;
         self.invalidate(Some(Instant::now()));
     }
@@ -330,8 +337,18 @@ impl HeatmapChart {
         } else {
             let data = match indicator {
                 HeatmapIndicator::Volume => IndicatorData::Volume,
+                HeatmapIndicator::IcebergDetection => IndicatorData::IcebergDetection,
             };
             self.indicators[indicator] = Some(data);
+        }
+
+        self.visual_config.iceberg_detector.enabled =
+            self.indicators[HeatmapIndicator::IcebergDetection].is_some();
+        if indicator == HeatmapIndicator::IcebergDetection
+            && !self.visual_config.iceberg_detector.enabled
+        {
+            self.iceberg_events.clear();
+            self.invalidate(None);
         }
     }
 

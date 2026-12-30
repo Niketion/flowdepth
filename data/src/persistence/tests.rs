@@ -705,6 +705,120 @@ fn nearby_negative_main_window_position_is_preserved() {
 }
 
 #[test]
+fn legacy_heatmap_iceberg_detector_migrates_indicator_and_preserves_settings() {
+    let path = temp_state_path("saved-state.json");
+    let value = serde_json::json!({
+        "saved_state_version": CURRENT_SAVED_STATE_VERSION,
+        "layout_manager": {
+            "layouts": [{
+                "name": "Default",
+                "dashboard": {
+                    "pane": {
+                        "HeatmapChart": {
+                            "layout": { "splits": [], "autoscale": null },
+                            "studies": [],
+                            "stream_type": [],
+                            "settings": {
+                                "visual_config": {
+                                    "Heatmap": {
+                                        "iceberg_detector": {
+                                            "enabled": true,
+                                            "minimum_score": 88,
+                                            "minimum_refill_count": 7,
+                                            "reorder_window_ms": 320,
+                                            "minimum_refill_ratio": 0.85,
+                                            "retention_seconds": 450
+                                        }
+                                    }
+                                }
+                            },
+                            "indicators": ["Volume"],
+                            "link_group": null
+                        }
+                    },
+                    "popout": [[
+                        {
+                            "ShaderHeatmap": {
+                                "studies": [],
+                                "stream_type": [],
+                                "settings": {
+                                    "visual_config": {
+                                        "Heatmap": {
+                                            "iceberg_detector": {
+                                                "enabled": true,
+                                                "minimum_score": 91,
+                                                "minimum_refill_count": 5
+                                            }
+                                        }
+                                    }
+                                },
+                                "indicators": ["Volume"],
+                                "link_group": null
+                            }
+                        },
+                        { "width": 800.0, "height": 600.0, "pos_x": 0.0, "pos_y": 0.0 }
+                    ]]
+                }
+            }],
+            "active_layout": "Default"
+        }
+    });
+    std::fs::write(&path, serde_json::to_string(&value).unwrap()).unwrap();
+
+    let StateLoadOutcome::Loaded(state) = load_saved_state_from_path(&path) else {
+        panic!("expected loaded state");
+    };
+    let dashboard = &state.layout_manager.layouts[0].dashboard;
+    let crate::Pane::HeatmapChart {
+        indicators,
+        settings,
+        ..
+    } = &dashboard.pane
+    else {
+        panic!("expected HeatmapChart pane");
+    };
+    assert_eq!(
+        indicators,
+        &vec![
+            crate::chart::indicator::HeatmapIndicator::Volume,
+            crate::chart::indicator::HeatmapIndicator::IcebergDetection
+        ]
+    );
+    let config = settings
+        .visual_config
+        .as_ref()
+        .and_then(crate::layout::pane::VisualConfig::heatmap)
+        .expect("heatmap config preserved");
+    assert!(config.iceberg_detector.enabled);
+    assert_eq!(config.iceberg_detector.minimum_score, 88);
+    assert_eq!(config.iceberg_detector.minimum_refill_count, 7);
+    assert_eq!(config.iceberg_detector.reorder_window_ms, 320);
+    assert_eq!(config.iceberg_detector.minimum_refill_ratio, 0.85);
+    assert_eq!(config.iceberg_detector.retention_seconds, 450);
+
+    let crate::Pane::ShaderHeatmap {
+        indicators,
+        settings,
+        ..
+    } = &dashboard.popout[0].0
+    else {
+        panic!("expected ShaderHeatmap popout pane");
+    };
+    assert!(
+        indicators.contains(&crate::chart::indicator::HeatmapIndicator::IcebergDetection),
+        "popout pane must also migrate"
+    );
+    let config = settings
+        .visual_config
+        .as_ref()
+        .and_then(crate::layout::pane::VisualConfig::heatmap)
+        .expect("popout heatmap config preserved");
+    assert!(config.iceberg_detector.enabled);
+    assert_eq!(config.iceberg_detector.minimum_score, 91);
+    assert_eq!(config.iceberg_detector.minimum_refill_count, 5);
+}
+
+#[test]
 fn invalid_json_is_corrupt_and_backed_up_without_overwrite() {
     let path = temp_state_path("saved-state.json");
     std::fs::write(&path, "{ not json").unwrap();

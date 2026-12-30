@@ -89,30 +89,39 @@ impl Display for KlineIndicator {
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize, Eq, Enum)]
 pub enum HeatmapIndicator {
     Volume,
+    IcebergDetection,
 }
 
 impl Indicator for HeatmapIndicator {
     fn for_market(market: MarketKind) -> &'static [Self] {
         match market {
-            MarketKind::Spot => &Self::FOR_SPOT,
-            MarketKind::LinearPerps | MarketKind::InversePerps => &Self::FOR_PERPS,
+            MarketKind::LinearPerps => &Self::FOR_PERPS,
+            MarketKind::Spot | MarketKind::InversePerps => &Self::FOR_SPOT,
         }
     }
 }
 
 impl HeatmapIndicator {
+    pub const ALL: [Self; 2] = [Self::Volume, Self::IcebergDetection];
+
     // Indicator togglers on UI menus depend on these arrays.
     // Every variant needs to be in either SPOT, PERPS or both.
     /// Indicators that can be used with spot market tickers
     const FOR_SPOT: [HeatmapIndicator; 1] = [HeatmapIndicator::Volume];
     /// Indicators that can be used with perpetual swap market tickers
-    const FOR_PERPS: [HeatmapIndicator; 1] = [HeatmapIndicator::Volume];
+    const FOR_PERPS: [HeatmapIndicator; 2] =
+        [HeatmapIndicator::Volume, HeatmapIndicator::IcebergDetection];
+
+    pub fn is_overlay(self) -> bool {
+        matches!(self, Self::IcebergDetection)
+    }
 }
 
 impl Display for HeatmapIndicator {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             HeatmapIndicator::Volume => write!(f, "Volume"),
+            HeatmapIndicator::IcebergDetection => write!(f, "Iceberg Detection"),
         }
     }
 }
