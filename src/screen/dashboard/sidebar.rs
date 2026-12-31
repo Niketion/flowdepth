@@ -3,7 +3,6 @@ use crate::{
     TooltipPosition,
     layout::SavedState,
     style::{self, UiTokens, radius, sizing, spacing},
-    widget::tooltip,
 };
 use data::sidebar;
 
@@ -46,6 +45,7 @@ fn rail_button<'a>(
     tooltip_label: &'a str,
     message: Message,
     tooltip_position: TooltipPosition,
+    suppressed: bool,
 ) -> Element<'a, Message> {
     let button = button(rail_tile(icon, is_active))
         .width(Length::Fixed(RAIL_BUTTON_SIZE))
@@ -54,7 +54,13 @@ fn rail_button<'a>(
         .style(move |theme, status| style::controls::nav_item_button(theme, status, is_active))
         .on_press(message);
 
-    tooltip(button, Some(tooltip_label), tooltip_position)
+    crate::widget::tooltip_suppressed(
+        button,
+        Some(tooltip_label),
+        tooltip_position,
+        std::time::Duration::ZERO,
+        suppressed,
+    )
 }
 
 fn rail_divider(theme: &Theme) -> iced::widget::rule::Style {
@@ -275,6 +281,7 @@ impl Sidebar {
         let add_view_active = self.is_menu_active(sidebar::Menu::AddView);
         let network_active = self.is_menu_active(sidebar::Menu::Network);
         let audio_active = self.is_menu_active(sidebar::Menu::Audio);
+        let tooltip_suppressed = self.state.active_menu.is_some();
 
         let audio_icon = match audio_volume.unwrap_or(0.0) {
             v if v >= 40.0 => style::icons::UiIcon::VolumeOn,
@@ -288,6 +295,7 @@ impl Sidebar {
             "Markets",
             Message::TickersTable(super::tickers_table::Message::ToggleTable),
             tooltip_position,
+            tooltip_suppressed,
         );
         let add_view_button = rail_button(
             style::icons::UiIcon::Plus,
@@ -295,6 +303,7 @@ impl Sidebar {
             "Add view (Ctrl+Shift+A)",
             Message::ToggleSidebarMenu(Some(sidebar::Menu::AddView)),
             tooltip_position,
+            tooltip_suppressed,
         );
         let layout_button = rail_button(
             style::icons::UiIcon::Grid,
@@ -302,6 +311,7 @@ impl Sidebar {
             "Workspace layouts",
             Message::ToggleSidebarMenu(Some(sidebar::Menu::Layout)),
             tooltip_position,
+            tooltip_suppressed,
         );
         let network_button = rail_button(
             style::icons::UiIcon::Globe,
@@ -309,6 +319,7 @@ impl Sidebar {
             "Network & feeds",
             Message::ToggleSidebarMenu(Some(sidebar::Menu::Network)),
             tooltip_position,
+            tooltip_suppressed,
         );
         let audio_button = rail_button(
             audio_icon,
@@ -316,6 +327,7 @@ impl Sidebar {
             "Audio",
             Message::ToggleSidebarMenu(Some(sidebar::Menu::Audio)),
             tooltip_position,
+            tooltip_suppressed,
         );
         let settings_button = rail_button(
             style::icons::UiIcon::Settings,
@@ -323,6 +335,7 @@ impl Sidebar {
             "Settings",
             Message::ToggleSettingsPage,
             tooltip_position,
+            tooltip_suppressed,
         );
 
         column![

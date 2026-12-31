@@ -1016,6 +1016,7 @@ impl Flowsurface {
                 let switches_workspace = matches!(
                     &message,
                     modal::layout_manager::Message::SelectActive(_)
+                        | modal::layout_manager::Message::ActivateHighlighted
                         | modal::layout_manager::Message::AddLayout
                         | modal::layout_manager::Message::CreateFromPreset(_)
                 );
@@ -1026,6 +1027,7 @@ impl Flowsurface {
                 }
                 app::layout_window::handle_layouts(
                     &self.window,
+                    &self.market.data_sources.exchange,
                     &mut self.workspace,
                     &mut self.notifications,
                     message,
@@ -1364,6 +1366,9 @@ impl Flowsurface {
                 .active_layout_id()
                 .map_or("Workspace", |id| id.name.as_str());
 
+            let menu_open = self.workspace.sidebar.active_menu().is_some()
+                || settings_page_open
+                || self.modals.command_palette.is_open();
             let header = screen::shell::header_view(screen::shell::HeaderContext {
                 layout_name,
                 active_market,
@@ -1372,6 +1377,7 @@ impl Flowsurface {
                 connectivity_phase: self.market.market_connectivity.phase(),
                 connected_streams: self.market.market_connectivity.connected_count(),
                 expected_streams: self.market.market_connectivity.expected_count(),
+                menu_open,
             });
 
             let workspace_row = match sidebar_pos {
@@ -1689,25 +1695,75 @@ impl Flowsurface {
             && !palette_open;
         let theme_gallery_focus_active =
             theme_gallery_active && self.modals.settings_page.focused_theme_index.is_some();
+        let layout_switcher_open = self.workspace.sidebar.is_menu_active(sidebar::Menu::Layout);
         let hotkeys = keyboard::listen()
-            .with((palette_open, theme_gallery_focus_active))
-            .filter_map(|((palette_open, theme_gallery_focus_active), event)| {
-                let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
-                    return None;
-                };
-                if palette_open {
-                    return match key {
+            .with((
+                palette_open,
+                theme_gallery_focus_active,
+                layout_switcher_open,
+            ))
+            .filter_map(
+                |((palette_open, theme_gallery_focus_active, layout_switcher_open), event)| {
+                    let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
+                        return None;
+                    };
+                    if palette_open {
+                        return match key {
+                            keyboard::Key::Named(keyboard::key::Named::Escape) => {
+                                Some(Message::GoBack)
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowUp) => {
+                                Some(Message::CommandPalette(
+                                    modal::command_palette::Message::MoveSelection(-1),
+                                ))
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowDown) => {
+                                Some(Message::CommandPalette(
+                                    modal::command_palette::Message::MoveSelection(1),
+                                ))
+                            }
+                            keyboard::Key::Character(value)
+                                if modifiers.command()
+                                    && !modifiers.shift()
+                                    && value.eq_ignore_ascii_case("k") =>
+                            {
+                                Some(Message::CommandPalette(
+                                    modal::command_palette::Message::Toggle,
+                                ))
+                            }
+                            _ => None,
+                        };
+                    }
+                    if layout_switcher_open {
+                        match &key {
+                            keyboard::Key::Named(keyboard::key::Named::ArrowUp) => {
+                                return Some(Message::Layouts(
+                                    modal::layout_manager::Message::MoveHighlight(-1),
+                                ));
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowDown) => {
+                                return Some(Message::Layouts(
+                                    modal::layout_manager::Message::MoveHighlight(1),
+                                ));
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::Enter) => {
+                                return Some(Message::Layouts(
+                                    modal::layout_manager::Message::ActivateHighlighted,
+                                ));
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::Escape) => {
+                                return Some(Message::GoBack);
+                            }
+                            _ => {}
+                        }
+                    }
+                    match key {
+                        keyboard::Key::Named(keyboard::key::Named::Escape)
+                            if theme_gallery_focus_active =>
+                        {
+                            None
+                        }
                         keyboard::Key::Named(keyboard::key::Named::Escape) => Some(Message::GoBack),
-                        keyboard::Key::Named(keyboard::key::Named::ArrowUp) => {
-                            Some(Message::CommandPalette(
-                                modal::command_palette::Message::MoveSelection(-1),
-                            ))
-                        }
-                        keyboard::Key::Named(keyboard::key::Named::ArrowDown) => {
-                            Some(Message::CommandPalette(
-                                modal::command_palette::Message::MoveSelection(1),
-                            ))
-                        }
                         keyboard::Key::Character(value)
                             if modifiers.command()
                                 && !modifiers.shift()
@@ -1717,39 +1773,21 @@ impl Flowsurface {
                                 modal::command_palette::Message::Toggle,
                             ))
                         }
+                        keyboard::Key::Character(value)
+                            if modifiers.control()
+                                && modifiers.shift()
+                                && value.eq_ignore_ascii_case("a") =>
+                        {
+                            Some(Message::Sidebar(
+                                dashboard::sidebar::Message::ToggleSidebarMenu(Some(
+                                    sidebar::Menu::AddView,
+                                )),
+                            ))
+                        }
                         _ => None,
-                    };
-                }
-                match key {
-                    keyboard::Key::Named(keyboard::key::Named::Escape)
-                        if theme_gallery_focus_active =>
-                    {
-                        None
                     }
-                    keyboard::Key::Named(keyboard::key::Named::Escape) => Some(Message::GoBack),
-                    keyboard::Key::Character(value)
-                        if modifiers.command()
-                            && !modifiers.shift()
-                            && value.eq_ignore_ascii_case("k") =>
-                    {
-                        Some(Message::CommandPalette(
-                            modal::command_palette::Message::Toggle,
-                        ))
-                    }
-                    keyboard::Key::Character(value)
-                        if modifiers.control()
-                            && modifiers.shift()
-                            && value.eq_ignore_ascii_case("a") =>
-                    {
-                        Some(Message::Sidebar(
-                            dashboard::sidebar::Message::ToggleSidebarMenu(Some(
-                                sidebar::Menu::AddView,
-                            )),
-                        ))
-                    }
-                    _ => None,
-                }
-            });
+                },
+            );
 
         let theme_gallery = if theme_gallery_active {
             let active_index = data::config::theme::predefined_themes()
@@ -1863,34 +1901,24 @@ impl Flowsurface {
                 }
             }
             sidebar::Menu::Layout => {
-                let manage_layout_modal = {
-                    container(
-                        self.workspace
-                            .layout_manager
-                            .view(&self.workspace.sidebar.tickers_table)
-                            .map(Message::Layouts),
-                    )
-                    .width(if self.workspace.layout_manager.is_selecting_market() {
-                        420
-                    } else {
-                        260
-                    })
-                    .padding(24)
-                    .style(style::dashboard_modal)
-                };
+                let manage_layout_modal = self
+                    .workspace
+                    .layout_manager
+                    .view(&self.workspace.sidebar.tickers_table)
+                    .map(Message::Layouts);
 
-                let (align_x, padding) = match sidebar_pos {
-                    sidebar::Position::Left => (Alignment::Start, padding::left(48).top(84)),
-                    sidebar::Position::Right => (Alignment::End, padding::right(48).top(84)),
-                };
+                let padding = padding::left(138.0)
+                    .right(8.0)
+                    .top(style::TITLE_PADDING_TOP + style::sizing::HEADER_HEIGHT + 6.0)
+                    .bottom(8.0);
 
                 dashboard_modal(
                     base,
                     manage_layout_modal,
-                    Message::Sidebar(dashboard::sidebar::Message::ToggleSidebarMenu(None)),
+                    Message::Layouts(modal::layout_manager::Message::Dismiss),
                     padding,
                     Alignment::Start,
-                    align_x,
+                    Alignment::Start,
                 )
             }
             sidebar::Menu::AddView => {

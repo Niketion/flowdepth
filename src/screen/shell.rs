@@ -39,6 +39,8 @@ pub struct HeaderContext<'a> {
     pub connectivity_phase: ConnectivityPhase,
     pub connected_streams: usize,
     pub expected_streams: usize,
+    /// True while any sidebar/popover menu is open, to suppress trigger tooltips.
+    pub menu_open: bool,
 }
 
 /// State needed to render the compact bottom status bar.
@@ -229,6 +231,7 @@ fn quick_icon_button(
     icon: style::icons::UiIcon,
     tooltip_label: &'static str,
     message: Message,
+    suppressed: bool,
 ) -> Element<'static, crate::Message> {
     let content = container(style::icons::ui_icon(icon, sizing::ICON_MD))
         .width(Length::Fill)
@@ -242,10 +245,12 @@ fn quick_icon_button(
         .style(|theme, status| style::controls::icon_button(theme, status, false))
         .on_press(message);
 
-    crate::widget::tooltip(
+    crate::widget::tooltip_suppressed(
         button,
         Some(tooltip_label),
         iced::widget::tooltip::Position::Bottom,
+        std::time::Duration::ZERO,
+        suppressed,
     )
 }
 
@@ -336,6 +341,7 @@ pub fn header_view<'a>(ctx: HeaderContext<'a>) -> Element<'a, crate::Message> {
         connectivity_phase,
         connected_streams,
         expected_streams,
+        menu_open,
     } = ctx;
     let _ = active_pane_title;
 
@@ -356,7 +362,7 @@ pub fn header_view<'a>(ctx: HeaderContext<'a>) -> Element<'a, crate::Message> {
     .spacing(spacing::XS + 2.0)
     .align_y(Alignment::Center);
 
-    let layout_dropdown = button(
+    let layout_button = button(
         row![
             text(layout_name)
                 .font(style::UI_FONT_MEDIUM)
@@ -371,6 +377,13 @@ pub fn header_view<'a>(ctx: HeaderContext<'a>) -> Element<'a, crate::Message> {
     .padding(padding::left(spacing::SM).right(spacing::SM))
     .style(style::controls::standard_button)
     .on_press(open_sidebar_menu(data::sidebar::Menu::Layout));
+    let layout_dropdown = crate::widget::tooltip_suppressed(
+        layout_button,
+        Some("Workspaces"),
+        iced::widget::tooltip::Position::Bottom,
+        std::time::Duration::ZERO,
+        menu_open,
+    );
 
     let market_group: Option<(
         Element<'a, crate::Message>,
@@ -420,6 +433,7 @@ pub fn header_view<'a>(ctx: HeaderContext<'a>) -> Element<'a, crate::Message> {
             iced::widget::tooltip::Position::Bottom,
         )
         .delay(crate::widget::DEFAULT_TOOLTIP_DELAY)
+        .suppressed(menu_open)
         .into();
 
         let price_readout = ticker_stats.map(|stats| {
@@ -467,11 +481,13 @@ pub fn header_view<'a>(ctx: HeaderContext<'a>) -> Element<'a, crate::Message> {
             style::icons::UiIcon::Save,
             "Save layout",
             open_sidebar_menu(data::sidebar::Menu::Layout),
+            menu_open,
         ),
         quick_icon_button(
             style::icons::UiIcon::Plus,
             "Add view",
             open_sidebar_menu(data::sidebar::Menu::AddView),
+            menu_open,
         ),
     ]
     .spacing(spacing::XXS)
@@ -1056,6 +1072,7 @@ mod tests {
             connectivity_phase: ConnectivityPhase::Connecting,
             connected_streams: 2,
             expected_streams: 4,
+            menu_open: false,
         });
         let _header_without_market = header_view(HeaderContext {
             layout_name: "Workspace",
@@ -1065,6 +1082,7 @@ mod tests {
             connectivity_phase: ConnectivityPhase::Offline,
             connected_streams: 0,
             expected_streams: 0,
+            menu_open: false,
         });
         let _status_bar = status_bar_view(StatusBarContext {
             health: summary_for_status,

@@ -3,48 +3,56 @@ use crate::layout::{Layout, LayoutId};
 use crate::modal::pane::mini_tickers_list::{self, MiniPanel, RowSelection};
 use crate::screen::dashboard::Dashboard;
 use crate::screen::dashboard::tickers_table::TickersTable;
-use crate::style::{Icon, UiTokens, icon_text};
+use crate::style::icons::UiIcon;
+use crate::style::{self, UiTokens};
 use crate::widget::column_drag::{self, DragEvent};
-use crate::widget::dragger_row;
-use crate::widget::workspace_preview::{self, PreviewNode};
-use crate::{style, tooltip};
+use crate::widget::workspace_preview;
 
 use iced::widget::{
-    button, center, column, container, row, scrollable, space, svg, text, text_input,
+    button, column, container, responsive, row, rule, scrollable, space, text, text_input,
     tooltip::Position as TooltipPosition,
 };
-use iced::{Element, Theme, padding, window};
-use std::vec;
+use iced::{Alignment, Border, Color, Element, Length, Shadow, Theme, Vector, padding, window};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum Editing {
-    ConfirmingDelete(Uuid),
-    Renaming(Uuid, String),
-    Preview,
-    None,
-}
+const DROPDOWN_WIDTH: f32 = 356.0;
+const MARKET_PICKER_WIDTH: f32 = 400.0;
+const ROW_HEIGHT: f32 = 58.0;
+const ROW_CONTENT_HEIGHT: f32 = 56.0;
+const PANEL_VERTICAL_PADDING: f32 = 12.0;
+const PANEL_FIXED_HEIGHT: f32 = 160.0;
+const MAX_LIST_HEIGHT: f32 = 420.0;
+const MAX_WORKSPACE_NAME_CHARS: usize = 36;
+const MENU_EXTRA_HEIGHT: f32 = 250.0;
+const DELETE_EXTRA_HEIGHT: f32 = 98.0;
 
 #[derive(Debug, Clone)]
 pub enum Message {
     SelectActive(Uuid),
-    SetLayoutName(Uuid, String),
-    Renaming(String),
+    SearchChanged(String),
+    ClearSearch,
+    MoveHighlight(isize),
+    ActivateHighlighted,
     AddLayout,
     CreateFromPreset(WorkspacePreset),
-    ToggleAddMenu,
-    SaveCurrentAsNew,
-    ToggleMarketPicker,
+    ToggleRowMenu(Uuid),
+    StartRename(Uuid),
+    RenameChanged(String),
+    RenameSubmit,
+    RenameCancel,
+    ToggleMarketPicker(Uuid),
     MarketPicker(mini_tickers_list::Message),
-    RequestOverwrite(Uuid),
-    ConfirmOverwrite(Uuid),
-    CancelOverwrite,
+    RequestDelete(Uuid),
+    CancelDelete,
+    ConfirmDelete(Uuid),
     ExportLayout(Uuid),
     ImportLayout,
     RemoveLayout(Uuid),
-    ToggleEditMode(Editing),
     CloneLayout(Uuid),
     Reorder(DragEvent),
+    Dismiss,
+    BrowseTemplates,
+    ManageWorkspaces,
 }
 
 pub enum Action {
@@ -54,22 +62,37 @@ pub enum Action {
         source: Uuid,
         ticker: exchange::TickerInfo,
     },
-    Overwrite {
-        source: Uuid,
-        target: Uuid,
-    },
     Export(Uuid),
     Import,
     CreateFromPreset(WorkspacePreset),
+    Deleted {
+        removed: Uuid,
+        next_active: Option<Uuid>,
+    },
+    Dismiss,
+    BrowseTemplates,
+    ManageWorkspaces,
+}
+
+struct RenameState {
+    id: Uuid,
+    draft: String,
+}
+
+struct MarketPickerState {
+    source: Uuid,
+    panel: MiniPanel,
 }
 
 pub struct LayoutManager {
     pub layouts: Vec<Layout>,
     active_layout_id: Option<Uuid>,
-    pub edit_mode: Editing,
-    add_menu_open: bool,
-    overwrite_target: Option<Uuid>,
-    market_picker: Option<MiniPanel>,
+    search_query: String,
+    highlighted: usize,
+    open_menu: Option<Uuid>,
+    rename: Option<RenameState>,
+    delete_confirm: Option<Uuid>,
+    market_picker: Option<MarketPickerState>,
 }
 
 impl LayoutManager {
@@ -87,9 +110,11 @@ impl LayoutManager {
                 dashboard: Dashboard::empty(default_layout.unique),
             }],
             active_layout_id: Some(default_layout.unique),
-            edit_mode: Editing::None,
-            add_menu_open: false,
-            overwrite_target: None,
+            search_query: String::new(),
+            highlighted: 0,
+            open_menu: None,
+            rename: None,
+            delete_confirm: None,
             market_picker: None,
         }
     }
@@ -98,9 +123,11 @@ impl LayoutManager {
         Self {
             layouts,
             active_layout_id: active_layout.map(|l| l.unique),
-            edit_mode: Editing::None,
-            add_menu_open: false,
-            overwrite_target: None,
+            search_query: String::new(),
+            highlighted: 0,
+            open_menu: None,
+            rename: None,
+            delete_confirm: None,
             market_picker: None,
         }
     }
@@ -156,7 +183,12 @@ impl LayoutManager {
     }
 
     pub fn ensure_unique_name(&self, proposed: &str, current_id: Uuid) -> String {
-        let base: String = proposed.chars().take(20).collect();
+        let proposed = proposed.trim();
+        let base: String = if proposed.is_empty() {
+            "Workspace".to_string()
+        } else {
+            proposed.chars().take(MAX_WORKSPACE_NAME_CHARS).collect()
+        };
         let mut final_name = base.clone();
         let mut suffix = 2;
         while self
@@ -165,11 +197,26 @@ impl LayoutManager {
             .any(|layout| layout.id.unique != current_id && layout.id.name == final_name)
         {
             let ending = format!(" ({suffix})");
-            let prefix: String = base.chars().take(20 - ending.chars().count()).collect();
+            let prefix_len = MAX_WORKSPACE_NAME_CHARS.saturating_sub(ending.chars().count());
+            let prefix: String = base.chars().take(prefix_len).collect();
             final_name = format!("{prefix}{ending}");
             suffix += 1;
         }
         final_name
+    }
+
+    pub fn suggested_clone_name(
+        &self,
+        source: Uuid,
+        ticker: exchange::Ticker,
+        new_id: Uuid,
+    ) -> String {
+        let base = self
+            .get(source)
+            .map(|layout| layout.id.name.as_str())
+            .unwrap_or("Workspace");
+        let proposed = suggested_market_name(base, ticker);
+        self.ensure_unique_name(&proposed, new_id)
     }
 
     pub fn iter_dashboards_mut(&mut self) -> impl Iterator<Item = &mut Dashboard> {
@@ -179,6 +226,7 @@ impl LayoutManager {
     pub fn iter_dashboards(&self) -> impl Iterator<Item = &Dashboard> {
         self.layouts.iter().map(|entry| &entry.dashboard)
     }
+
     pub fn mut_dashboard(&mut self, id: Uuid) -> Option<&mut Dashboard> {
         self.get_mut(id).map(|e| &mut e.dashboard)
     }
@@ -197,672 +245,967 @@ impl LayoutManager {
             .ok_or_else(|| "Layout not found".into())
     }
 
+    pub fn is_selecting_market(&self) -> bool {
+        self.market_picker.is_some()
+    }
+
+    pub fn handle_escape(&mut self) -> bool {
+        if self.market_picker.is_some() {
+            self.market_picker = None;
+            return true;
+        }
+        if self.rename.is_some() {
+            self.rename = None;
+            return true;
+        }
+        if self.delete_confirm.is_some() {
+            self.delete_confirm = None;
+            return true;
+        }
+        if self.open_menu.is_some() {
+            self.open_menu = None;
+            return true;
+        }
+        false
+    }
+
+    pub fn reset_switcher_state(&mut self) {
+        self.search_query.clear();
+        self.highlighted = 0;
+        self.open_menu = None;
+        self.rename = None;
+        self.delete_confirm = None;
+        self.market_picker = None;
+    }
+
+    fn reset_transient_state(&mut self) {
+        self.open_menu = None;
+        self.rename = None;
+        self.delete_confirm = None;
+        self.market_picker = None;
+    }
+
+    fn clamp_highlight(&mut self) {
+        let len = self.filtered_indices().len();
+        if len == 0 {
+            self.highlighted = 0;
+        } else {
+            self.highlighted = self.highlighted.min(len - 1);
+        }
+    }
+
+    fn select_layout(&mut self, id: Uuid) -> Option<Action> {
+        self.get(id)?;
+        let is_active = self.active_layout_id == Some(id);
+        self.reset_switcher_state();
+        if is_active {
+            Some(Action::Dismiss)
+        } else {
+            Some(Action::Select(id))
+        }
+    }
+
+    fn remove_layout(&mut self, id: Uuid) -> Option<Action> {
+        if self.layouts.len() <= 1 {
+            return None;
+        }
+        let index = self
+            .layouts
+            .iter()
+            .position(|layout| layout.id.unique == id)?;
+        let was_active = self.active_layout_id == Some(id);
+        self.layouts.remove(index);
+
+        let next_active = if was_active {
+            let neighbor_index = if index > 0 {
+                index - 1
+            } else {
+                index.min(self.layouts.len().saturating_sub(1))
+            };
+            let neighbor = self
+                .layouts
+                .get(neighbor_index)
+                .map(|layout| layout.id.unique);
+            if let Some(next) = neighbor {
+                self.active_layout_id = Some(next);
+            }
+            neighbor
+        } else {
+            None
+        };
+
+        if self.open_menu == Some(id) {
+            self.open_menu = None;
+        }
+        if self.rename.as_ref().is_some_and(|rename| rename.id == id) {
+            self.rename = None;
+        }
+        if self.delete_confirm == Some(id) {
+            self.delete_confirm = None;
+        }
+        if self
+            .market_picker
+            .as_ref()
+            .is_some_and(|picker| picker.source == id)
+        {
+            self.market_picker = None;
+        }
+        self.clamp_highlight();
+
+        Some(Action::Deleted {
+            removed: id,
+            next_active,
+        })
+    }
+
+    fn filtered_indices(&self) -> Vec<usize> {
+        let query = self.search_query.trim().to_lowercase();
+        if query.is_empty() {
+            return (0..self.layouts.len()).collect();
+        }
+        self.layouts
+            .iter()
+            .enumerate()
+            .filter(|(_, layout)| layout_matches_query(layout, &query))
+            .map(|(index, _)| index)
+            .collect()
+    }
+
     pub fn update(&mut self, message: Message) -> Option<Action> {
         match message {
-            Message::SelectActive(id) => {
-                self.add_menu_open = false;
-                self.overwrite_target = None;
-                self.market_picker = None;
-                return Some(Action::Select(id));
+            Message::SelectActive(id) => return self.select_layout(id),
+            Message::SearchChanged(query) => {
+                self.search_query = query;
+                self.highlighted = 0;
+                self.reset_transient_state();
             }
-            Message::ToggleEditMode(new_mode) => {
-                self.add_menu_open = false;
-                self.overwrite_target = None;
-                self.market_picker = None;
-                match (&new_mode, &self.edit_mode) {
-                    (Editing::Preview, Editing::Preview) => {
-                        self.edit_mode = Editing::None;
-                    }
-                    (Editing::Renaming(id, _), Editing::Renaming(renaming_id, _))
-                        if id == renaming_id =>
-                    {
-                        self.edit_mode = Editing::None;
-                    }
-                    _ => {
-                        self.edit_mode = new_mode;
-                    }
+            Message::ClearSearch => {
+                self.search_query.clear();
+                self.highlighted = 0;
+                self.reset_transient_state();
+            }
+            Message::MoveHighlight(delta) => {
+                if self.rename.is_some() || self.market_picker.is_some() {
+                    return None;
                 }
+                let len = self.filtered_indices().len();
+                if len == 0 {
+                    return None;
+                }
+                let current = self.highlighted.min(len - 1) as isize;
+                let next = (current + delta).rem_euclid(len as isize);
+                self.highlighted = next as usize;
+            }
+            Message::ActivateHighlighted => {
+                if self.rename.is_some() || self.market_picker.is_some() {
+                    return None;
+                }
+                let filtered = self.filtered_indices();
+                if filtered.is_empty() {
+                    return None;
+                }
+                let index = self.highlighted.min(filtered.len() - 1);
+                let id = self.layouts[filtered[index]].id.unique;
+                return self.select_layout(id);
             }
             Message::AddLayout => {
                 let new_layout = LayoutId {
                     unique: Uuid::new_v4(),
                     name: self.generate_unique_layout_name(),
                 };
-
                 self.insert_layout(new_layout.clone(), Dashboard::empty(new_layout.unique));
-
-                self.add_menu_open = false;
-                self.overwrite_target = None;
-
+                self.reset_switcher_state();
                 return Some(Action::Select(new_layout.unique));
             }
             Message::CreateFromPreset(preset) => {
-                self.add_menu_open = false;
-                self.overwrite_target = None;
-                self.market_picker = None;
-                self.edit_mode = Editing::None;
+                self.reset_switcher_state();
                 return Some(Action::CreateFromPreset(preset));
             }
-            Message::ToggleAddMenu => {
-                self.add_menu_open = !self.add_menu_open;
-                self.overwrite_target = None;
+            Message::ToggleRowMenu(id) => {
+                self.get(id)?;
+                self.rename = None;
+                self.delete_confirm = None;
                 self.market_picker = None;
-                self.edit_mode = Editing::None;
-            }
-            Message::ToggleMarketPicker => {
-                self.market_picker = if self.market_picker.is_some() {
+                self.open_menu = if self.open_menu == Some(id) {
                     None
                 } else {
-                    Some(MiniPanel::new())
+                    Some(id)
                 };
-                self.overwrite_target = None;
+            }
+            Message::StartRename(id) => {
+                if let Some(name) = self.get(id).map(|layout| layout.id.name.clone()) {
+                    self.open_menu = None;
+                    self.delete_confirm = None;
+                    self.market_picker = None;
+                    self.rename = Some(RenameState { id, draft: name });
+                }
+            }
+            Message::RenameChanged(draft) => {
+                if let Some(rename) = &mut self.rename {
+                    rename.draft = draft.chars().take(MAX_WORKSPACE_NAME_CHARS).collect();
+                }
+            }
+            Message::RenameSubmit => {
+                let rename = self.rename.take()?;
+                let trimmed = rename.draft.trim();
+                if !trimmed.is_empty() {
+                    let unique_name = self.ensure_unique_name(trimmed, rename.id);
+                    if let Some(layout) = self.get_mut(rename.id) {
+                        layout.id.name = unique_name;
+                    }
+                }
+                self.open_menu = None;
+            }
+            Message::RenameCancel => {
+                self.rename = None;
+                self.open_menu = None;
+            }
+            Message::ToggleMarketPicker(source) => {
+                self.get(source)?;
+                self.open_menu = None;
+                self.rename = None;
+                self.delete_confirm = None;
+                if self
+                    .market_picker
+                    .as_ref()
+                    .is_some_and(|picker| picker.source == source)
+                {
+                    self.market_picker = None;
+                } else {
+                    self.market_picker = Some(MarketPickerState {
+                        source,
+                        panel: MiniPanel::new(),
+                    });
+                }
             }
             Message::MarketPicker(message) => {
+                let source = self.market_picker.as_ref()?.source;
+                let action = self.market_picker.as_mut()?.panel.update(message);
                 if let Some(mini_tickers_list::Action::RowSelected(RowSelection::Switch(ticker))) =
-                    self.market_picker.as_mut()?.update(message)
+                    action
                 {
-                    let source = self.active_layout_id?;
                     self.market_picker = None;
-                    self.add_menu_open = false;
+                    self.open_menu = None;
+                    self.rename = None;
+                    self.delete_confirm = None;
                     return Some(Action::CloneForMarket { source, ticker });
                 }
             }
-            Message::SaveCurrentAsNew => {
-                self.add_menu_open = false;
-                self.overwrite_target = None;
-                if let Some(active) = self.active_layout_id {
-                    return Some(Action::Clone(active));
-                }
-            }
-            Message::RequestOverwrite(id) => {
-                if Some(id) != self.active_layout_id {
-                    self.overwrite_target = Some(id);
-                }
-            }
-            Message::ConfirmOverwrite(target) => {
-                let source = self.active_layout_id?;
-                if source != target && self.overwrite_target == Some(target) {
-                    self.add_menu_open = false;
-                    self.overwrite_target = None;
-                    return Some(Action::Overwrite { source, target });
-                }
-            }
-            Message::CancelOverwrite => {
-                self.overwrite_target = None;
-            }
-            Message::ExportLayout(id) => {
-                self.add_menu_open = false;
-                return Some(Action::Export(id));
-            }
-            Message::ImportLayout => {
-                self.add_menu_open = false;
-                return Some(Action::Import);
-            }
-            Message::RemoveLayout(id) => {
-                if Some(id) == self.active_layout_id {
+            Message::RequestDelete(id) => {
+                if self.layouts.len() <= 1 || self.get(id).is_none() {
                     return None;
                 }
-                self.layouts.retain(|layout| layout.id.unique != id);
-                self.edit_mode = Editing::Preview;
+                self.open_menu = None;
+                self.rename = None;
+                self.market_picker = None;
+                self.delete_confirm = Some(id);
             }
-            Message::SetLayoutName(id, new_name) => {
-                let unique_name = self.ensure_unique_name(&new_name, id);
-
-                if let Some(layout) = self.get_mut(id) {
-                    layout.id.name = unique_name;
+            Message::CancelDelete => {
+                self.delete_confirm = None;
+            }
+            Message::ConfirmDelete(id) => {
+                if self.delete_confirm != Some(id) {
+                    return None;
                 }
-
-                self.edit_mode = Editing::Preview;
+                self.delete_confirm = None;
+                return self.remove_layout(id);
             }
-            Message::Renaming(name) => {
-                self.edit_mode = match self.edit_mode {
-                    Editing::Renaming(id, _) => {
-                        let truncated = name.chars().take(20).collect();
-                        Editing::Renaming(id, truncated)
-                    }
-                    _ => Editing::None,
-                };
+            Message::ExportLayout(id) => {
+                if self.get(id).is_some() {
+                    self.reset_transient_state();
+                    return Some(Action::Export(id));
+                }
             }
+            Message::ImportLayout => {
+                self.reset_transient_state();
+                return Some(Action::Import);
+            }
+            Message::RemoveLayout(id) => return self.remove_layout(id),
             Message::CloneLayout(id) => {
-                return Some(Action::Clone(id));
+                if self.get(id).is_some() {
+                    self.reset_transient_state();
+                    return Some(Action::Clone(id));
+                }
             }
-            Message::Reorder(event) => column_drag::reorder_vec(&mut self.layouts, &event),
+            Message::Reorder(event) => {
+                if self.search_query.trim().is_empty() {
+                    column_drag::reorder_vec(&mut self.layouts, &event);
+                    self.clamp_highlight();
+                }
+            }
+            Message::Dismiss => {
+                self.reset_switcher_state();
+                return Some(Action::Dismiss);
+            }
+            Message::BrowseTemplates => {
+                self.reset_switcher_state();
+                return Some(Action::BrowseTemplates);
+            }
+            Message::ManageWorkspaces => {
+                self.reset_switcher_state();
+                return Some(Action::ManageWorkspaces);
+            }
         }
 
         None
     }
 
-    pub fn is_selecting_market(&self) -> bool {
-        self.add_menu_open && self.market_picker.is_some()
+    pub fn view<'a>(&'a self, tickers: &'a TickersTable) -> Element<'a, Message> {
+        responsive(move |available| self.panel_view(tickers, available)).into()
     }
 
-    pub fn view<'a>(&'a self, tickers: &'a TickersTable) -> Element<'a, Message> {
-        let mut content = column![].spacing(8);
-
-        let is_edit_mode = self.edit_mode != Editing::None;
-
-        let header_button_padding = padding::top(4).bottom(4).left(8).right(8);
-
-        let edit_btn = if is_edit_mode {
-            button(icon_text(style::Icon::Return, 12))
-                .on_press(Message::ToggleEditMode(Editing::Preview))
+    fn panel_view<'a>(
+        &'a self,
+        tickers: &'a TickersTable,
+        available: iced::Size,
+    ) -> Element<'a, Message> {
+        let is_picker = self.is_selecting_market();
+        let preferred_width = if is_picker {
+            MARKET_PICKER_WIDTH
         } else {
-            button(text("Edit").size(style::text_size::BODY))
-                .on_press(Message::ToggleEditMode(Editing::Preview))
-        }
-        .padding(header_button_padding)
-        .style(move |theme, status| style::controls::ghost_button(theme, status, is_edit_mode));
+            DROPDOWN_WIDTH
+        };
+        let width = preferred_width.min(available.width.max(240.0));
+        let max_list_height =
+            (available.height - PANEL_FIXED_HEIGHT - PANEL_VERTICAL_PADDING * 2.0)
+                .clamp(96.0, MAX_LIST_HEIGHT);
 
-        content = content.push(row![
-            tooltip(
-                button(text("+").size(style::text_size::BODY))
-                    .padding(header_button_padding)
-                    .style(move |theme, status| {
-                        style::controls::icon_button(theme, status, self.add_menu_open)
-                    })
-                    .on_press(Message::ToggleAddMenu),
-                Some("Save or create template"),
-                TooltipPosition::Top,
-            ),
+        let header = row![
+            text("Workspaces")
+                .font(style::UI_FONT_SEMIBOLD)
+                .size(style::text_size::SECTION)
+                .style(style::title_text),
             space::horizontal(),
-            if is_edit_mode {
-                row![edit_btn]
-            } else {
-                row![
-                    tooltip(
-                        button(text("i").size(style::text_size::BODY))
-                            .padding(header_button_padding)
-                            .style(|theme, status| style::controls::icon_button(
-                                theme, status, false
-                            )),
-                        Some("Layouts won't be saved if app exits abruptly"),
-                        TooltipPosition::Top,
-                    ),
-                    edit_btn,
-                ]
-                .spacing(4)
-            }
-        ]);
+            button(
+                text("+ New")
+                    .font(style::UI_FONT_MEDIUM)
+                    .size(style::text_size::SMALL)
+            )
+            .padding(padding::top(4).bottom(4).left(8).right(8))
+            .style(style::controls::standard_button)
+            .on_press(Message::AddLayout),
+        ]
+        .align_y(Alignment::Center);
 
-        if self.add_menu_open
-            && let Some(picker) = &self.market_picker
-        {
-            content = content.push(
-                container(
-                    column![
-                        text("New layout for another market")
-                            .size(crate::style::text_size::SECTION),
-                        text("Choose a market to copy the current dashboard. GEX panes stay unsupported when the market has no options source.")
-                            .size(crate::style::text_size::SMALL),
-                        container(picker.view(tickers, None, None).map(Message::MarketPicker))
-                            .height(260),
-                        button("Back")
-                            .style(style::controls::standard_button)
-                            .on_press(Message::ToggleMarketPicker),
-                    ]
-                    .spacing(8),
+        let mut content = column![header].spacing(8);
+
+        if is_picker {
+            content = content.push(self.market_picker_view(tickers, available));
+        } else {
+            content = content.push(self.search_view());
+            content = content.push(self.list_view(max_list_height));
+        }
+
+        let footer = column![
+            rule::horizontal(1.0).style(divider_style),
+            row![
+                button(
+                    text("Browse templates")
+                        .font(style::UI_FONT_MEDIUM)
+                        .size(style::text_size::SMALL)
                 )
-                .padding(8)
-                .style(style::controls::section_card),
-            );
-        } else if self.add_menu_open {
-            let active = self.active_layout_id;
-            let mut save_targets = column![].spacing(4);
-            for layout in self
-                .layouts
-                .iter()
-                .filter(|layout| Some(layout.id.unique) != active)
-            {
-                let target = layout.id.unique;
-                let target_row: Element<'_, Message> = if self.overwrite_target == Some(target) {
-                    row![
-                        text(format!("Replace {}?", layout.id.name))
-                            .size(crate::style::text_size::BODY),
-                        space::horizontal(),
-                        button("Cancel")
-                            .style(style::controls::standard_button)
-                            .on_press(Message::CancelOverwrite),
-                        button("Save")
-                            .style(style::controls::primary_button)
-                            .on_press(Message::ConfirmOverwrite(target)),
-                    ]
-                    .spacing(6)
-                    .align_y(iced::Alignment::Center)
-                    .into()
-                } else {
-                    button(text(layout.id.name.clone()).align_x(iced::Alignment::Start))
-                        .width(iced::Length::Fill)
-                        .style(|theme, status| style::controls::ghost_button(theme, status, false))
-                        .on_press(Message::RequestOverwrite(target))
-                        .into()
-                };
-                save_targets = save_targets.push(target_row);
-            }
-
-            let existing = if self.layouts.len() > 1 {
-                column![
-                    text("Save current to existing").size(crate::style::text_size::SECTION),
-                    save_targets,
-                ]
-                .spacing(6)
-            } else {
-                column![text("No other templates yet").size(crate::style::text_size::SMALL)]
-            };
-
-            let active_actions = if let Some(active) = active {
-                column![
-                    button(
-                        row![icon_text(Icon::Clone, 12), text("Save current as new")].spacing(8)
-                    )
-                    .style(style::controls::standard_button)
-                    .width(iced::Length::Fill)
-                    .on_press(Message::SaveCurrentAsNew),
-                    button(
-                        row![icon_text(Icon::Clone, 12), text("Copy for another market")]
-                            .spacing(8)
-                    )
-                    .style(style::controls::standard_button)
-                    .width(iced::Length::Fill)
-                    .on_press(Message::ToggleMarketPicker),
-                    button(
-                        row![
-                            template_svg(include_bytes!("../../assets/ui/template-export.svg")),
-                            text("Export current"),
-                        ]
-                        .spacing(8),
-                    )
-                    .style(style::controls::standard_button)
-                    .width(iced::Length::Fill)
-                    .on_press(Message::ExportLayout(active)),
-                ]
-                .spacing(6)
-            } else {
-                column![]
-            };
-
-            let mut preset_buttons = column![].spacing(style::spacing::XS);
-            for preset in WorkspacePreset::ALL {
-                preset_buttons = preset_buttons.push(preset_button(preset));
-            }
-            let workspace_presets = column![
-                text("Workspace presets").size(crate::style::text_size::SECTION),
-                preset_buttons,
+                .width(Length::Fill)
+                .padding(padding::top(6).bottom(6).left(8).right(8))
+                .style(style::controls::standard_button)
+                .on_press(Message::BrowseTemplates),
+                button(
+                    text("Manage workspaces")
+                        .font(style::UI_FONT_MEDIUM)
+                        .size(style::text_size::SMALL)
+                )
+                .width(Length::Fill)
+                .padding(padding::top(6).bottom(6).left(8).right(8))
+                .style(style::controls::standard_button)
+                .on_press(Message::ManageWorkspaces),
             ]
-            .spacing(style::spacing::XS);
+            .spacing(6)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(8);
 
-            content = content.push(
-                container(
-                    column![
-                        workspace_presets,
-                        text("Templates").size(crate::style::text_size::SECTION),
-                        active_actions,
-                        button(row![text("+"), text("Create empty template")].spacing(8))
-                            .style(style::controls::standard_button)
-                            .width(iced::Length::Fill)
-                            .on_press(Message::AddLayout),
-                        button(
-                            row![
-                                template_svg(include_bytes!("../../assets/ui/template-import.svg")),
-                                text("Import template"),
-                            ]
-                            .spacing(8),
-                        )
-                        .style(style::controls::standard_button)
-                        .width(iced::Length::Fill)
-                        .on_press(Message::ImportLayout),
-                        existing,
-                    ]
-                    .spacing(8),
-                )
-                .padding(8)
-                .style(style::controls::section_card),
+        container(column![content, footer].spacing(10))
+            .width(Length::Fixed(width))
+            .padding(PANEL_VERTICAL_PADDING)
+            .style(panel_style)
+            .into()
+    }
+
+    fn search_view<'a>(&'a self) -> Element<'a, Message> {
+        let input = text_input("Search workspaces...", &self.search_query)
+            .on_input(Message::SearchChanged)
+            .padding(padding::top(6).bottom(6).left(10).right(10))
+            .style(style::controls::text_input)
+            .width(Length::Fill);
+        let mut search_row = row![input].spacing(4).align_y(Alignment::Center);
+
+        if !self.search_query.is_empty() {
+            search_row = search_row.push(
+                button(style::icon_text(style::Icon::Close, style::sizing::ICON_XS))
+                    .width(Length::Fixed(28.0))
+                    .height(Length::Fixed(28.0))
+                    .padding(0)
+                    .style(|theme, status| style::controls::icon_button(theme, status, false))
+                    .on_press(Message::ClearSearch),
             );
         }
+        search_row.into()
+    }
 
-        let mut layout_widgets: Vec<Element<'_, Message>> = vec![];
-
-        for layout in &self.layouts {
-            let layout_id = &layout.id;
-
-            let mut layout_row = row![].height(iced::Length::Fixed(32.0)).padding(4);
-
-            let is_active = self.active_layout_id == Some(layout_id.unique);
-            match &self.edit_mode {
-                Editing::ConfirmingDelete(delete_id) => {
-                    if *delete_id == layout_id.unique {
-                        let (confirm_btn, cancel_btn) = create_confirm_delete_buttons(layout_id);
-
-                        layout_row = layout_row
-                            .push(center(
-                                text(format!("Delete {}?", layout.id.name))
-                                    .size(crate::style::text_size::BODY),
-                            ))
-                            .push(confirm_btn)
-                            .push(cancel_btn);
-                    } else {
-                        layout_row = layout_row.push(create_layout_button(layout, None, is_active));
-                    }
-                }
-                Editing::Renaming(renaming_id, name) => {
-                    if *renaming_id == layout_id.unique {
-                        let input_box = text_input("New layout name", name)
-                            .style(style::controls::text_input)
-                            .on_input(|new_name| Message::Renaming(new_name.clone()))
-                            .on_submit(Message::SetLayoutName(*renaming_id, name.clone()));
-
-                        let (_, cancel_btn) = create_confirm_delete_buttons(layout_id);
-
-                        layout_row = layout_row
-                            .push(center(input_box).padding(padding::left(4)))
-                            .push(cancel_btn);
-                    } else {
-                        layout_row = layout_row.push(create_layout_button(layout, None, is_active));
-                    }
-                }
-                Editing::Preview => {
-                    layout_row = layout_row
-                        .push(create_layout_button(layout, None, is_active))
-                        .push(create_clone_button(layout_id))
-                        .push(create_rename_button(layout_id));
-
-                    if !is_active {
-                        layout_row = layout_row.push(create_delete_button(layout_id));
-                    }
-                }
-                Editing::None => {
-                    layout_row = layout_row.push(create_layout_button(
-                        layout,
-                        if is_active {
-                            None
-                        } else {
-                            Some(Message::SelectActive(layout_id.unique))
-                        },
-                        is_active,
-                    ));
-                }
-            }
-
-            if is_active && !is_edit_mode {
-                layout_row = layout_row
-                    .push(container(icon_text(Icon::Checkmark, 12)).padding(padding::right(16)));
-            }
-
-            let styled_container = container(layout_row.align_y(iced::Alignment::Center))
-                .style(move |theme| {
-                    let tokens = UiTokens::from_theme(theme);
-                    let color = if is_active {
-                        tokens.selection_bg
-                    } else {
-                        tokens.panel_bg
-                    };
-
-                    iced::widget::container::Style {
-                        background: Some(color.into()),
-                        border: iced::Border {
-                            width: 1.0,
-                            radius: style::radius::XS.into(),
-                            color: if is_active {
-                                tokens.accent
-                            } else {
-                                tokens.border_subtle
-                            },
-                        },
-                        text_color: Some(tokens.text_primary),
-                        ..Default::default()
-                    }
-                })
-                .into();
-
-            layout_widgets.push(dragger_row(styled_container, is_edit_mode));
+    fn list_view<'a>(&'a self, max_list_height: f32) -> Element<'a, Message> {
+        let filtered = self.filtered_indices();
+        if filtered.is_empty() {
+            return container(
+                column![
+                    text("No matching workspaces")
+                        .font(style::UI_FONT_MEDIUM)
+                        .size(style::text_size::BODY)
+                        .style(style::secondary_text),
+                    button(
+                        text("Clear")
+                            .font(style::UI_FONT_MEDIUM)
+                            .size(style::text_size::SMALL)
+                    )
+                    .padding(padding::top(4).bottom(4).left(8).right(8))
+                    .style(style::controls::standard_button)
+                    .on_press(Message::ClearSearch),
+                ]
+                .spacing(8)
+                .align_x(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .height(Length::Fixed(96.0))
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center)
+            .into();
         }
 
-        let layouts_list: Element<'_, Message> = if is_edit_mode {
-            column_drag::Column::with_children(layout_widgets)
+        let active_highlight = self.highlighted.min(filtered.len() - 1);
+        let rows: Vec<Element<'a, Message>> = filtered
+            .iter()
+            .enumerate()
+            .map(|(filtered_index, &layout_index)| {
+                let layout = &self.layouts[layout_index];
+                let is_active = self.active_layout_id == Some(layout.id.unique);
+                self.workspace_row(layout, is_active, filtered_index == active_highlight)
+            })
+            .collect();
+
+        let menu_extra = if self.delete_confirm.is_some() {
+            DELETE_EXTRA_HEIGHT
+        } else if self.open_menu.is_some() {
+            MENU_EXTRA_HEIGHT
+        } else {
+            0.0
+        };
+        let desired_height = filtered.len() as f32 * ROW_HEIGHT
+            + filtered.len().saturating_sub(1) as f32 * 4.0
+            + menu_extra;
+        let list_height = desired_height.min(max_list_height).max(ROW_HEIGHT);
+
+        let list: Element<'a, Message> = if self.search_query.trim().is_empty() {
+            column_drag::Column::with_children(rows)
                 .on_drag(Message::Reorder)
                 .spacing(4)
                 .into()
         } else {
-            iced::widget::Column::with_children(layout_widgets)
-                .spacing(4)
-                .into()
+            column(rows).spacing(4).into()
         };
-
-        content = content.push(layouts_list);
-
-        if self.edit_mode == Editing::None {
-            let mut presets = column![].spacing(style::spacing::XS);
-            for preset in WorkspacePreset::ALL {
-                presets = presets.push(compact_preset_button(preset));
-            }
-            content = content.push(
-                column![
-                    text("Workspace presets").size(style::text_size::SECTION),
-                    presets,
-                ]
-                .spacing(style::spacing::XS),
-            );
-        }
-
-        if self.edit_mode != Editing::None {
-            content = content.push(
-                button(text("Add layout"))
-                    .style(style::controls::standard_button)
-                    .width(iced::Length::Fill)
-                    .on_press(Message::AddLayout),
-            );
-        };
-
         scrollable::Scrollable::with_direction(
-            content,
+            list,
             scrollable::Direction::Vertical(
-                scrollable::Scrollbar::new().width(8).scroller_width(6),
+                scrollable::Scrollbar::new().width(6).scroller_width(4),
             ),
         )
+        .height(Length::Fixed(list_height))
         .into()
     }
-}
 
-fn compact_preset_button<'a>(preset: WorkspacePreset) -> Element<'a, Message> {
-    button(
-        row![
-            text(preset.short_name()).size(style::text_size::BODY),
-            space::horizontal(),
-            icon_text(Icon::Clone, 11).style(style::secondary_text),
-        ]
-        .align_y(iced::Alignment::Center),
-    )
-    .width(iced::Length::Fill)
-    .padding(padding::top(5).bottom(5).left(8).right(8))
-    .style(|theme, status| {
-        let tokens = UiTokens::from_theme(theme);
-        let (background, border, text_color) = match status {
-            button::Status::Pressed => (
-                tokens.selection_bg,
-                tokens.accent_pressed,
-                tokens.text_primary,
-            ),
-            button::Status::Hovered => (tokens.accent_subtle, tokens.accent, tokens.accent),
-            button::Status::Disabled => {
-                (tokens.input_bg, tokens.border_subtle, tokens.text_disabled)
-            }
-            button::Status::Active => (tokens.input_bg, tokens.border_default, tokens.text_primary),
+    fn market_picker_view<'a>(
+        &'a self,
+        tickers: &'a TickersTable,
+        available: iced::Size,
+    ) -> Element<'a, Message> {
+        let Some(picker) = &self.market_picker else {
+            return space::horizontal().into();
         };
-        button::Style {
-            text_color,
-            background: Some(background.into()),
-            border: iced::Border {
-                width: 1.0,
-                radius: style::radius::SM.into(),
-                color: border,
-            },
-            ..Default::default()
-        }
-    })
-    .on_press(Message::CreateFromPreset(preset))
-    .into()
-}
+        let source_name = self
+            .get(picker.source)
+            .map(|layout| layout.id.name.as_str())
+            .unwrap_or("workspace");
+        let picker_height = (available.height - 190.0).clamp(140.0, 320.0);
 
-fn preset_button<'a>(preset: WorkspacePreset) -> button::Button<'a, Message> {
-    let preview = PreviewNode::from_preset(preset);
-    let pane_count = preview.pane_count();
-    button(
-        row![
-            workspace_preview::view(preview, 72.0, 44.0, false),
-            column![
-                text(preset.name()).size(crate::style::text_size::BODY),
-                text(preset.summary())
-                    .size(crate::style::text_size::SMALL)
-                    .style(style::muted_text),
-                text(format!("{pane_count} panes"))
-                    .size(crate::style::text_size::META)
-                    .style(style::muted_text),
+        column![
+            row![
+                button(
+                    text("Back")
+                        .font(style::UI_FONT_MEDIUM)
+                        .size(style::text_size::SMALL)
+                )
+                .padding(padding::top(4).bottom(4).left(8).right(8))
+                .style(style::controls::standard_button)
+                .on_press(Message::ToggleMarketPicker(picker.source)),
+                space::horizontal(),
+                text("Duplicate with another market")
+                    .font(style::UI_FONT_SEMIBOLD)
+                    .size(style::text_size::SMALL)
+                    .style(style::title_text),
             ]
-            .spacing(style::spacing::XXS)
-            .align_x(iced::Alignment::Start),
+            .spacing(6)
+            .align_y(Alignment::Center),
+            text(format!(
+                "Choose a market for a copy of \"{source_name}\". GEX panes stay unsupported when the market has no options source."
+            ))
+            .size(style::text_size::SMALL)
+            .style(style::secondary_text),
+            container(picker.panel.view(tickers, None, None).map(Message::MarketPicker))
+                .height(Length::Fixed(picker_height))
+                .clip(true),
         ]
-        .spacing(style::spacing::SM)
-        .align_y(iced::Alignment::Center),
-    )
-    .width(iced::Length::Fill)
-    .style(|theme, status| {
-        let tokens = UiTokens::from_theme(theme);
-        let (background, border) = match status {
-            button::Status::Pressed => (tokens.accent_subtle, tokens.accent_pressed),
-            button::Status::Hovered => (tokens.elevated_bg, tokens.accent),
-            button::Status::Active => (tokens.panel_bg, tokens.border_subtle),
-            button::Status::Disabled => (tokens.input_bg, tokens.border_subtle),
-        };
-        button::Style {
-            text_color: tokens.text_primary,
-            background: Some(background.into()),
-            border: iced::Border {
-                width: 1.0,
-                radius: style::radius::MD.into(),
-                color: border,
-            },
-            ..Default::default()
+        .spacing(8)
+        .into()
+    }
+
+    fn workspace_row<'a>(
+        &'a self,
+        layout: &'a Layout,
+        is_active: bool,
+        is_highlighted: bool,
+    ) -> Element<'a, Message> {
+        let id = layout.id.unique;
+        let is_renaming = self.rename.as_ref().is_some_and(|rename| rename.id == id);
+        let is_menu_open = self.open_menu == Some(id);
+        let is_deleting = self.delete_confirm == Some(id);
+        let rename = self.rename.as_ref().filter(|rename| rename.id == id);
+
+        let preview =
+            workspace_preview::view(layout.dashboard.layout_preview(), 64.0, 42.0, is_active);
+
+        let mut top_row = row![].align_y(Alignment::Center).width(Length::Fill);
+
+        if let Some(rename) = rename {
+            let input = text_input("Workspace name", &rename.draft)
+                .on_input(Message::RenameChanged)
+                .on_submit(Message::RenameSubmit)
+                .padding(padding::top(5).bottom(5).left(8).right(8))
+                .style(style::controls::text_input)
+                .width(Length::Fill);
+            let rename_row = container(
+                row![
+                    preview,
+                    input,
+                    button(
+                        text("Save")
+                            .font(style::UI_FONT_MEDIUM)
+                            .size(style::text_size::SMALL)
+                    )
+                    .padding(padding::top(4).bottom(4).left(7).right(7))
+                    .style(style::controls::standard_button)
+                    .on_press(Message::RenameSubmit),
+                    button(
+                        text("Cancel")
+                            .font(style::UI_FONT_MEDIUM)
+                            .size(style::text_size::SMALL)
+                    )
+                    .padding(padding::top(4).bottom(4).left(7).right(7))
+                    .style(style::controls::standard_button)
+                    .on_press(Message::RenameCancel),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .height(Length::Fixed(ROW_CONTENT_HEIGHT))
+            .padding(padding::left(10).right(8))
+            .align_y(Alignment::Center);
+            top_row = top_row.push(rename_row);
+        } else {
+            let meta = column![
+                text(layout.id.name.clone())
+                    .font(style::UI_FONT_MEDIUM)
+                    .size(style::text_size::BODY)
+                    .style(|theme| iced::widget::text::Style {
+                        color: Some(UiTokens::from_theme(theme).text_primary),
+                    }),
+                text(workspace_subtitle(layout))
+                    .size(style::text_size::SMALL)
+                    .style(|theme| iced::widget::text::Style {
+                        color: Some(UiTokens::from_theme(theme).text_secondary),
+                    }),
+            ]
+            .spacing(2)
+            .width(Length::Fill)
+            .align_x(Alignment::Start);
+
+            let mut row_content = row![preview, meta]
+                .spacing(10)
+                .align_y(Alignment::Center)
+                .padding(padding::top(7).bottom(7).left(10).right(4));
+
+            if is_active {
+                row_content = row_content.push(
+                    container(style::icons::ui_icon_styled(
+                        UiIcon::Check,
+                        style::sizing::ICON_SM,
+                        |theme| UiTokens::from_theme(theme).accent,
+                    ))
+                    .width(Length::Fixed(18.0))
+                    .align_x(Alignment::Center)
+                    .align_y(Alignment::Center),
+                );
+            }
+
+            let mut main_button = button(row_content)
+                .width(Length::Fill)
+                .height(Length::Fixed(ROW_CONTENT_HEIGHT))
+                .padding(0)
+                .style(move |theme, status| row_main_button_style(theme, status, is_active));
+            if !is_active {
+                main_button = main_button.on_press(Message::SelectActive(id));
+            }
+
+            let ellipsis_button = button(
+                text("...")
+                    .font(style::UI_FONT_SEMIBOLD)
+                    .size(style::text_size::BODY)
+                    .align_y(Alignment::Center),
+            )
+            .width(Length::Fixed(28.0))
+            .height(Length::Fixed(28.0))
+            .padding(0)
+            .style(move |theme, status| style::controls::icon_button(theme, status, is_menu_open))
+            .on_press(Message::ToggleRowMenu(id));
+
+            top_row = top_row.push(main_button).push(
+                container(ellipsis_button)
+                    .padding(padding::right(6))
+                    .align_y(Alignment::Center),
+            );
         }
-    })
-    .on_press(Message::CreateFromPreset(preset))
+
+        let mut outer_content = column![top_row].spacing(0).width(Length::Fill);
+
+        if is_deleting && !is_renaming {
+            outer_content = outer_content.push(delete_confirmation(layout));
+        } else if is_menu_open && !is_renaming {
+            outer_content = outer_content.push(self.row_menu(layout));
+        }
+
+        container(outer_content)
+            .width(Length::Fill)
+            .style(move |theme| {
+                row_surface_style(
+                    theme,
+                    is_active,
+                    is_highlighted,
+                    is_menu_open || is_deleting || is_renaming,
+                )
+            })
+            .into()
+    }
+
+    fn row_menu<'a>(&'a self, layout: &'a Layout) -> Element<'a, Message> {
+        let id = layout.id.unique;
+        let mut menu = column![
+            rule::horizontal(1.0).style(divider_style),
+            menu_item(UiIcon::Edit, "Rename", Message::StartRename(id), false),
+            menu_item(UiIcon::Copy, "Duplicate", Message::CloneLayout(id), false),
+            menu_item(
+                UiIcon::Globe,
+                "Duplicate with another market",
+                Message::ToggleMarketPicker(id),
+                false,
+            ),
+            menu_item(UiIcon::Download, "Export", Message::ExportLayout(id), false),
+        ]
+        .spacing(2);
+
+        if self.layouts.len() > 1 {
+            menu = menu.push(menu_item(
+                UiIcon::Trash,
+                "Delete",
+                Message::RequestDelete(id),
+                true,
+            ));
+        } else {
+            let delete_button = button(
+                row![
+                    style::icons::ui_icon(UiIcon::Trash, style::sizing::ICON_SM),
+                    text("Delete")
+                        .font(style::UI_FONT_MEDIUM)
+                        .size(style::text_size::SMALL),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            )
+            .width(Length::Fill)
+            .padding(padding::top(6).bottom(6).left(8).right(8))
+            .style(style::controls::danger_button);
+            menu = menu
+                .push(crate::widget::tooltip(
+                    delete_button,
+                    Some("At least one workspace is required"),
+                    TooltipPosition::Right,
+                ))
+                .push(
+                    text("At least one workspace is required")
+                        .size(style::text_size::META)
+                        .style(style::muted_text),
+                );
+        }
+
+        container(menu)
+            .padding(padding::top(4).bottom(8).left(8).right(8))
+            .into()
+    }
 }
 
-fn create_delete_button<'a>(layout: &LayoutId) -> Element<'a, Message> {
-    create_icon_button(
-        style::Icon::TrashBin,
-        12,
-        |theme, status| style::controls::icon_button(theme, *status, false),
-        Some(Message::ToggleEditMode(Editing::ConfirmingDelete(
-            layout.unique,
-        ))),
+fn delete_confirmation<'a>(layout: &'a Layout) -> Element<'a, Message> {
+    let id = layout.id.unique;
+    container(
+        column![
+            rule::horizontal(1.0).style(divider_style),
+            text(format!(
+                "Delete \"{}\"? This cannot be undone.",
+                layout.id.name
+            ))
+            .size(style::text_size::SMALL)
+            .style(style::secondary_text),
+            row![
+                space::horizontal(),
+                button(
+                    text("Cancel")
+                        .font(style::UI_FONT_MEDIUM)
+                        .size(style::text_size::SMALL)
+                )
+                .padding(padding::top(4).bottom(4).left(8).right(8))
+                .style(style::controls::standard_button)
+                .on_press(Message::CancelDelete),
+                button(
+                    text("Delete")
+                        .font(style::UI_FONT_MEDIUM)
+                        .size(style::text_size::SMALL)
+                )
+                .padding(padding::top(4).bottom(4).left(8).right(8))
+                .style(style::controls::danger_button)
+                .on_press(Message::ConfirmDelete(id)),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(6),
     )
+    .padding(padding::top(4).bottom(8).left(12).right(10))
     .into()
 }
 
-fn create_rename_button<'a>(layout: &LayoutId) -> button::Button<'a, Message> {
-    create_icon_button(
-        style::Icon::Edit,
-        12,
-        |theme, status| style::controls::icon_button(theme, *status, false),
-        Some(Message::ToggleEditMode(Editing::Renaming(
-            layout.unique,
-            layout.name.clone(),
-        ))),
-    )
-}
-
-fn create_clone_button<'a>(layout: &LayoutId) -> Element<'a, Message> {
-    tooltip(
-        create_icon_button(
-            style::Icon::Clone,
-            12,
-            |theme, status| style::controls::icon_button(theme, *status, false),
-            Some(Message::CloneLayout(layout.unique)),
-        ),
-        Some("Clone layout"),
-        TooltipPosition::Top,
-    )
-}
-
-fn create_confirm_delete_buttons<'a>(
-    layout: &LayoutId,
-) -> (button::Button<'a, Message>, button::Button<'a, Message>) {
-    let confirm = create_icon_button(
-        style::Icon::Checkmark,
-        12,
-        |theme, status| style::controls::primary_button(theme, *status),
-        Some(Message::RemoveLayout(layout.unique)),
-    );
-
-    let cancel = create_icon_button(
-        style::Icon::Close,
-        12,
-        |theme, status| style::controls::danger_button(theme, *status),
-        Some(Message::ToggleEditMode(Editing::Preview)),
-    );
-
-    (confirm, cancel)
-}
-
-fn create_layout_button<'a>(
-    layout: &Layout,
-    on_press: Option<Message>,
-    is_active: bool,
+fn menu_item<'a>(
+    icon: UiIcon,
+    label: &'a str,
+    message: Message,
+    danger: bool,
 ) -> Element<'a, Message> {
-    let preview = workspace_preview::view(layout.dashboard.layout_preview(), 48.0, 24.0, is_active);
-    let mut layout_btn = button(
+    button(
         row![
-            preview,
-            text(layout.id.name.clone()).align_y(iced::Alignment::Center),
+            style::icons::ui_icon(icon, style::sizing::ICON_SM),
+            text(label)
+                .font(style::UI_FONT_MEDIUM)
+                .size(style::text_size::SMALL),
         ]
-        .spacing(6)
-        .align_y(iced::Alignment::Center),
+        .spacing(8)
+        .align_y(Alignment::Center),
     )
-    .width(iced::Length::Fill)
+    .width(Length::Fill)
+    .padding(padding::top(6).bottom(6).left(8).right(8))
     .style(move |theme, status| {
-        let tokens = UiTokens::from_theme(theme);
-        let mut style = style::controls::ghost_button(theme, status, is_active);
-        if is_active || status == button::Status::Disabled {
-            style.text_color = tokens.text_primary;
+        if danger {
+            style::controls::danger_button(theme, status)
+        } else {
+            let mut style = style::controls::ghost_button(theme, status, false);
+            style.text_color = UiTokens::from_theme(theme).text_primary;
+            style
         }
-        style
-    });
-
-    if let Some(msg) = on_press {
-        layout_btn = layout_btn.on_press(msg);
-    }
-
-    layout_btn.into()
+    })
+    .on_press(message)
+    .into()
 }
 
-fn create_icon_button<'a>(
-    icon: style::Icon,
-    size: u16,
-    style_fn: impl Fn(&Theme, &button::Status) -> button::Style + 'static,
-    on_press: Option<Message>,
-) -> button::Button<'a, Message> {
-    let mut btn = button(icon_text(icon, size).align_y(iced::Alignment::Center))
-        .style(move |theme, status| style_fn(theme, &status));
-
-    if let Some(msg) = on_press {
-        btn = btn.on_press(msg);
-    }
-
-    btn
+fn workspace_market_ticker(layout: &Layout) -> Option<exchange::Ticker> {
+    layout
+        .market
+        .or_else(|| layout.dashboard.workspace_market().map(|info| info.ticker))
 }
 
-fn template_svg(bytes: &'static [u8]) -> svg::Svg<'static> {
-    svg(svg::Handle::from_memory(bytes))
-        .width(14)
-        .height(14)
-        .style(|theme: &Theme, _| svg::Style {
-            color: Some(UiTokens::from_theme(theme).text_primary),
-        })
+fn layout_matches_query(layout: &Layout, query: &str) -> bool {
+    if layout.id.name.to_lowercase().contains(query) {
+        return true;
+    }
+    let Some(ticker) = workspace_market_ticker(layout) else {
+        return false;
+    };
+    let (symbol, _) = ticker.display_symbol_and_type();
+    if symbol.to_lowercase().contains(query) {
+        return true;
+    }
+    let exchange = ticker.exchange.to_string().to_lowercase();
+    let venue = ticker.exchange.venue().to_string().to_lowercase();
+    exchange.contains(query) || venue.contains(query)
+}
+
+fn workspace_subtitle(layout: &Layout) -> String {
+    let pane_count = layout.dashboard.panes.len();
+    let panel_label = if pane_count == 1 { "panel" } else { "panels" };
+    match workspace_market_ticker(layout) {
+        Some(ticker) => {
+            let (symbol, market_kind) = ticker.display_symbol_and_type();
+            let market_tag = match market_kind {
+                exchange::adapter::MarketKind::Spot => "SPOT",
+                exchange::adapter::MarketKind::LinearPerps
+                | exchange::adapter::MarketKind::InversePerps => "PERP",
+            };
+            format!(
+                "{symbol} {market_tag} · {} · {pane_count} {panel_label}",
+                ticker.exchange.venue()
+            )
+        }
+        None => format!("Blank · {pane_count} {panel_label}"),
+    }
+}
+
+fn market_short_label(ticker: exchange::Ticker) -> String {
+    let (symbol, _) = ticker.display_symbol_and_type();
+    for suffix in ["USDT", "USDC", "BUSD", "USD", "PERP"] {
+        if let Some(stripped) = symbol.strip_suffix(suffix)
+            && !stripped.is_empty()
+        {
+            return stripped.to_string();
+        }
+    }
+    if symbol.is_empty() {
+        "Workspace".to_string()
+    } else {
+        symbol
+    }
+}
+
+fn suggested_market_name(base_name: &str, ticker: exchange::Ticker) -> String {
+    let base = base_name.split(" — ").next().unwrap_or(base_name).trim();
+    let base = if base.is_empty() { "Workspace" } else { base };
+    let symbol = market_short_label(ticker);
+    let suffix = format!(" — {symbol}");
+    let max_base_chars = MAX_WORKSPACE_NAME_CHARS.saturating_sub(suffix.chars().count());
+    let truncated_base: String = base.chars().take(max_base_chars).collect();
+    format!(
+        "{trimmed_base}{suffix}",
+        trimmed_base = truncated_base.trim_end()
+    )
+}
+
+fn panel_style(theme: &Theme) -> container::Style {
+    let tokens = UiTokens::from_theme(theme);
+    container::Style {
+        text_color: Some(tokens.text_primary),
+        background: Some(
+            Color {
+                a: 0.99,
+                ..tokens.overlay_bg
+            }
+            .into(),
+        ),
+        border: Border {
+            width: 1.0,
+            radius: style::radius::LG.into(),
+            color: tokens.border_strong,
+        },
+        shadow: Shadow {
+            offset: Vector { x: 0.0, y: 8.0 },
+            blur_radius: 24.0,
+            color: Color::BLACK.scale_alpha(if tokens.is_dark { 0.55 } else { 0.2 }),
+        },
+        ..Default::default()
+    }
+}
+
+fn row_surface_style(
+    theme: &Theme,
+    is_active: bool,
+    is_highlighted: bool,
+    expanded: bool,
+) -> container::Style {
+    let tokens = UiTokens::from_theme(theme);
+    let (background, border_color) = if is_active {
+        (
+            Some(iced::Background::Color(tokens.accent_subtle)),
+            tokens.accent.scale_alpha(0.7),
+        )
+    } else if is_highlighted || expanded {
+        (
+            Some(iced::Background::Color(tokens.hover_surface)),
+            tokens.border_strong,
+        )
+    } else {
+        (None, Color::TRANSPARENT)
+    };
+
+    container::Style {
+        text_color: Some(tokens.text_primary),
+        background,
+        border: Border {
+            width: 1.0,
+            radius: style::radius::MD.into(),
+            color: border_color,
+        },
+        ..Default::default()
+    }
+}
+
+fn row_main_button_style(theme: &Theme, status: button::Status, is_active: bool) -> button::Style {
+    let tokens = UiTokens::from_theme(theme);
+    let background: Option<iced::Background> = if is_active {
+        None
+    } else {
+        match status {
+            button::Status::Hovered => Some(iced::Background::Color(tokens.hover_surface)),
+            button::Status::Pressed => Some(iced::Background::Color(tokens.control_active_bg)),
+            _ => None,
+        }
+    };
+    button::Style {
+        text_color: tokens.text_primary,
+        background,
+        border: Border {
+            radius: style::radius::SM.into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
+fn divider_style(theme: &Theme) -> rule::Style {
+    rule::Style {
+        color: UiTokens::from_theme(theme).divider,
+        radius: iced::border::Radius::default(),
+        fill_mode: rule::FillMode::Full,
+        snap: true,
+    }
 }
 
 #[cfg(test)]
-mod market_layout_tests {
+mod tests {
     use super::*;
     use exchange::{Ticker, TickerInfo, adapter::Exchange};
+
+    fn layout_id(name: &str) -> LayoutId {
+        LayoutId {
+            unique: Uuid::new_v4(),
+            name: name.into(),
+        }
+    }
+
+    fn add_layout(manager: &mut LayoutManager, name: &str, market: Option<Ticker>) -> Uuid {
+        let id = layout_id(name);
+        let unique = id.unique;
+        manager.insert_layout_with_context(id, Dashboard::empty(unique), market, None);
+        unique
+    }
 
     #[test]
     fn new_layout_dashboard_uses_layout_id_and_starts_with_one_pane() {
@@ -874,17 +1217,256 @@ mod market_layout_tests {
     }
 
     #[test]
-    fn choosing_market_clones_active_layout_without_mutating_source() {
+    fn search_filters_by_name_symbol_exchange_and_reports_no_matches() {
         let mut manager = LayoutManager::new();
-        let source = manager.active_layout_id().unwrap().unique;
+        let _flow = add_layout(
+            &mut manager,
+            "Scalping Flow",
+            Some(Ticker::new("ETHUSDT", Exchange::BinanceLinear)),
+        );
+        let swing = add_layout(
+            &mut manager,
+            "Swing Desk",
+            Some(Ticker::new("SOLUSDT", Exchange::BybitLinear)),
+        );
+
+        manager.update(Message::SearchChanged("swing".into()));
+        let filtered = manager.filtered_indices();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(manager.layouts[filtered[0]].id.unique, swing);
+
+        manager.update(Message::SearchChanged("ETHUSDT".into()));
+        let filtered = manager.filtered_indices();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(manager.layouts[filtered[0]].id.name, "Scalping Flow");
+
+        manager.update(Message::SearchChanged("bybit".into()));
+        let filtered = manager.filtered_indices();
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(manager.layouts[filtered[0]].id.unique, swing);
+
+        manager.update(Message::SearchChanged("missing".into()));
+        assert!(manager.filtered_indices().is_empty());
+
+        manager.update(Message::ClearSearch);
+        assert!(manager.search_query.is_empty());
+        assert_eq!(manager.filtered_indices().len(), manager.layouts.len());
+    }
+
+    #[test]
+    fn keyboard_navigation_moves_highlight_and_activates_filtered_workspace() {
+        let mut manager = LayoutManager::new();
+        let flow = add_layout(
+            &mut manager,
+            "Scalping Flow",
+            Some(Ticker::new("ETHUSDT", Exchange::BinanceLinear)),
+        );
+        let swing = add_layout(
+            &mut manager,
+            "Swing Flow",
+            Some(Ticker::new("SOLUSDT", Exchange::BybitLinear)),
+        );
+
+        manager.update(Message::SearchChanged("flow".into()));
+        assert_eq!(manager.filtered_indices().len(), 2);
+        assert_eq!(manager.highlighted, 0);
+
+        manager.update(Message::MoveHighlight(1));
+        assert_eq!(manager.highlighted, 1);
+        manager.update(Message::MoveHighlight(1));
+        assert_eq!(manager.highlighted, 0);
+        manager.update(Message::MoveHighlight(-1));
+        assert_eq!(manager.highlighted, 1);
+
+        let action = manager.update(Message::ActivateHighlighted);
+        assert!(matches!(action, Some(Action::Select(id)) if id == swing));
+        assert_ne!(flow, swing);
+        assert!(manager.search_query.is_empty());
+        assert_eq!(manager.active_layout_id, Some(manager.layouts[0].id.unique));
+    }
+
+    #[test]
+    fn escape_dismisses_transients_in_hierarchy_before_switcher_close() {
+        let mut manager = LayoutManager::new();
+        let id = manager.layouts[0].id.unique;
+
+        manager.update(Message::ToggleRowMenu(id));
+        manager.update(Message::ToggleMarketPicker(id));
+        assert!(manager.is_selecting_market());
+        assert!(manager.open_menu.is_none());
+        assert!(manager.handle_escape());
+        assert!(!manager.is_selecting_market());
+
+        manager.update(Message::ToggleRowMenu(id));
+        assert_eq!(manager.open_menu, Some(id));
+        assert!(manager.handle_escape());
+        assert!(manager.open_menu.is_none());
+        assert!(!manager.handle_escape());
+
+        manager.update(Message::StartRename(id));
+        assert!(manager.rename.is_some());
+        assert!(manager.handle_escape());
+        assert!(manager.rename.is_none());
+    }
+
+    #[test]
+    fn deleting_inactive_workspace_keeps_active_layout() {
+        let mut manager = LayoutManager::new();
+        let active = manager.active_layout_id.unwrap();
+        let inactive = add_layout(
+            &mut manager,
+            "Swing Desk",
+            Some(Ticker::new("SOLUSDT", Exchange::BybitLinear)),
+        );
+
+        let action = manager.update(Message::RemoveLayout(inactive));
+        assert!(matches!(
+            action,
+            Some(Action::Deleted {
+                removed,
+                next_active: None
+            }) if removed == inactive
+        ));
+        assert_eq!(manager.active_layout_id, Some(active));
+        assert!(manager.get(inactive).is_none());
+    }
+
+    #[test]
+    fn deleting_active_workspace_switches_to_adjacent_workspace() {
+        let mut manager = LayoutManager::new();
+        let first = manager.active_layout_id.unwrap();
+        let middle = add_layout(
+            &mut manager,
+            "Middle",
+            Some(Ticker::new("ETHUSDT", Exchange::BinanceLinear)),
+        );
+        let last = add_layout(
+            &mut manager,
+            "Last",
+            Some(Ticker::new("SOLUSDT", Exchange::BybitLinear)),
+        );
+        manager.set_active_layout(middle).unwrap();
+
+        let action = manager.update(Message::RemoveLayout(middle));
+        assert!(matches!(
+            action,
+            Some(Action::Deleted {
+                removed,
+                next_active: Some(next)
+            }) if removed == middle && next == first
+        ));
+        assert_eq!(manager.active_layout_id, Some(first));
+        assert!(manager.get(last).is_some());
+
+        manager.set_active_layout(first).unwrap();
+        let action = manager.update(Message::RemoveLayout(first));
+        assert!(matches!(
+            action,
+            Some(Action::Deleted {
+                removed,
+                next_active: Some(next)
+            }) if removed == first && next == last
+        ));
+        assert_eq!(manager.active_layout_id, Some(last));
+    }
+
+    #[test]
+    fn last_workspace_cannot_be_deleted() {
+        let mut manager = LayoutManager::new();
+        let active = manager.active_layout_id.unwrap();
+
+        assert!(manager.update(Message::RequestDelete(active)).is_none());
+        assert!(manager.delete_confirm.is_none());
+        assert!(manager.update(Message::RemoveLayout(active)).is_none());
+        assert!(manager.update(Message::ConfirmDelete(active)).is_none());
+        assert_eq!(manager.layouts.len(), 1);
+        assert_eq!(manager.active_layout_id, Some(active));
+    }
+
+    #[test]
+    fn contextual_menu_is_exclusive_per_row() {
+        let mut manager = LayoutManager::new();
+        let first = manager.active_layout_id.unwrap();
+        let second = add_layout(
+            &mut manager,
+            "Swing Desk",
+            Some(Ticker::new("SOLUSDT", Exchange::BybitLinear)),
+        );
+
+        manager.update(Message::ToggleRowMenu(first));
+        assert_eq!(manager.open_menu, Some(first));
+        manager.update(Message::ToggleRowMenu(second));
+        assert_eq!(manager.open_menu, Some(second));
+        manager.update(Message::ToggleRowMenu(second));
+        assert!(manager.open_menu.is_none());
+    }
+
+    #[test]
+    fn suggested_market_name_replaces_prior_market_and_deduplicates() {
+        let eth = Ticker::new("ETHUSDT", Exchange::BinanceLinear);
+        assert_eq!(
+            suggested_market_name("Full Workspace — BTC", eth),
+            "Full Workspace — ETH"
+        );
+        assert_eq!(
+            suggested_market_name("Full Workspace", eth),
+            "Full Workspace — ETH"
+        );
+        assert_eq!(
+            suggested_market_name("Options Intelligence — ETH", eth),
+            "Options Intelligence — ETH"
+        );
+
+        let mut manager = LayoutManager::new();
+        let source = add_layout(
+            &mut manager,
+            "Full Workspace — BTC",
+            Some(Ticker::new("BTCUSDT", Exchange::BinanceLinear)),
+        );
+        add_layout(&mut manager, "Full Workspace — ETH", Some(eth));
+        let new_id = Uuid::new_v4();
+        assert_eq!(
+            manager.suggested_clone_name(source, eth, new_id),
+            "Full Workspace — ETH (2)"
+        );
+    }
+
+    #[test]
+    fn long_names_are_limited_to_36_chars_on_boundaries() {
+        let manager = LayoutManager::new();
+        let long = "Options Intelligence Workspace With A Very Long Name";
+        let id = Uuid::new_v4();
+        let name = manager.ensure_unique_name(long, id);
+        assert!(name.chars().count() <= MAX_WORKSPACE_NAME_CHARS);
+        assert!(name.chars().count() == MAX_WORKSPACE_NAME_CHARS);
+        assert!(name.is_char_boundary(name.len()));
+
+        let source = manager.layouts[0].id.unique;
+        let eth_name = manager.suggested_clone_name(
+            source,
+            Ticker::new("ETHUSDT", Exchange::BinanceLinear),
+            id,
+        );
+        assert!(eth_name.chars().count() <= MAX_WORKSPACE_NAME_CHARS);
+    }
+
+    #[test]
+    fn market_picker_clone_works_for_inactive_source() {
+        let mut manager = LayoutManager::new();
+        let source = add_layout(
+            &mut manager,
+            "Swing Desk",
+            Some(Ticker::new("BTCUSDT", Exchange::BinanceLinear)),
+        );
         let sol = TickerInfo::new(
-            Ticker::new("SOLUSDT", Exchange::BinanceLinear),
+            Ticker::new("SOLUSDT", Exchange::BybitLinear),
             0.01,
             0.001,
             None,
         );
-        manager.update(Message::ToggleAddMenu);
-        manager.update(Message::ToggleMarketPicker);
+
+        manager.update(Message::ToggleRowMenu(source));
+        manager.update(Message::ToggleMarketPicker(source));
         assert!(manager.is_selecting_market());
         manager.update(Message::MarketPicker(
             mini_tickers_list::Message::SearchChanged("SOLUSDT".into()),
@@ -892,84 +1474,11 @@ mod market_layout_tests {
         let action = manager.update(Message::MarketPicker(
             mini_tickers_list::Message::RowSelected(RowSelection::Switch(sol)),
         ));
-        assert!(
-            matches!(action, Some(Action::CloneForMarket { source: id, ticker }) if id == source && ticker == sol)
-        );
-        assert_eq!(manager.layouts.len(), 1);
-        assert_eq!(manager.active_layout_id().unwrap().unique, source);
+        assert!(matches!(
+            action,
+            Some(Action::CloneForMarket { source: id, ticker }) if id == source && ticker == sol
+        ));
         assert!(!manager.is_selecting_market());
-        assert!(!manager.add_menu_open);
-    }
-
-    #[test]
-    fn switching_layout_keeps_previous_active_until_application_loads_new_layout() {
-        let mut manager = LayoutManager::new();
-        let source = manager.active_layout_id().unwrap().unique;
-        let new_id = Uuid::new_v4();
-        manager.insert_layout(
-            LayoutId {
-                unique: new_id,
-                name: "SOLUSDT".into(),
-            },
-            Dashboard::empty(new_id),
-        );
-        assert!(
-            matches!(manager.update(Message::SelectActive(new_id)), Some(Action::Select(id)) if id == new_id)
-        );
-        assert_eq!(manager.active_layout_id().unwrap().unique, source);
-        manager.set_active_layout(new_id).unwrap();
-        assert_eq!(manager.active_layout_id().unwrap().unique, new_id);
-    }
-
-    #[test]
-    fn repeated_long_market_names_remain_unique_within_name_limit() {
-        let mut manager = LayoutManager::new();
-        let symbol = "SOMEMARKETWITHALONGSYMBOLUSDT";
-        for _ in 0..3 {
-            let id = Uuid::new_v4();
-            let name = manager.ensure_unique_name(symbol, id);
-            assert!(name.chars().count() <= 20);
-            assert!(!manager.layouts.iter().any(|layout| layout.id.name == name));
-            manager.insert_layout(LayoutId { unique: id, name }, Dashboard::empty(id));
-        }
-    }
-
-    #[test]
-    fn preset_creation_keeps_existing_layouts_and_generates_unique_names() {
-        let mut manager = LayoutManager::new();
-        let original = manager.layouts[0].id.clone();
-        let mut names = vec![original.name.clone()];
-        manager.update(Message::ToggleAddMenu);
-
-        for preset in WorkspacePreset::ALL {
-            for _ in 0..2 {
-                let action = manager.update(Message::CreateFromPreset(preset));
-                let Some(Action::CreateFromPreset(selected)) = action else {
-                    panic!("preset must produce a creation action");
-                };
-                assert_eq!(selected, preset);
-                assert!(!manager.add_menu_open);
-                let id = Uuid::new_v4();
-                let name = manager.ensure_unique_name(preset.short_name(), id);
-                assert!(name.chars().count() <= 20);
-                assert!(!names.contains(&name));
-                manager.insert_layout(
-                    LayoutId {
-                        unique: id,
-                        name: name.clone(),
-                    },
-                    Dashboard::empty(id),
-                );
-                names.push(name);
-            }
-        }
-
-        assert_eq!(manager.layouts.len(), 1 + WorkspacePreset::ALL.len() * 2);
-        assert_eq!(manager.layouts[0].id.unique, original.unique);
-        assert_eq!(manager.layouts[0].id.name, original.name);
-        let mut unique_names = names.clone();
-        unique_names.sort();
-        unique_names.dedup();
-        assert_eq!(unique_names.len(), names.len());
+        assert!(manager.open_menu.is_none());
     }
 }

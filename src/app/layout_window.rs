@@ -531,6 +531,15 @@ pub(crate) fn handle_go_back(
 ) -> Task<Message> {
     if confirm_dialog.is_some() {
         *confirm_dialog = None;
+    } else if workspace
+        .sidebar
+        .is_menu_active(data::sidebar::Menu::Layout)
+    {
+        if workspace.layout_manager.handle_escape() {
+            return Task::none();
+        }
+        workspace.sidebar.set_menu(None);
+        workspace.layout_manager.reset_switcher_state();
     } else if workspace.sidebar.active_menu().is_some() {
         workspace.sidebar.set_menu(None);
     } else if workspace.active_dashboard_mut().go_back(main_window) {
@@ -751,16 +760,93 @@ fn switch_active_layout(
         .chain(workspace.load_layout(window_state, layout, window_state.main_window.id))
 }
 
+fn clear_workspace_market_drawings(pane: &mut data::Pane) {
+    match pane {
+        data::Pane::Split { a, b, .. } => {
+            clear_workspace_market_drawings(a);
+            clear_workspace_market_drawings(b);
+        }
+        data::Pane::KlineChart {
+            settings,
+            drawings,
+            drawings_by_ticker,
+            ..
+        } if settings.market_source == data::layout::pane::MarketSource::Workspace => {
+            drawings.clear();
+            drawings_by_ticker.clear();
+        }
+        _ => {}
+    }
+}
+
+fn pane_has_unsupported_gex(state: &dashboard::pane::State) -> bool {
+    matches!(
+        &state.content,
+        dashboard::pane::Content::Gex {
+            unsupported: true,
+            ..
+        }
+    )
+}
+
+fn dashboard_has_unsupported_gex(dashboard: &dashboard::Dashboard) -> bool {
+    dashboard
+        .panes
+        .iter()
+        .any(|(_, state)| pane_has_unsupported_gex(state))
+        || dashboard
+            .popout
+            .values()
+            .flat_map(|(panes, _)| panes.iter())
+            .any(|(_, state)| pane_has_unsupported_gex(state))
+}
+
+fn auto_save_workspace_task(
+    workspace: &WorkspaceState,
+    window_state: &WindowState,
+) -> Task<Message> {
+    if !workspace.auto_save_workspaces {
+        return Task::none();
+    }
+    let mut active_windows = workspace
+        .active_dashboard()
+        .popout
+        .keys()
+        .copied()
+        .collect::<Vec<window::Id>>();
+    active_windows.push(window_state.main_window.id);
+    window::collect_window_specs(active_windows, Message::SaveStateRequested)
+}
+
 pub(crate) fn handle_layouts(
     window_state: &WindowState,
+    handles: &exchange::adapter::AdapterHandles,
     workspace: &mut WorkspaceState,
     notifications: &mut Notifications,
     message: modal::layout_manager::Message,
 ) -> Task<Message> {
+    let deleting_active_popouts = match &message {
+        modal::layout_manager::Message::RemoveLayout(id)
+        | modal::layout_manager::Message::ConfirmDelete(id)
+            if workspace
+                .layout_manager
+                .active_layout_id()
+                .is_some_and(|active| active.unique == *id) =>
+        {
+            workspace
+                .layout_manager
+                .get(*id)
+                .map(|layout| layout.dashboard.popout.keys().copied().collect::<Vec<_>>())
+                .unwrap_or_default()
+        }
+        _ => Vec::new(),
+    };
     let action = workspace.layout_manager.update(message);
 
     match action {
         Some(modal::layout_manager::Action::Select(layout)) => {
+            workspace.sidebar.set_menu(None);
+            workspace.layout_manager.reset_switcher_state();
             return switch_active_layout(window_state, workspace, layout);
         }
         Some(modal::layout_manager::Action::CreateFromPreset(preset)) => {
@@ -781,6 +867,8 @@ pub(crate) fn handle_layouts(
                 Some(preset.template_id()),
             );
             notifications.push(Toast::info(format!("Created workspace preset {name}")));
+            workspace.sidebar.set_menu(None);
+            workspace.layout_manager.reset_switcher_state();
             return switch_active_layout(window_state, workspace, id);
         }
         Some(modal::layout_manager::Action::Clone(id)) => {
@@ -809,21 +897,33 @@ pub(crate) fn handle_layouts(
             }
         }
         Some(modal::layout_manager::Action::CloneForMarket { source, ticker }) => {
-            let Some((mut copied, template_source)) =
+            let Some((source_name, template_source, mut copied)) =
                 workspace.layout_manager.get(source).map(|layout| {
                     (
-                        data::Dashboard::from(&layout.dashboard),
+                        layout.id.name.clone(),
                         layout.template_source,
+                        data::Dashboard::from(&layout.dashboard),
                     )
                 })
             else {
                 return Task::none();
             };
-            let unsupported_gex = layout::retarget_dashboard(&mut copied, ticker);
+            clear_workspace_market_drawings(&mut copied.pane);
+            for (pane, _) in &mut copied.popout {
+                clear_workspace_market_drawings(pane);
+            }
             let id = uuid::Uuid::new_v4();
-            let (symbol, _) = ticker.ticker.display_symbol_and_type();
-            let name = workspace.layout_manager.ensure_unique_name(&symbol, id);
-            let dashboard = layout::dashboard_from_data(copied, id);
+            let name = workspace
+                .layout_manager
+                .suggested_clone_name(source, ticker.ticker, id);
+            let mut dashboard = layout::dashboard_from_data(copied, id);
+            let market_task = dashboard
+                .switch_workspace_market(handles, window_state.main_window.id, ticker)
+                .map(move |event| Message::Dashboard {
+                    layout_id: Some(id),
+                    event,
+                });
+            let unsupported_gex = dashboard_has_unsupported_gex(&dashboard);
             workspace.layout_manager.insert_layout_with_context(
                 LayoutId {
                     unique: id,
@@ -835,29 +935,16 @@ pub(crate) fn handle_layouts(
             );
             notifications.push(Toast::info(if unsupported_gex {
                 format!(
-                    "Created {name} from the current dashboard. GEX is unsupported for this market."
+                    "Created {name} from \"{source_name}\". GEX is unsupported for this market."
                 )
             } else {
-                format!("Created {name} from the current dashboard")
+                format!("Created {name} from \"{source_name}\"")
             }));
-            return Task::done(Message::Layouts(
-                modal::layout_manager::Message::SelectActive(id),
-            ));
-        }
-        Some(modal::layout_manager::Action::Overwrite { source, target }) => {
-            let dashboard = workspace
-                .layout_manager
-                .get(source)
-                .map(|layout| data::Dashboard::from(&layout.dashboard));
-            if let Some(dashboard) = dashboard
-                && let Some(target_layout) = workspace.layout_manager.get_mut(target)
-            {
-                target_layout.dashboard = layout::dashboard_from_data(dashboard, target);
-                notifications.push(Toast::info(format!(
-                    "Saved current dashboard to {}",
-                    target_layout.id.name
-                )));
-            }
+            workspace.sidebar.set_menu(None);
+            workspace.layout_manager.reset_switcher_state();
+            let select_task = switch_active_layout(window_state, workspace, id);
+            let save_task = auto_save_workspace_task(workspace, window_state);
+            return Task::batch([select_task.chain(save_task), market_task]);
         }
         Some(modal::layout_manager::Action::Export(id)) => {
             let result = workspace
@@ -909,6 +996,41 @@ pub(crate) fn handle_layouts(
                 },
                 Message::TemplateImported,
             );
+        }
+        Some(modal::layout_manager::Action::Deleted {
+            removed,
+            next_active,
+        }) => {
+            log::debug!("WorkspaceDeleted id={removed}");
+            let close_task = Task::batch(
+                deleting_active_popouts
+                    .into_iter()
+                    .map(window::close::<window::Id>)
+                    .collect::<Vec<_>>(),
+            )
+            .discard();
+            if let Some(next) = next_active {
+                workspace.sidebar.set_menu(None);
+                workspace.layout_manager.reset_switcher_state();
+                return close_task.chain(workspace.load_layout(
+                    window_state,
+                    next,
+                    window_state.main_window.id,
+                ));
+            }
+            return close_task;
+        }
+        Some(modal::layout_manager::Action::Dismiss) => {
+            workspace.sidebar.set_menu(None);
+            workspace.layout_manager.reset_switcher_state();
+        }
+        Some(modal::layout_manager::Action::BrowseTemplates)
+        | Some(modal::layout_manager::Action::ManageWorkspaces) => {
+            workspace.sidebar.set_menu(None);
+            workspace.layout_manager.reset_switcher_state();
+            return Task::done(Message::SettingsPage(screen::settings_page::Message::Open(
+                Some(screen::settings_page::SettingsCategory::WorkspacesLayouts),
+            )));
         }
         None => {}
     }

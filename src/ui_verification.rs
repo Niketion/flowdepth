@@ -1063,6 +1063,7 @@ fn views_construct_cleanly_across_resolutions_dpi_themes_and_data_states() {
                                 2
                             },
                             expected_streams: 4,
+                            menu_open: false,
                         });
                         let status_bar = shell::status_bar_view(shell::StatusBarContext {
                             health: health.clone(),
@@ -2284,6 +2285,7 @@ fn visual_render_settings_page_with(
         connectivity_phase: ConnectivityPhase::Online,
         connected_streams: 12,
         expected_streams: 12,
+        menu_open: false,
     });
     let status_bar = shell::status_bar_view(shell::StatusBarContext {
         health,
@@ -2426,6 +2428,7 @@ fn visual_render_full_workspace(
         connectivity_phase: ConnectivityPhase::Online,
         connected_streams: 12,
         expected_streams: 12,
+        menu_open: false,
     });
     let status_bar = shell::status_bar_view(shell::StatusBarContext {
         health,
@@ -3172,6 +3175,7 @@ fn visual_m14_3_render_shell(
         connectivity_phase: ConnectivityPhase::Online,
         connected_streams: 12,
         expected_streams: 12,
+        menu_open: false,
     });
     let status_bar = shell::status_bar_view(shell::StatusBarContext {
         health,

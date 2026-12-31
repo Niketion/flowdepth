@@ -1,7 +1,7 @@
 use super::Element;
 use crate::{
     screen::ConfirmDialog,
-    style::{self, Icon, icon_text},
+    style::{self},
 };
 use iced::{
     Alignment::{self, Center},
@@ -273,29 +273,6 @@ where
     )
     .style(style::modal_container)
     .into()
-}
-
-pub fn dragger_row<'a, Message>(
-    content: Element<'a, Message>,
-    is_enabled: bool,
-) -> Element<'a, Message>
-where
-    Message: Clone + 'a,
-{
-    let content = if is_enabled {
-        let icon = icon_text(Icon::DragHandle, 11);
-        row![icon, content,]
-            .align_y(Alignment::Center)
-            .spacing(2)
-            .into()
-    } else {
-        content
-    };
-
-    container(content)
-        .padding(2)
-        .style(style::dragger_row_container)
-        .into()
 }
 
 pub fn labeled_slider<'a, T, Message: Clone + 'static>(

@@ -128,6 +128,7 @@ pub fn dashboard_from_data(dashboard: data::Dashboard, layout_id: Uuid) -> Dashb
 /// Retarget workspace-following panes to `market` without carrying market data
 /// or drawings from the source market. Independent panes stay untouched.
 /// Returns whether any workspace-following GEX pane is unsupported for `market`.
+#[cfg(test)]
 pub fn retarget_dashboard(dashboard: &mut data::Dashboard, market: exchange::TickerInfo) -> bool {
     use data::layout::pane::{ContentKind, MarketSource, PaneSetup};
     use exchange::options::{OptionsUnderlying, resolve_gex_source};
@@ -299,6 +300,7 @@ pub fn retarget_dashboard(dashboard: &mut data::Dashboard, market: exchange::Tic
     unsupported_gex
 }
 
+#[cfg(test)]
 fn retarget_comparison(
     stream_type: &mut Vec<data::stream::PersistStreamKind>,
     settings: &mut data::layout::pane::Settings,

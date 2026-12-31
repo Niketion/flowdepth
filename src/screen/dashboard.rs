@@ -1521,6 +1521,10 @@ impl Dashboard {
                     Some(VisualConfig::Comparison(chart.serializable_config()));
                 chart.selected_tickers().to_vec()
             }
+            pane::Content::Comparison(None) => {
+                Self::retarget_uninitialized_comparison(state, target);
+                return Vec::new();
+            }
             _ => Vec::new(),
         };
         let tickers = if let Some(old_primary) = previous.first().copied() {
@@ -1552,6 +1556,95 @@ impl Dashboard {
             vec![target]
         };
         state.set_content_and_streams(tickers, ContentKind::ComparisonChart)
+    }
+
+    fn retarget_uninitialized_comparison(state: &mut pane::State, target: TickerInfo) {
+        let configured: Vec<PersistStreamKind> = match &state.streams {
+            ResolvedStream::Waiting { streams, .. } | ResolvedStream::Blocked { streams, .. } => {
+                streams.clone()
+            }
+            ResolvedStream::PartiallyReady { configured, .. } => configured.clone(),
+            ResolvedStream::Ready(streams) => streams
+                .iter()
+                .cloned()
+                .map(PersistStreamKind::from)
+                .collect(),
+        };
+        let mut configured_tickers: Vec<exchange::Ticker> = Vec::new();
+        for stream in &configured {
+            let ticker = stream.ticker();
+            if !configured_tickers.contains(&ticker) {
+                configured_tickers.push(ticker);
+            }
+        }
+        let Some(&old_primary) = configured_tickers.first() else {
+            return;
+        };
+        if old_primary == target.ticker {
+            return;
+        }
+        let target_was_secondary = configured_tickers
+            .iter()
+            .skip(1)
+            .any(|ticker| *ticker == target.ticker);
+        if target_was_secondary {
+            Self::swap_comparison_visual_identity(state, old_primary, target.ticker);
+        }
+        let setup = data::layout::pane::PaneSetup::new(
+            ContentKind::ComparisonChart,
+            target,
+            None,
+            state.settings.selected_basis,
+            state.settings.tick_multiply,
+        );
+        if old_primary.exchange != target.exchange() {
+            state.settings.selected_basis = setup.basis;
+            state.settings.tick_multiply = setup.tick_multiplier;
+        }
+        let mut retargeted: Vec<PersistStreamKind> = Vec::with_capacity(configured.len());
+        for mut stream in configured {
+            match &mut stream {
+                PersistStreamKind::Kline { ticker, timeframe } => {
+                    if *ticker == old_primary {
+                        *ticker = target.ticker;
+                    } else if target_was_secondary && *ticker == target.ticker {
+                        *ticker = old_primary;
+                    }
+                    if *ticker == target.ticker
+                        && !target.exchange().supports_kline_timeframe(*timeframe)
+                    {
+                        let basis = setup.basis.unwrap_or_else(|| {
+                            data::chart::Basis::default_kline_time(Some(target), *timeframe)
+                        });
+                        if let data::chart::Basis::Time(supported) = basis {
+                            *timeframe = supported;
+                        }
+                    }
+                }
+                PersistStreamKind::Trades { ticker } => {
+                    if *ticker == old_primary {
+                        *ticker = target.ticker;
+                    } else if target_was_secondary && *ticker == target.ticker {
+                        *ticker = old_primary;
+                    }
+                }
+                PersistStreamKind::Depth(depth) | PersistStreamKind::DepthAndTrades(depth) => {
+                    if depth.ticker == old_primary {
+                        depth.ticker = target.ticker;
+                    } else if target_was_secondary && depth.ticker == target.ticker {
+                        depth.ticker = old_primary;
+                    }
+                    if depth.ticker == target.ticker && old_primary.exchange != target.exchange() {
+                        depth.depth_aggr = setup.depth_aggr;
+                        depth.push_freq = setup.push_freq;
+                    }
+                }
+            }
+            if !retargeted.contains(&stream) {
+                retargeted.push(stream);
+            }
+        }
+        state.streams = ResolvedStream::waiting(retargeted);
     }
 
     fn swap_comparison_visual_identity(

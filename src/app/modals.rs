@@ -324,13 +324,17 @@ pub(crate) fn handle_sidebar(
             sidebar::Menu::Network,
         ))) => {
             *network_editor = NetworkEditor::new(network_config);
+            workspace.layout_manager.reset_switcher_state();
         }
         Some(crate::screen::dashboard::sidebar::Action::MenuChanged(Some(
             sidebar::Menu::Layout | sidebar::Menu::AddView,
         ))) => {
             settings_page.update(screen::settings_page::Message::Close);
+            workspace.layout_manager.reset_switcher_state();
         }
-        Some(crate::screen::dashboard::sidebar::Action::MenuChanged(_)) => {}
+        Some(crate::screen::dashboard::sidebar::Action::MenuChanged(_)) => {
+            workspace.layout_manager.reset_switcher_state();
+        }
         Some(crate::screen::dashboard::sidebar::Action::AddViewSelected(kind)) => {
             settings_page.update(screen::settings_page::Message::Close);
             let handles = data_sources.exchange.clone();
