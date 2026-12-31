@@ -335,9 +335,10 @@ pub(crate) fn handle_sidebar(
             settings_page.update(screen::settings_page::Message::Close);
             let handles = data_sources.exchange.clone();
             let main_window = window_state.main_window.id;
+            let workspace_market = workspace.active_workspace_market(main_window);
             return workspace
                 .active_dashboard_mut()
-                .add_view(&handles, main_window, kind)
+                .add_view(&handles, main_window, kind, workspace_market)
                 .map(|event| Message::Dashboard {
                     layout_id: None,
                     event,
@@ -347,27 +348,20 @@ pub(crate) fn handle_sidebar(
             let main_window_id = window_state.main_window.id;
             let handles = data_sources.exchange.clone();
 
-            let task = {
-                if let Some(kind) = content {
-                    workspace.active_dashboard_mut().init_focused_pane(
-                        &handles,
-                        main_window_id,
-                        ticker_info,
-                        kind,
-                    )
-                } else {
-                    workspace.active_dashboard_mut().switch_active_pane_ticker(
-                        &handles,
-                        main_window_id,
-                        ticker_info,
-                    )
-                }
-            };
+            if let Some(kind) = content {
+                let task = workspace.active_dashboard_mut().init_focused_pane(
+                    &handles,
+                    main_window_id,
+                    ticker_info,
+                    kind,
+                );
+                return task.map(move |msg| Message::Dashboard {
+                    layout_id: None,
+                    event: msg,
+                });
+            }
 
-            return task.map(move |msg| Message::Dashboard {
-                layout_id: None,
-                event: msg,
-            });
+            return workspace.switch_active_workspace_market(&handles, main_window_id, ticker_info);
         }
         Some(crate::screen::dashboard::sidebar::Action::ErrorOccurred(err)) => {
             notifications.push(Toast::error(err.to_string()));
@@ -407,13 +401,11 @@ pub(crate) fn handle_command_palette(
         )),
         CommandAction::SwitchMarket(ticker_info) => {
             let main_window = window_state.main_window.id;
-            workspace
-                .active_dashboard_mut()
-                .switch_active_pane_ticker(&data_sources.exchange, main_window, ticker_info)
-                .map(|event| Message::Dashboard {
-                    layout_id: None,
-                    event,
-                })
+            workspace.switch_active_workspace_market(
+                &data_sources.exchange,
+                main_window,
+                ticker_info,
+            )
         }
         CommandAction::OpenMenu(menu) => match menu {
             sidebar::Menu::Settings => Task::done(Message::SettingsPage(

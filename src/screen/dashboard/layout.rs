@@ -80,6 +80,22 @@ pub(super) fn from_config(
     let mut stream_index = StreamIndex::default();
     ingestion::sync_stream_index_from_panes(&panes, &popout, &mut stream_index);
     let _ = ingestion::rebuild_streams_from_index(&stream_index, &mut streams);
+    let workspace_market = panes
+        .iter()
+        .map(|(_, state)| state)
+        .chain(
+            popout
+                .values()
+                .flat_map(|(panes, _)| panes.iter().map(|(_, state)| state)),
+        )
+        .filter(|state| state.market_source() == data::layout::pane::MarketSource::Workspace)
+        .find_map(|state| {
+            state.stream_pair().or_else(|| {
+                state
+                    .gex_liquidity_resolution()
+                    .and_then(|(_, reference, _)| reference)
+            })
+        });
 
     Dashboard {
         panes,
@@ -93,6 +109,7 @@ pub(super) fn from_config(
         market: crate::connector::market::MarketData::new(),
         trade_fetches: TradeFetchTracker::default(),
         favorite_drawing_tools: Vec::new(),
+        workspace_market,
     }
 }
 

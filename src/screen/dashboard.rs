@@ -35,7 +35,10 @@ use crate::{
 };
 use data::{
     UserTimezone,
-    layout::{WindowSpec, pane::ContentKind, pane::VisualConfig},
+    layout::{
+        WindowSpec,
+        pane::{ContentKind, MarketSource, VisualConfig},
+    },
     stream::PersistStreamKind,
 };
 use exchange::{
@@ -113,6 +116,7 @@ pub struct Dashboard {
     pub(crate) market: crate::connector::market::MarketData,
     trade_fetches: TradeFetchTracker,
     favorite_drawing_tools: Vec<data::chart::kline::drawing::DrawingTool>,
+    workspace_market: Option<TickerInfo>,
 }
 
 #[derive(Debug, Clone)]
@@ -147,6 +151,10 @@ impl Dashboard {
             self.invalidate_stream_cache();
             self.rebuild_stream_index();
         }
+    }
+
+    pub fn workspace_market(&self) -> Option<TickerInfo> {
+        self.workspace_market
     }
 
     pub fn sync_favorite_drawing_tools(
@@ -616,8 +624,26 @@ impl Dashboard {
         let dispatch_cursor = self.market.store().live_trade_cursor();
         let mut pending_trade_fetches = Vec::new();
         let mut pending_event = None;
+        let pane_uuid = self
+            .get_pane(main_window.id, window, pane)
+            .map(pane::State::unique_id);
+        let sync_to_workspace = matches!(
+            &local,
+            pane::Event::SetMarketSource(MarketSource::Workspace)
+                | pane::Event::NewsInteraction(crate::chart::news::Message::MarketSource(
+                    MarketSource::Workspace
+                ))
+        );
+        let workspace_market_target = sync_to_workspace
+            .then(|| self.resolve_workspace_market(main_window.id, pane_uuid))
+            .flatten();
         if let Some(state) = self.get_mut_pane(main_window.id, window, pane) {
             let effect = state.update(local);
+            let effect = if sync_to_workspace && effect.is_none() {
+                Some(pane::Effect::SyncPaneToWorkspaceMarket(pane))
+            } else {
+                effect
+            };
             let task = match effect {
                 None => Task::none(),
                 Some(pane::Effect::RefreshStreams) => self.refresh_streams(main_window.id),
@@ -632,6 +658,45 @@ impl Dashboard {
                 .chain(self.refresh_streams(main_window.id)),
                 Some(pane::Effect::SwitchFocusedPaneTicker(ticker_info)) => {
                     self.switch_active_pane_ticker(handles, main_window.id, ticker_info)
+                }
+                Some(pane::Effect::SyncPaneToWorkspaceMarket(sync_pane)) => {
+                    if let Some(target) = workspace_market_target {
+                        let target_uuid = if sync_pane == pane {
+                            pane_uuid
+                        } else {
+                            self.get_pane(main_window.id, window, sync_pane)
+                                .map(pane::State::unique_id)
+                        };
+                        if let Some(target_uuid) = target_uuid {
+                            let streams = self.apply_workspace_market_to_pane(
+                                main_window.id,
+                                target_uuid,
+                                target,
+                            );
+                            self.reconcile_gex_liquidity_references(main_window.id);
+                            let _ = self.refresh_streams(main_window.id);
+                            let fetch_tasks = streams
+                                .into_iter()
+                                .filter(|stream| matches!(stream, StreamKind::Kline { .. }))
+                                .map(|stream| {
+                                    fetcher::kline_fetch_task(
+                                        handles.clone(),
+                                        self.layout_id,
+                                        target_uuid,
+                                        stream,
+                                        None,
+                                        None,
+                                    )
+                                    .map(Message::from)
+                                })
+                                .collect::<Vec<_>>();
+                            Task::batch(fetch_tasks)
+                        } else {
+                            Task::none()
+                        }
+                    } else {
+                        Task::none()
+                    }
                 }
                 Some(pane::Effect::ScrollNews(id)) => iced::widget::operation::snap_to(
                     id,
@@ -888,6 +953,7 @@ impl Dashboard {
                 timezone,
                 tickers_table,
                 allow_native_popout,
+                self.workspace_market(),
             )
         })
         .min_size(80.0)
@@ -924,6 +990,7 @@ impl Dashboard {
                         timezone,
                         tickers_table,
                         allow_native_popout,
+                        self.workspace_market(),
                     )
                 })
                 .on_click(pane::Message::PaneClicked),
@@ -1095,6 +1162,7 @@ impl Dashboard {
             state.settings.visual_config = None;
         }
 
+        state.set_market_source(MarketSource::Independent);
         let streams = state.set_content_and_streams(vec![ticker_info], content_kind);
         state.sync_favorite_drawing_tools(&favorite_drawing_tools);
 
@@ -1127,7 +1195,11 @@ impl Dashboard {
         handles: &AdapterHandles,
         main_window: window::Id,
         content_kind: ContentKind,
+        workspace_market: Option<TickerInfo>,
     ) -> Task<Message> {
+        if let Some(market) = workspace_market {
+            self.workspace_market = Some(market);
+        }
         let inherited_ticker = self.focus.and_then(|(window, pane)| {
             self.get_pane(main_window, window, pane).and_then(|state| {
                 state.stream_pair().or_else(|| {
@@ -1162,14 +1234,41 @@ impl Dashboard {
         };
 
         self.focus = Some((window, target_pane));
+        if let Some(state) = self.get_mut_pane(main_window, window, target_pane) {
+            state.set_market_source(MarketSource::Workspace);
+        }
 
-        let compatible_ticker = inherited_ticker.filter(|ticker| {
-            if content_kind == ContentKind::NewsTracker {
-                return false;
+        if content_kind == ContentKind::NewsTracker {
+            let Some(state) = self.get_mut_pane(main_window, window, target_pane) else {
+                return Task::none();
+            };
+            let task = match state.update(pane::Event::ContentSelected(content_kind)) {
+                Some(pane::Effect::FocusWidget(id)) => iced::widget::operation::focus(id),
+                _ => Task::none(),
+            };
+            state.set_market_source(MarketSource::Workspace);
+            if let Some(market) = workspace_market {
+                let (symbol, _) = market.ticker.display_symbol_and_type();
+                if let pane::Content::News(news) = &mut state.content {
+                    news.config.workspace_asset = Some(data::news::normalize_asset(&symbol));
+                    news.config.market_source = MarketSource::Workspace;
+                }
             }
-            content_kind != ContentKind::GexChart
-                || exchange::options::resolve_gex_source(ticker.ticker).is_some()
-        });
+            let streams_changed = self.sync_pane_stream_index(main_window, window, target_pane);
+            if streams_changed {
+                let _ = self.refresh_streams(main_window);
+            }
+            self.invalidate_gex_consumers_cache();
+            return task;
+        }
+
+        let compatible_ticker = match workspace_market {
+            Some(market) => Some(market),
+            None => inherited_ticker.filter(|ticker| {
+                content_kind != ContentKind::GexChart
+                    || exchange::options::resolve_gex_source(ticker.ticker).is_some()
+            }),
+        };
         if let Some(ticker) = compatible_ticker {
             return self.init_pane(
                 handles,
@@ -1248,6 +1347,245 @@ impl Dashboard {
         }
 
         self.init_focused_pane(handles, main_window, ticker_info, content_kind)
+    }
+
+    fn pane_workspace_market_ticker(state: &pane::State) -> Option<TickerInfo> {
+        state.stream_pair().or_else(|| {
+            state
+                .gex_liquidity_resolution()
+                .and_then(|(_, reference, _)| reference)
+        })
+    }
+
+    fn resolve_workspace_market(
+        &self,
+        main_window: window::Id,
+        exclude_pane_id: Option<uuid::Uuid>,
+    ) -> Option<TickerInfo> {
+        self.workspace_market.or_else(|| {
+            self.iter_all_panes(main_window)
+                .filter(|(_, _, state)| {
+                    Some(state.unique_id()) != exclude_pane_id
+                        && state.market_source() == MarketSource::Workspace
+                })
+                .find_map(|(_, _, state)| Self::pane_workspace_market_ticker(state))
+        })
+    }
+
+    pub fn switch_workspace_market(
+        &mut self,
+        handles: &AdapterHandles,
+        main_window: window::Id,
+        target: TickerInfo,
+    ) -> Task<Message> {
+        self.workspace_market = Some(target);
+        let pane_ids: Vec<uuid::Uuid> = self
+            .iter_all_panes(main_window)
+            .filter(|(_, _, state)| state.market_source() == MarketSource::Workspace)
+            .map(|(_, _, state)| state.unique_id())
+            .collect();
+        let mut fetch_tasks = Vec::new();
+        for pane_id in pane_ids {
+            let streams = self.apply_workspace_market_to_pane(main_window, pane_id, target);
+            for stream in streams {
+                if matches!(stream, StreamKind::Kline { .. }) {
+                    fetch_tasks.push(
+                        fetcher::kline_fetch_task(
+                            handles.clone(),
+                            self.layout_id,
+                            pane_id,
+                            stream,
+                            None,
+                            None,
+                        )
+                        .map(Message::from),
+                    );
+                }
+            }
+        }
+        self.reconcile_gex_liquidity_references(main_window);
+        let _ = self.refresh_streams(main_window);
+        Task::batch(fetch_tasks)
+    }
+
+    pub fn apply_workspace_market_to_pane(
+        &mut self,
+        main_window: window::Id,
+        pane_id: uuid::Uuid,
+        target: TickerInfo,
+    ) -> Vec<StreamKind> {
+        let is_workspace = self
+            .get_mut_pane_state_by_uuid(main_window, pane_id)
+            .is_some_and(|state| state.market_source() == MarketSource::Workspace);
+        if !is_workspace {
+            return Vec::new();
+        }
+        self.trade_fetches.cancel_pane(pane_id);
+        let favorites = self.favorite_drawing_tools.clone();
+        let Some(state) = self.get_mut_pane_state_by_uuid(main_window, pane_id) else {
+            return Vec::new();
+        };
+        let kind = state.content.kind();
+        match kind {
+            ContentKind::CandlestickChart
+            | ContentKind::FootprintChart
+            | ContentKind::HeatmapChart
+            | ContentKind::ShaderHeatmap
+            | ContentKind::Ladder
+            | ContentKind::TimeAndSales => {
+                let streams = state.set_content_and_streams(vec![target], kind);
+                state.sync_favorite_drawing_tools(&favorites);
+                state.status = pane::Status::Ready;
+                streams
+            }
+            ContentKind::GexChart => {
+                Self::apply_gex_workspace_market(state, target);
+                state.status = pane::Status::Ready;
+                Vec::new()
+            }
+            ContentKind::ComparisonChart => {
+                let streams = Self::apply_comparison_workspace_market(state, target);
+                state.status = pane::Status::Ready;
+                streams
+            }
+            ContentKind::NewsTracker => {
+                if let pane::Content::News(news) = &mut state.content {
+                    let (symbol, _) = target.ticker.display_symbol_and_type();
+                    news.config.workspace_asset = Some(data::news::normalize_asset(&symbol));
+                }
+                state.status = pane::Status::Ready;
+                Vec::new()
+            }
+            ContentKind::Starter => Vec::new(),
+        }
+    }
+
+    fn apply_gex_workspace_market(state: &mut pane::State, target: TickerInfo) {
+        let config = match &state.content {
+            pane::Content::Gex { chart, .. } => chart.as_ref().map(|chart| *chart.config()),
+            _ => None,
+        }
+        .or_else(|| {
+            state
+                .settings
+                .visual_config
+                .as_ref()
+                .and_then(VisualConfig::gex)
+        });
+        if let Some(config) = config {
+            state.settings.visual_config = Some(VisualConfig::Gex(config));
+        }
+        if let Some(source) = exchange::options::resolve_gex_source(target.ticker) {
+            let underlying = source.source_underlying();
+            state.content = pane::Content::Gex {
+                chart: Some(crate::chart::gex::GexChart::new(
+                    underlying,
+                    config,
+                    Some(target),
+                )),
+                underlying,
+                liquidity_reference: Some(target),
+                liquidity_reference_source: Some(pane::GexLiquidityReferenceSource::Manual),
+                unsupported: false,
+            };
+        } else {
+            log::warn!(
+                "GEX UnsupportedUnderlying symbol={}",
+                target.ticker.display_symbol_and_type().0
+            );
+            state.content = pane::Content::Gex {
+                chart: None,
+                underlying: exchange::options::OptionsUnderlying::Btc,
+                liquidity_reference: None,
+                liquidity_reference_source: None,
+                unsupported: true,
+            };
+        }
+        state.streams = ResolvedStream::Ready(Vec::new());
+        state.reconcile_gex_liquidity_stream();
+    }
+
+    fn apply_comparison_workspace_market(
+        state: &mut pane::State,
+        target: TickerInfo,
+    ) -> Vec<StreamKind> {
+        let previous = match &state.content {
+            pane::Content::Comparison(Some(chart)) => {
+                state.settings.visual_config =
+                    Some(VisualConfig::Comparison(chart.serializable_config()));
+                chart.selected_tickers().to_vec()
+            }
+            _ => Vec::new(),
+        };
+        let tickers = if let Some(old_primary) = previous.first().copied() {
+            let target_was_secondary = previous
+                .iter()
+                .skip(1)
+                .any(|ticker| ticker.ticker == target.ticker);
+            if target_was_secondary && old_primary.ticker != target.ticker {
+                let swap_index = previous
+                    .iter()
+                    .skip(1)
+                    .position(|ticker| ticker.ticker == target.ticker)
+                    .map(|index| index + 1);
+                if let Some(swap_index) = swap_index {
+                    Self::swap_comparison_visual_identity(state, old_primary.ticker, target.ticker);
+                    let mut tickers = previous;
+                    tickers[0] = target;
+                    tickers[swap_index] = old_primary;
+                    dedup_tickers(tickers)
+                } else {
+                    vec![target]
+                }
+            } else {
+                let mut tickers = previous;
+                tickers[0] = target;
+                dedup_tickers(tickers)
+            }
+        } else {
+            vec![target]
+        };
+        state.set_content_and_streams(tickers, ContentKind::ComparisonChart)
+    }
+
+    fn swap_comparison_visual_identity(
+        state: &mut pane::State,
+        previous_primary: exchange::Ticker,
+        target: exchange::Ticker,
+    ) {
+        let Some(VisualConfig::Comparison(config)) = &mut state.settings.visual_config else {
+            return;
+        };
+        let previous = exchange::SerTicker::from_parts(previous_primary);
+        let next = exchange::SerTicker::from_parts(target);
+        for (key, _) in &mut config.colors {
+            if *key == previous {
+                *key = next.clone();
+            } else if *key == next {
+                *key = previous.clone();
+            }
+        }
+        config
+            .names
+            .retain(|(key, _)| *key != previous && *key != next);
+        let mut seen_colors = Vec::new();
+        config.colors.retain(|(key, _)| {
+            if seen_colors.contains(key) {
+                false
+            } else {
+                seen_colors.push(key.clone());
+                true
+            }
+        });
+        let mut seen_names = Vec::new();
+        config.names.retain(|(key, _)| {
+            if seen_names.contains(key) {
+                false
+            } else {
+                seen_names.push(key.clone());
+                true
+            }
+        });
     }
 
     pub fn toggle_trade_fetch(&mut self, is_enabled: bool, main_window: &Window) {
@@ -1760,6 +2098,21 @@ impl Dashboard {
             reconnect_time,
         )
     }
+}
+
+fn dedup_tickers(tickers: Vec<TickerInfo>) -> Vec<TickerInfo> {
+    let mut seen = Vec::new();
+    tickers
+        .into_iter()
+        .filter(|ticker| {
+            if seen.contains(&ticker.ticker) {
+                false
+            } else {
+                seen.push(ticker.ticker);
+                true
+            }
+        })
+        .collect()
 }
 
 impl From<fetcher::FetchUpdate> for Message {
@@ -2607,5 +2960,936 @@ mod stream_invalidation_tests {
         assert_eq!(runs[0].until_time, previous_until);
         assert_eq!(runs[1].start_time, reconnect);
         assert_eq!(runs[1].until_time, UnixMs::new(reconnect.as_u64() + 60_000));
+    }
+}
+
+#[cfg(test)]
+mod workspace_market_tests {
+    use super::*;
+    use crate::chart::news::Message as NewsMessage;
+    use data::chart::{
+        Basis,
+        indicator::{KlineIndicator, UiIndicator},
+        kline::drawing::{Drawing, DrawingGeometry, DrawingX},
+    };
+    use exchange::{
+        Ticker, Timeframe,
+        adapter::{Exchange, MarketKind, Venue},
+        options::{GexSource, OptionsUnderlying},
+        unit::{Price, Qty},
+    };
+
+    fn ticker_on(symbol: &str, exchange: Exchange, min_ticksize: f32) -> TickerInfo {
+        TickerInfo::new(Ticker::new(symbol, exchange), min_ticksize, 0.001, None)
+    }
+
+    fn market_ticker(symbol: &str) -> TickerInfo {
+        ticker_on(symbol, Exchange::BinanceLinear, 0.01)
+    }
+
+    fn kline_stream(ticker_info: TickerInfo, timeframe: Timeframe) -> StreamKind {
+        StreamKind::Kline {
+            ticker_info,
+            timeframe,
+        }
+    }
+
+    fn test_data_sources() -> DataSources {
+        let client = reqwest::Client::new();
+        let exchange = AdapterHandles::spawn_venues(&client, std::iter::empty::<Venue>(), None);
+        DataSources {
+            exchange,
+            server: None,
+        }
+    }
+
+    fn pane_tree(mut panes: Vec<pane::State>) -> Configuration<pane::State> {
+        assert!(!panes.is_empty(), "pane tree needs at least one pane");
+        if panes.len() == 1 {
+            return Configuration::Pane(panes.pop().expect("single pane"));
+        }
+        let right = panes.split_off(panes.len() / 2);
+        Configuration::Split {
+            axis: pane_grid::Axis::Vertical,
+            ratio: 0.5,
+            a: Box::new(pane_tree(panes)),
+            b: Box::new(pane_tree(right)),
+        }
+    }
+
+    fn state_by_id(dashboard: &Dashboard, id: uuid::Uuid) -> &pane::State {
+        dashboard
+            .panes
+            .iter()
+            .find_map(|(_, state)| (state.unique_id() == id).then_some(state))
+            .expect("pane state")
+    }
+
+    fn state_by_id_mut(dashboard: &mut Dashboard, id: uuid::Uuid) -> &mut pane::State {
+        dashboard
+            .panes
+            .iter_mut()
+            .find_map(|(_, state)| {
+                if state.unique_id() == id {
+                    Some(state)
+                } else {
+                    None
+                }
+            })
+            .expect("pane state")
+    }
+
+    fn pane_handle(dashboard: &Dashboard, id: uuid::Uuid) -> pane_grid::Pane {
+        dashboard
+            .panes
+            .iter()
+            .find_map(|(handle, state)| (state.unique_id() == id).then_some(*handle))
+            .expect("pane handle")
+    }
+
+    fn ready_streams(state: &pane::State) -> Vec<StreamKind> {
+        state
+            .streams
+            .ready_iter()
+            .expect("ready streams")
+            .copied()
+            .collect()
+    }
+
+    fn candlestick_state(
+        ticker_info: TickerInfo,
+        timeframe: Timeframe,
+        indicators: &[KlineIndicator],
+    ) -> pane::State {
+        let mut state = pane::State::default();
+        state.set_content_and_streams(vec![ticker_info], ContentKind::CandlestickChart);
+        if state.settings.selected_basis != Some(Basis::Time(timeframe)) {
+            state.settings.selected_basis = Some(Basis::Time(timeframe));
+            state.set_content_and_streams(vec![ticker_info], ContentKind::CandlestickChart);
+        }
+        for indicator in indicators {
+            state
+                .content
+                .toggle_indicator(UiIndicator::Kline(*indicator));
+        }
+        if !indicators.is_empty() {
+            state.reconcile_candlestick_trade_stream();
+        }
+        state
+    }
+
+    fn gex_state(ticker_info: TickerInfo) -> pane::State {
+        let mut state = pane::State::default();
+        state.set_content_and_streams(vec![ticker_info], ContentKind::GexChart);
+        state
+    }
+
+    fn news_state(workspace_asset: &str) -> pane::State {
+        let mut state = pane::State::default();
+        state.set_content_and_streams(Vec::new(), ContentKind::NewsTracker);
+        if let pane::Content::News(news) = &mut state.content {
+            news.config.market_source = MarketSource::Workspace;
+            news.config.workspace_asset = Some(workspace_asset.to_string());
+        }
+        state
+    }
+
+    fn comparison_state(tickers: &[TickerInfo], timeframe: Timeframe) -> pane::State {
+        let mut state = pane::State::default();
+        state.set_content_and_streams(tickers.to_vec(), ContentKind::ComparisonChart);
+        if state.settings.selected_basis != Some(Basis::Time(timeframe)) {
+            state.settings.selected_basis = Some(Basis::Time(timeframe));
+            state.set_content_and_streams(tickers.to_vec(), ContentKind::ComparisonChart);
+        }
+        state
+    }
+
+    fn assert_workspace_candlestick_identity(
+        dashboard: &Dashboard,
+        pane_id: uuid::Uuid,
+        expected: TickerInfo,
+    ) {
+        let state = state_by_id(dashboard, pane_id);
+        assert_eq!(state.market_source(), MarketSource::Workspace);
+        assert_eq!(state.stream_pair(), Some(expected));
+        let expected_streams = vec![kline_stream(expected, Timeframe::M5)];
+        assert_eq!(ready_streams(state), expected_streams);
+        match &state.content {
+            pane::Content::Kline {
+                chart: Some(chart), ..
+            } => {
+                assert_eq!(chart.ticker_info(), expected);
+                assert_eq!(chart.ticker_info().exchange(), expected.exchange());
+                assert_eq!(chart.ticker_info().market_type(), expected.market_type());
+            }
+            _ => panic!("expected candlestick chart"),
+        }
+        assert_eq!(dashboard.pane_streams(), expected_streams);
+        assert_eq!(
+            dashboard.subscriber_count_for_bench(&expected_streams[0]),
+            1
+        );
+    }
+
+    #[test]
+    fn workspace_market_switch_updates_following_panes_and_preserves_independent_pane() {
+        let btc = market_ticker("BTCUSDT");
+        let eth = market_ticker("ETHUSDT");
+        let sol = market_ticker("SOLUSDT");
+        let ws_candle_1 = candlestick_state(
+            btc,
+            Timeframe::M5,
+            &[KlineIndicator::Vwap, KlineIndicator::Rsi],
+        );
+        let ws_candle_1_id = ws_candle_1.unique_id();
+        let ws_candle_2 = candlestick_state(btc, Timeframe::M5, &[KlineIndicator::Vwap]);
+        let ws_candle_2_id = ws_candle_2.unique_id();
+        let mut independent = candlestick_state(btc, Timeframe::M15, &[KlineIndicator::Rsi]);
+        independent.set_market_source(MarketSource::Independent);
+        let independent_id = independent.unique_id();
+        let gex = gex_state(btc);
+        let gex_id = gex.unique_id();
+        let news = news_state("BTC");
+        let news_id = news.unique_id();
+        let comparison = comparison_state(&[btc, sol], Timeframe::M30);
+        let comparison_id = comparison.unique_id();
+
+        let main = window::Id::unique();
+        let mut dashboard = Dashboard::from_config(
+            pane_tree(vec![
+                ws_candle_1,
+                ws_candle_2,
+                independent,
+                gex,
+                news,
+                comparison,
+            ]),
+            Vec::new(),
+            uuid::Uuid::new_v4(),
+        );
+        assert_eq!(dashboard.workspace_market(), Some(btc));
+        let data_sources = test_data_sources();
+        let _ = dashboard.switch_workspace_market(&data_sources.exchange, main, eth);
+        assert_eq!(dashboard.workspace_market(), Some(eth));
+
+        let ws1 = state_by_id(&dashboard, ws_candle_1_id);
+        assert_eq!(ws1.market_source(), MarketSource::Workspace);
+        assert_eq!(ws1.stream_pair(), Some(eth));
+        match &ws1.content {
+            pane::Content::Kline {
+                chart: Some(chart),
+                indicators,
+                ..
+            } => {
+                assert_eq!(chart.ticker_info(), eth);
+                assert_eq!(chart.basis(), Basis::Time(Timeframe::M5));
+                assert_eq!(
+                    indicators,
+                    &vec![
+                        KlineIndicator::Volume,
+                        KlineIndicator::Vwap,
+                        KlineIndicator::Rsi
+                    ]
+                );
+            }
+            _ => panic!("expected workspace candlestick chart"),
+        }
+        let ws1_streams = ready_streams(ws1);
+        assert!(ws1_streams.contains(&kline_stream(eth, Timeframe::M5)));
+        assert!(ws1_streams.contains(&StreamKind::Trades { ticker_info: eth }));
+        assert!(ws1_streams.iter().all(|stream| stream.ticker_info() == eth));
+
+        let ws2 = state_by_id(&dashboard, ws_candle_2_id);
+        assert_eq!(ws2.market_source(), MarketSource::Workspace);
+        assert_eq!(ws2.stream_pair(), Some(eth));
+        match &ws2.content {
+            pane::Content::Kline {
+                chart: Some(chart),
+                indicators,
+                ..
+            } => {
+                assert_eq!(chart.ticker_info(), eth);
+                assert_eq!(chart.basis(), Basis::Time(Timeframe::M5));
+                assert_eq!(
+                    indicators,
+                    &vec![KlineIndicator::Volume, KlineIndicator::Vwap]
+                );
+            }
+            _ => panic!("expected workspace candlestick chart"),
+        }
+
+        let independent = state_by_id(&dashboard, independent_id);
+        assert_eq!(independent.market_source(), MarketSource::Independent);
+        assert_eq!(independent.stream_pair(), Some(btc));
+        match &independent.content {
+            pane::Content::Kline {
+                chart: Some(chart),
+                indicators,
+                ..
+            } => {
+                assert_eq!(chart.ticker_info(), btc);
+                assert_eq!(chart.basis(), Basis::Time(Timeframe::M15));
+                assert_eq!(
+                    indicators,
+                    &vec![KlineIndicator::Volume, KlineIndicator::Rsi]
+                );
+            }
+            _ => panic!("expected independent candlestick chart"),
+        }
+        assert_eq!(
+            ready_streams(independent),
+            vec![kline_stream(btc, Timeframe::M15)]
+        );
+
+        let eth_kline_m5 = kline_stream(eth, Timeframe::M5);
+        let eth_trades = StreamKind::Trades { ticker_info: eth };
+        let btc_kline_m15 = kline_stream(btc, Timeframe::M15);
+        assert_eq!(dashboard.subscriber_count_for_bench(&eth_kline_m5), 2);
+        assert_eq!(dashboard.subscriber_count_for_bench(&eth_trades), 2);
+        assert_eq!(dashboard.subscriber_count_for_bench(&btc_kline_m15), 1);
+        let configured = dashboard.configured_market_streams(|_| None);
+        assert_eq!(
+            configured
+                .iter()
+                .filter(|stream| **stream == eth_kline_m5)
+                .count(),
+            1
+        );
+        assert_eq!(
+            configured
+                .iter()
+                .filter(|stream| **stream == eth_trades)
+                .count(),
+            1
+        );
+        assert_eq!(
+            configured
+                .iter()
+                .filter(|stream| **stream == btc_kline_m15)
+                .count(),
+            1
+        );
+        assert!(configured.contains(&btc_kline_m15));
+        assert!(!configured.contains(&kline_stream(btc, Timeframe::M5)));
+
+        let comparison = state_by_id(&dashboard, comparison_id);
+        assert_eq!(comparison.market_source(), MarketSource::Workspace);
+        match &comparison.content {
+            pane::Content::Comparison(Some(chart)) => {
+                assert_eq!(chart.selected_tickers(), &[eth, sol]);
+                assert_eq!(chart.timeframe, Timeframe::M30);
+            }
+            _ => panic!("expected comparison chart"),
+        }
+        assert_eq!(
+            ready_streams(comparison),
+            vec![
+                kline_stream(eth, Timeframe::M30),
+                kline_stream(sol, Timeframe::M30)
+            ]
+        );
+
+        let gex = state_by_id(&dashboard, gex_id);
+        match &gex.content {
+            pane::Content::Gex {
+                chart: Some(chart),
+                underlying,
+                liquidity_reference,
+                liquidity_reference_source,
+                unsupported,
+            } => {
+                assert_eq!(*underlying, OptionsUnderlying::Eth);
+                assert_eq!(chart.underlying(), OptionsUnderlying::Eth);
+                assert_eq!(chart.liquidity_reference(), Some(eth));
+                assert_eq!(*liquidity_reference, Some(eth));
+                assert_eq!(
+                    *liquidity_reference_source,
+                    Some(pane::GexLiquidityReferenceSource::Manual)
+                );
+                assert!(!unsupported);
+            }
+            _ => panic!("expected GEX chart"),
+        }
+        assert_eq!(
+            gex.gex_liquidity_resolution(),
+            Some((
+                OptionsUnderlying::Eth,
+                Some(eth),
+                Some(pane::GexLiquidityReferenceSource::Manual)
+            ))
+        );
+
+        let news = state_by_id(&dashboard, news_id);
+        match &news.content {
+            pane::Content::News(tracker) => {
+                assert_eq!(tracker.config.market_source, MarketSource::Workspace);
+                assert_eq!(tracker.config.workspace_asset.as_deref(), Some("ETH"));
+                assert!(tracker.config.assets.is_empty());
+                assert_eq!(
+                    data::news::effective_assets(&tracker.config),
+                    vec!["ETH".to_string()]
+                );
+            }
+            _ => panic!("expected news tracker"),
+        }
+    }
+
+    #[test]
+    fn workspace_market_switch_marks_unsupported_gex_and_recovers_on_supported_asset() {
+        let btc = market_ticker("BTCUSDT");
+        let doge = market_ticker("DOGEUSDT");
+        let sol = market_ticker("SOLUSDT");
+        let gex = gex_state(btc);
+        let gex_id = gex.unique_id();
+        let main = window::Id::unique();
+        let mut dashboard =
+            Dashboard::from_config(Configuration::Pane(gex), Vec::new(), uuid::Uuid::new_v4());
+        assert_eq!(dashboard.workspace_market(), Some(btc));
+        let data_sources = test_data_sources();
+
+        let _ = dashboard.switch_workspace_market(&data_sources.exchange, main, doge);
+        {
+            let state = state_by_id(&dashboard, gex_id);
+            match &state.content {
+                pane::Content::Gex {
+                    chart,
+                    liquidity_reference,
+                    liquidity_reference_source,
+                    unsupported,
+                    ..
+                } => {
+                    assert!(chart.is_none());
+                    assert!(*unsupported);
+                    assert!(liquidity_reference.is_none());
+                    assert!(liquidity_reference_source.is_none());
+                }
+                _ => panic!("expected unsupported GEX pane"),
+            }
+            assert!(state.gex_liquidity_resolution().is_none());
+            assert!(ready_streams(state).is_empty());
+            assert!(dashboard.gex_consumers().is_empty());
+            assert!(dashboard.configured_market_streams(|_| None).is_empty());
+        }
+
+        let _ = dashboard.switch_workspace_market(&data_sources.exchange, main, sol);
+        {
+            let state = state_by_id(&dashboard, gex_id);
+            match &state.content {
+                pane::Content::Gex {
+                    chart: Some(chart),
+                    underlying,
+                    liquidity_reference,
+                    liquidity_reference_source,
+                    unsupported,
+                } => {
+                    assert_eq!(*underlying, OptionsUnderlying::Sol);
+                    assert_eq!(chart.underlying(), OptionsUnderlying::Sol);
+                    assert_eq!(chart.liquidity_reference(), Some(sol));
+                    assert_eq!(*liquidity_reference, Some(sol));
+                    assert_eq!(
+                        *liquidity_reference_source,
+                        Some(pane::GexLiquidityReferenceSource::Manual)
+                    );
+                    assert!(!unsupported);
+                }
+                _ => panic!("expected supported SOL GEX pane"),
+            }
+            assert_eq!(
+                state.gex_liquidity_resolution(),
+                Some((
+                    OptionsUnderlying::Sol,
+                    Some(sol),
+                    Some(pane::GexLiquidityReferenceSource::Manual)
+                ))
+            );
+            let consumers = dashboard.gex_consumers();
+            assert_eq!(consumers.len(), 1);
+            assert_eq!(
+                consumers[0].source,
+                GexSource::for_chart_underlying(OptionsUnderlying::Sol)
+            );
+            assert!(
+                dashboard
+                    .configured_market_streams(|_| None)
+                    .iter()
+                    .all(|stream| stream.ticker_info() == sol)
+            );
+        }
+    }
+
+    #[test]
+    fn workspace_market_switch_isolates_and_restores_candlestick_drawings_per_ticker() {
+        let btc = market_ticker("BTCUSDT");
+        let eth = market_ticker("ETHUSDT");
+        let state = candlestick_state(btc, Timeframe::M15, &[]);
+        let pane_id = state.unique_id();
+        let main = window::Id::unique();
+        let mut dashboard =
+            Dashboard::from_config(Configuration::Pane(state), Vec::new(), uuid::Uuid::new_v4());
+        let data_sources = test_data_sources();
+
+        let btc_drawing = Drawing {
+            id: 11,
+            geometry: DrawingGeometry::HorizontalLine {
+                price: Price::from_f64(60_000.0),
+            },
+            style: Default::default(),
+            visible: true,
+        };
+        if let pane::Content::Kline {
+            chart: Some(chart), ..
+        } = &mut state_by_id_mut(&mut dashboard, pane_id).content
+        {
+            chart.set_drawings(vec![btc_drawing.clone()]);
+        }
+
+        let _ = dashboard.switch_workspace_market(&data_sources.exchange, main, eth);
+        {
+            let state = state_by_id(&dashboard, pane_id);
+            match &state.content {
+                pane::Content::Kline {
+                    chart: Some(chart),
+                    drawings,
+                    drawings_by_ticker,
+                    ..
+                } => {
+                    assert_eq!(chart.ticker_info(), eth);
+                    assert!(chart.drawings().is_empty());
+                    assert!(drawings.is_empty());
+                    assert_eq!(
+                        drawings_by_ticker.get(&btc.ticker),
+                        Some(&vec![btc_drawing.clone()])
+                    );
+                }
+                _ => panic!("expected ETH candlestick chart"),
+            }
+        }
+
+        let eth_drawing = Drawing {
+            id: 22,
+            geometry: DrawingGeometry::VerticalLine {
+                x: DrawingX::Time(UnixMs::new(1_800_000_000_000)),
+            },
+            style: Default::default(),
+            visible: true,
+        };
+        if let pane::Content::Kline {
+            chart: Some(chart), ..
+        } = &mut state_by_id_mut(&mut dashboard, pane_id).content
+        {
+            chart.set_drawings(vec![eth_drawing.clone()]);
+        }
+
+        let _ = dashboard.switch_workspace_market(&data_sources.exchange, main, btc);
+        let state = state_by_id(&dashboard, pane_id);
+        match &state.content {
+            pane::Content::Kline {
+                chart: Some(chart),
+                drawings,
+                drawings_by_ticker,
+                ..
+            } => {
+                assert_eq!(chart.ticker_info(), btc);
+                assert_eq!(chart.drawings(), vec![btc_drawing.clone()]);
+                assert_eq!(drawings, &vec![btc_drawing.clone()]);
+                assert_eq!(
+                    drawings_by_ticker.get(&eth.ticker),
+                    Some(&vec![eth_drawing.clone()])
+                );
+                assert!(drawings_by_ticker.get(&btc.ticker).is_none());
+            }
+            _ => panic!("expected restored BTC candlestick chart"),
+        }
+    }
+
+    #[test]
+    fn rapid_workspace_market_switch_rejects_stale_fetched_klines() {
+        let btc = market_ticker("BTCUSDT");
+        let eth = market_ticker("ETHUSDT");
+        let sol = market_ticker("SOLUSDT");
+        let state = candlestick_state(btc, Timeframe::M15, &[]);
+        let pane_id = state.unique_id();
+        let main = window::Id::unique();
+        let mut dashboard =
+            Dashboard::from_config(Configuration::Pane(state), Vec::new(), uuid::Uuid::new_v4());
+        let data_sources = test_data_sources();
+
+        let _ = dashboard.switch_workspace_market(&data_sources.exchange, main, eth);
+        let _ = dashboard.switch_workspace_market(&data_sources.exchange, main, sol);
+        assert_eq!(dashboard.workspace_market(), Some(sol));
+        assert_eq!(state_by_id(&dashboard, pane_id).stream_pair(), Some(sol));
+
+        let sol_time = UnixMs::new(1_800_000_000_000);
+        let sol_bar = Kline::new(
+            sol_time,
+            200.0,
+            202.0,
+            199.0,
+            201.0,
+            exchange::Volume::TotalOnly(Qty::from_f64(1.0)),
+            sol.min_ticksize,
+        );
+        state_by_id_mut(&mut dashboard, pane_id).insert_hist_klines(
+            None,
+            Timeframe::M15,
+            sol,
+            &[sol_bar],
+        );
+        {
+            let state = state_by_id(&dashboard, pane_id);
+            match &state.content {
+                pane::Content::Kline {
+                    chart: Some(chart), ..
+                } => {
+                    assert_eq!(chart.ticker_info(), sol);
+                    assert_eq!(chart.current_market_price(), Some(201.0));
+                }
+                _ => panic!("expected SOL candlestick chart"),
+            }
+        }
+
+        let delayed_req = uuid::Uuid::new_v4();
+        let stale_btc_bar = Kline::new(
+            UnixMs::new(1_800_000_060_000),
+            99_999.0,
+            99_999.0,
+            99_999.0,
+            99_999.0,
+            exchange::Volume::TotalOnly(Qty::from_f64(1.0)),
+            btc.min_ticksize,
+        );
+        let _ = dashboard.distribute_fetched_data(
+            main,
+            pane_id,
+            FetchedData::Klines {
+                data: vec![stale_btc_bar],
+                req_id: Some(delayed_req),
+            },
+            kline_stream(btc, Timeframe::M15),
+            false,
+        );
+
+        let state = state_by_id(&dashboard, pane_id);
+        assert_eq!(state.stream_pair(), Some(sol));
+        match &state.content {
+            pane::Content::Kline {
+                chart: Some(chart), ..
+            } => {
+                assert_eq!(chart.ticker_info(), sol);
+                assert_eq!(chart.basis(), Basis::Time(Timeframe::M15));
+                assert_eq!(chart.current_market_price(), Some(201.0));
+                assert!(chart.is_fetch_stale(delayed_req));
+            }
+            _ => panic!("expected SOL candlestick chart"),
+        }
+    }
+
+    #[test]
+    fn returning_independent_pane_to_workspace_immediately_syncs_market() {
+        let btc = market_ticker("BTCUSDT");
+        let eth = market_ticker("ETHUSDT");
+        let anchor = candlestick_state(btc, Timeframe::M15, &[]);
+        let target = candlestick_state(btc, Timeframe::M15, &[]);
+        let target_id = target.unique_id();
+        let news = news_state("BTC");
+        let news_id = news.unique_id();
+        let main = window::Id::unique();
+        let mut dashboard = Dashboard::from_config(
+            pane_tree(vec![anchor, target, news]),
+            Vec::new(),
+            uuid::Uuid::new_v4(),
+        );
+        let main_window = Window::new(main);
+        let layout_id = uuid::Uuid::new_v4();
+        let data_sources = test_data_sources();
+        let target_handle = pane_handle(&dashboard, target_id);
+
+        let (task, event) = dashboard.update(
+            Message::Pane(
+                main,
+                pane::Message::PaneEvent(
+                    target_handle,
+                    pane::Event::SetMarketSource(MarketSource::Independent),
+                ),
+            ),
+            &main_window,
+            &layout_id,
+            &data_sources,
+            WindowingMode::platform_default(),
+        );
+        drop(task);
+        assert!(event.is_none());
+        {
+            let target = state_by_id(&dashboard, target_id);
+            assert_eq!(target.market_source(), MarketSource::Independent);
+            assert_eq!(target.stream_pair(), Some(btc));
+        }
+
+        let (task, event) = dashboard.update(
+            Message::News(
+                news_id,
+                NewsMessage::MarketSource(MarketSource::Independent),
+            ),
+            &main_window,
+            &layout_id,
+            &data_sources,
+            WindowingMode::platform_default(),
+        );
+        drop(task);
+        assert!(event.is_none());
+        {
+            let news = state_by_id(&dashboard, news_id);
+            assert_eq!(news.market_source(), MarketSource::Independent);
+        }
+
+        let _ = dashboard.switch_workspace_market(&data_sources.exchange, main, eth);
+        {
+            let target = state_by_id(&dashboard, target_id);
+            assert_eq!(target.market_source(), MarketSource::Independent);
+            assert_eq!(target.stream_pair(), Some(btc));
+            let news = state_by_id(&dashboard, news_id);
+            match &news.content {
+                pane::Content::News(tracker) => {
+                    assert_eq!(tracker.config.workspace_asset.as_deref(), Some("BTC"));
+                }
+                _ => panic!("expected news tracker"),
+            }
+        }
+
+        let (task, event) = dashboard.update(
+            Message::Pane(
+                main,
+                pane::Message::PaneEvent(
+                    target_handle,
+                    pane::Event::SetMarketSource(MarketSource::Workspace),
+                ),
+            ),
+            &main_window,
+            &layout_id,
+            &data_sources,
+            WindowingMode::platform_default(),
+        );
+        drop(task);
+        assert!(event.is_none());
+        {
+            let target = state_by_id(&dashboard, target_id);
+            assert_eq!(target.market_source(), MarketSource::Workspace);
+            assert_eq!(target.stream_pair(), Some(eth));
+            match &target.content {
+                pane::Content::Kline {
+                    chart: Some(chart), ..
+                } => {
+                    assert_eq!(chart.ticker_info(), eth);
+                    assert_eq!(chart.basis(), Basis::Time(Timeframe::M15));
+                }
+                _ => panic!("expected synced ETH candlestick chart"),
+            }
+            assert!(ready_streams(target).contains(&kline_stream(eth, Timeframe::M15)));
+        }
+
+        let (task, event) = dashboard.update(
+            Message::News(news_id, NewsMessage::MarketSource(MarketSource::Workspace)),
+            &main_window,
+            &layout_id,
+            &data_sources,
+            WindowingMode::platform_default(),
+        );
+        drop(task);
+        assert!(event.is_none());
+        let news = state_by_id(&dashboard, news_id);
+        assert_eq!(news.market_source(), MarketSource::Workspace);
+        match &news.content {
+            pane::Content::News(tracker) => {
+                assert_eq!(tracker.config.market_source, MarketSource::Workspace);
+                assert_eq!(tracker.config.workspace_asset.as_deref(), Some("ETH"));
+                assert!(tracker.config.assets.is_empty());
+                assert_eq!(
+                    data::news::effective_assets(&tracker.config),
+                    vec!["ETH".to_string()]
+                );
+            }
+            _ => panic!("expected news tracker"),
+        }
+    }
+
+    #[test]
+    fn workspace_market_switch_preserves_spot_perp_and_cross_exchange_identity() {
+        let spot = ticker_on("BTCUSDT", Exchange::BinanceSpot, 0.01);
+        let linear = ticker_on("BTCUSDT", Exchange::BinanceLinear, 0.1);
+        let bybit = ticker_on("BTCUSDT", Exchange::BybitLinear, 0.01);
+        assert_ne!(spot.ticker, linear.ticker);
+        assert_ne!(linear.ticker, bybit.ticker);
+        assert_eq!(spot.ticker.display_symbol_and_type().0, "BTCUSDT");
+        assert_eq!(linear.ticker.display_symbol_and_type().0, "BTCUSDT");
+        assert_eq!(bybit.ticker.display_symbol_and_type().0, "BTCUSDT");
+
+        let state = candlestick_state(spot, Timeframe::M5, &[]);
+        let pane_id = state.unique_id();
+        let main = window::Id::unique();
+        let mut dashboard =
+            Dashboard::from_config(Configuration::Pane(state), Vec::new(), uuid::Uuid::new_v4());
+        let data_sources = test_data_sources();
+
+        assert_workspace_candlestick_identity(&dashboard, pane_id, spot);
+        assert_eq!(spot.exchange(), Exchange::BinanceSpot);
+        assert_eq!(spot.market_type(), MarketKind::Spot);
+
+        let _ = dashboard.switch_workspace_market(&data_sources.exchange, main, linear);
+        assert_workspace_candlestick_identity(&dashboard, pane_id, linear);
+        assert_eq!(linear.exchange(), Exchange::BinanceLinear);
+        assert_eq!(linear.market_type(), MarketKind::LinearPerps);
+        assert_eq!(
+            dashboard.subscriber_count_for_bench(&kline_stream(spot, Timeframe::M5)),
+            0
+        );
+
+        let _ = dashboard.switch_workspace_market(&data_sources.exchange, main, bybit);
+        assert_workspace_candlestick_identity(&dashboard, pane_id, bybit);
+        assert_eq!(bybit.exchange(), Exchange::BybitLinear);
+        assert_eq!(bybit.market_type(), MarketKind::LinearPerps);
+        assert_eq!(
+            dashboard.subscriber_count_for_bench(&kline_stream(linear, Timeframe::M5)),
+            0
+        );
+        assert_eq!(
+            dashboard.subscriber_count_for_bench(&kline_stream(spot, Timeframe::M5)),
+            0
+        );
+
+        let _ = dashboard.switch_workspace_market(&data_sources.exchange, main, spot);
+        assert_workspace_candlestick_identity(&dashboard, pane_id, spot);
+        assert_eq!(
+            dashboard.subscriber_count_for_bench(&kline_stream(linear, Timeframe::M5)),
+            0
+        );
+        assert_eq!(
+            dashboard.subscriber_count_for_bench(&kline_stream(bybit, Timeframe::M5)),
+            0
+        );
+    }
+
+    #[test]
+    fn workspace_market_switch_swaps_comparison_secondary_without_duplicates_and_preserves_news_manual_filter()
+     {
+        let btc = market_ticker("BTCUSDT");
+        let eth = market_ticker("ETHUSDT");
+        let comparison = comparison_state(&[btc, eth], Timeframe::M15);
+        let comparison_id = comparison.unique_id();
+        let news = news_state("BTC");
+        let news_id = news.unique_id();
+        let main = window::Id::unique();
+        let mut dashboard = Dashboard::from_config(
+            pane_tree(vec![comparison, news]),
+            Vec::new(),
+            uuid::Uuid::new_v4(),
+        );
+        let main_window = Window::new(main);
+        let layout_id = uuid::Uuid::new_v4();
+        let data_sources = test_data_sources();
+        let news_handle = pane_handle(&dashboard, news_id);
+        let dispatch_news = |dashboard: &mut Dashboard, message: NewsMessage| {
+            let (task, event) = dashboard.update(
+                Message::Pane(
+                    main,
+                    pane::Message::PaneEvent(news_handle, pane::Event::NewsInteraction(message)),
+                ),
+                &main_window,
+                &layout_id,
+                &data_sources,
+                WindowingMode::platform_default(),
+            );
+            drop(task);
+            assert!(event.is_none());
+        };
+
+        dispatch_news(&mut dashboard, NewsMessage::AssetToggled("DOGE".into()));
+        {
+            let state = state_by_id(&dashboard, news_id);
+            match &state.content {
+                pane::Content::News(tracker) => {
+                    assert_eq!(tracker.config.market_source, MarketSource::Independent);
+                    assert!(tracker.config.assets.contains("DOGE"));
+                }
+                _ => panic!("expected news tracker"),
+            }
+        }
+
+        dispatch_news(&mut dashboard, NewsMessage::Assets("DOGE".into()));
+        {
+            let state = state_by_id(&dashboard, news_id);
+            match &state.content {
+                pane::Content::News(tracker) => {
+                    assert_eq!(tracker.config.market_source, MarketSource::Independent);
+                    assert_eq!(tracker.config.assets, "DOGE");
+                    assert_eq!(
+                        data::news::effective_assets(&tracker.config),
+                        vec!["DOGE".to_string()]
+                    );
+                }
+                _ => panic!("expected news tracker"),
+            }
+        }
+
+        let _ = dashboard.switch_workspace_market(&data_sources.exchange, main, eth);
+        {
+            let news = state_by_id(&dashboard, news_id);
+            assert_eq!(news.market_source(), MarketSource::Independent);
+            match &news.content {
+                pane::Content::News(tracker) => {
+                    assert_eq!(tracker.config.market_source, MarketSource::Independent);
+                    assert_eq!(tracker.config.assets, "DOGE");
+                    assert_eq!(tracker.config.workspace_asset.as_deref(), Some("BTC"));
+                    assert_eq!(
+                        data::news::effective_assets(&tracker.config),
+                        vec!["DOGE".to_string()]
+                    );
+                }
+                _ => panic!("expected news tracker"),
+            }
+
+            let comparison = state_by_id(&dashboard, comparison_id);
+            assert_eq!(comparison.market_source(), MarketSource::Workspace);
+            match &comparison.content {
+                pane::Content::Comparison(Some(chart)) => {
+                    assert_eq!(chart.selected_tickers(), &[eth, btc]);
+                    assert_eq!(chart.selected_tickers().len(), 2);
+                    assert_eq!(chart.timeframe, Timeframe::M15);
+                }
+                _ => panic!("expected comparison chart"),
+            }
+            let comparison_streams = ready_streams(comparison);
+            assert_eq!(comparison_streams.len(), 2);
+            assert_eq!(
+                comparison_streams,
+                vec![
+                    kline_stream(eth, Timeframe::M15),
+                    kline_stream(btc, Timeframe::M15)
+                ]
+            );
+            let configured = dashboard.configured_market_streams(|_| None);
+            assert_eq!(configured.len(), 2);
+            assert_eq!(
+                configured
+                    .iter()
+                    .filter(|stream| **stream == kline_stream(eth, Timeframe::M15))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                configured
+                    .iter()
+                    .filter(|stream| **stream == kline_stream(btc, Timeframe::M15))
+                    .count(),
+                1
+            );
+            assert_eq!(
+                dashboard.subscriber_count_for_bench(&kline_stream(eth, Timeframe::M15)),
+                1
+            );
+            assert_eq!(
+                dashboard.subscriber_count_for_bench(&kline_stream(btc, Timeframe::M15)),
+                1
+            );
+        }
     }
 }

@@ -337,6 +337,7 @@ pub fn header_view<'a>(ctx: HeaderContext<'a>) -> Element<'a, crate::Message> {
         connected_streams,
         expected_streams,
     } = ctx;
+    let _ = active_pane_title;
 
     let brand_mark = svg(svg::Handle::from_memory(BRAND_MARK_SVG))
         .width(20.0)
@@ -410,9 +411,7 @@ pub fn header_view<'a>(ctx: HeaderContext<'a>) -> Element<'a, crate::Message> {
         .style(style::controls::standard_button)
         .on_press(toggle_markets_message());
 
-        let market_tooltip = active_pane_title
-            .map(|title| format!("Switch market for {title} (active pane)"))
-            .unwrap_or_else(|| "Switch market for active pane".to_string());
+        let market_tooltip = "Workspace market — switches all workspace-following panes";
         let market_button = crate::widget::tooltip::SmartTooltip::new(
             market_button,
             container(text(market_tooltip))

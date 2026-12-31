@@ -1,6 +1,7 @@
 use super::view::{
-    estimate_header_text_width, expanded_controls_width, maximized_mode_labels,
-    pane_resize_control, should_expand_pane_actions, should_show_popout_button, status_badge_label,
+    estimate_header_text_width, expanded_controls_width, independent_badge_width,
+    maximized_mode_labels, pane_resize_control, should_expand_pane_actions,
+    should_show_popout_button, status_badge_label,
 };
 use super::*;
 use crate::{
@@ -395,6 +396,7 @@ fn render_gex_responsive_header() {
                     UserTimezone::Local,
                     &tickers,
                     true,
+                    None,
                 )
             })
             .into();
@@ -776,6 +778,62 @@ fn gex_asset_selector_contains_supported_native_and_proxy_assets() {
     assert!(!unsupported);
 }
 
+#[test]
+fn manual_gex_asset_selection_recovers_unsupported_pane() {
+    let unsupported_gex = || Content::Gex {
+        chart: None,
+        underlying: exchange::options::OptionsUnderlying::Btc,
+        liquidity_reference: None,
+        liquidity_reference_source: None,
+        unsupported: true,
+    };
+    let mut state = State::from_config(unsupported_gex(), Vec::new(), Settings::default());
+    state.set_market_source(MarketSource::Workspace);
+    assert!(matches!(
+        state.update(Event::GexAssetSelected(GexChartAsset::Btc)),
+        Some(Effect::RefreshStreams)
+    ));
+    assert_eq!(state.market_source(), MarketSource::Independent);
+    let Content::Gex {
+        chart,
+        underlying,
+        unsupported,
+        ..
+    } = &state.content
+    else {
+        panic!("GEX content")
+    };
+    assert!(!*unsupported);
+    assert_eq!(*underlying, exchange::options::OptionsUnderlying::Btc);
+    assert_eq!(
+        chart.as_ref().map(GexChart::underlying),
+        Some(exchange::options::OptionsUnderlying::Btc)
+    );
+
+    state.content = unsupported_gex();
+    state.set_market_source(MarketSource::Workspace);
+    assert!(matches!(
+        state.update(Event::GexAssetSelected(GexChartAsset::Eth)),
+        Some(Effect::RefreshStreams)
+    ));
+    assert_eq!(state.market_source(), MarketSource::Independent);
+    let Content::Gex {
+        chart,
+        underlying,
+        unsupported,
+        ..
+    } = &state.content
+    else {
+        panic!("GEX content")
+    };
+    assert!(!*unsupported);
+    assert_eq!(*underlying, exchange::options::OptionsUnderlying::Eth);
+    assert_eq!(
+        chart.as_ref().map(GexChart::underlying),
+        Some(exchange::options::OptionsUnderlying::Eth)
+    );
+}
+
 fn ticker_on(exchange: Exchange) -> TickerInfo {
     TickerInfo::new(Ticker::new("BTCUSDT", exchange), 0.01, 0.001, None)
 }
@@ -1022,6 +1080,23 @@ fn standard_header_width_grows_for_symbols_modifiers_status_and_maximized() {
     let normal = short.standard_header_left_width(false, &[]);
     let maximized = short.standard_header_left_width(true, &[]);
     assert!(maximized > normal);
+}
+
+#[test]
+fn header_width_includes_independent_badge_only_when_independent() {
+    let mut state = State::default();
+    state.set_content_and_streams(vec![ticker()], ContentKind::CandlestickChart);
+    let workspace_width = state.standard_header_left_width(false, &[]);
+    state.set_market_source(MarketSource::Independent);
+    let independent_width = state.standard_header_left_width(false, &[]);
+    let badge_delta = independent_badge_width() + crate::style::spacing::XS;
+    assert!(((independent_width - workspace_width) - badge_delta).abs() < 0.01);
+
+    let mut gex = gex_state(data::chart::gex::Config::default());
+    let gex_workspace_width = gex.gex_header_left_width(500.0);
+    gex.set_market_source(MarketSource::Independent);
+    let gex_independent_width = gex.gex_header_left_width(500.0);
+    assert!(((gex_independent_width - gex_workspace_width) - badge_delta).abs() < 0.01);
 }
 
 #[test]

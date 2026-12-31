@@ -29,7 +29,7 @@ use data::{
         Basis, KlineChartKind,
         indicator::{HeatmapIndicator, KlineIndicator},
     },
-    layout::pane::ContentKind,
+    layout::pane::{ContentKind, MarketSource},
     stream::PersistStreamKind,
 };
 use exchange::{
@@ -58,13 +58,20 @@ impl State {
         timezone: UserTimezone,
         tickers_table: &'a TickersTable,
         allow_native_popout: bool,
+        workspace_market: Option<TickerInfo>,
     ) -> pane_grid::Content<'a, Message, Theme, Renderer> {
         let is_popout = window != main_window.id;
 
         let compact_controls =
             self.view_compact_controls(id, panes, maximized, is_popout, allow_native_popout);
 
-        let body = self.view_body(id, timezone, tickers_table, compact_controls);
+        let body = self.view_body(
+            id,
+            timezone,
+            tickers_table,
+            compact_controls,
+            workspace_market,
+        );
 
         let content = pane_grid::Content::new(body)
             .style(move |theme| style::pane_background(theme, is_focused));
@@ -253,6 +260,7 @@ impl State {
         timezone: UserTimezone,
         tickers_table: &'a TickersTable,
         compact_controls: Option<Element<'a, Message>>,
+        workspace_market: Option<TickerInfo>,
     ) -> Element<'a, Message> {
         match &self.content {
             Content::News(news) => {
@@ -269,18 +277,40 @@ impl State {
                 )
             }
             Content::Starter => self.view_body_starter(id, compact_controls, tickers_table),
-            Content::Comparison(chart) => {
-                self.view_body_comparison(id, timezone, tickers_table, compact_controls, chart)
-            }
+            Content::Comparison(chart) => self.view_body_comparison(
+                id,
+                timezone,
+                tickers_table,
+                compact_controls,
+                chart,
+                workspace_market,
+            ),
             Content::Gex {
                 chart, unsupported, ..
-            } => self.view_body_gex(id, tickers_table, compact_controls, chart, *unsupported),
-            Content::TimeAndSales(panel) => {
-                self.view_body_time_and_sales(id, timezone, tickers_table, compact_controls, panel)
-            }
-            Content::Ladder(panel) => {
-                self.view_body_ladder(id, timezone, tickers_table, compact_controls, panel)
-            }
+            } => self.view_body_gex(
+                id,
+                tickers_table,
+                compact_controls,
+                chart,
+                *unsupported,
+                workspace_market,
+            ),
+            Content::TimeAndSales(panel) => self.view_body_time_and_sales(
+                id,
+                timezone,
+                tickers_table,
+                compact_controls,
+                panel,
+                workspace_market,
+            ),
+            Content::Ladder(panel) => self.view_body_ladder(
+                id,
+                timezone,
+                tickers_table,
+                compact_controls,
+                panel,
+                workspace_market,
+            ),
             Content::Heatmap {
                 chart, indicators, ..
             } => self.view_body_heatmap(
@@ -290,6 +320,7 @@ impl State {
                 compact_controls,
                 chart,
                 indicators,
+                workspace_market,
             ),
             Content::Kline {
                 chart,
@@ -304,10 +335,16 @@ impl State {
                 chart,
                 indicators,
                 chart_kind,
+                workspace_market,
             ),
-            Content::ShaderHeatmap { chart, .. } => {
-                self.view_body_shader_heatmap(id, timezone, tickers_table, compact_controls, chart)
-            }
+            Content::ShaderHeatmap { chart, .. } => self.view_body_shader_heatmap(
+                id,
+                timezone,
+                tickers_table,
+                compact_controls,
+                chart,
+                workspace_market,
+            ),
         }
     }
 
@@ -356,13 +393,15 @@ impl State {
         tickers_table: &'a TickersTable,
         compact_controls: Option<Element<'a, Message>>,
         chart: &'a Option<ComparisonChart>,
+        workspace_market: Option<TickerInfo>,
     ) -> Element<'a, Message> {
         if let Some(c) = chart {
             let base = c.view(timezone).map(move |message| {
                 Message::PaneEvent(id, Event::ComparisonChartInteraction(message))
             });
 
-            let settings_modal = || comparison_cfg_view(id, c);
+            let settings_modal =
+                || comparison_cfg_view(id, c, self.market_source(), workspace_market);
 
             self.compose_stack_view(
                 base,
@@ -392,6 +431,7 @@ impl State {
         compact_controls: Option<Element<'a, Message>>,
         chart: &'a Option<GexChart>,
         unsupported: bool,
+        workspace_market: Option<TickerInfo>,
     ) -> Element<'a, Message> {
         if unsupported {
             let base = center(text(
@@ -410,7 +450,8 @@ impl State {
             let base = chart
                 .view()
                 .map(move |message| Message::PaneEvent(id, Event::GexChartInteraction(message)));
-            let settings_modal = || gex_cfg_view(*chart.config(), id);
+            let settings_modal =
+                || gex_cfg_view(*chart.config(), id, self.market_source(), workspace_market);
             self.compose_stack_view(
                 base,
                 id,
@@ -439,12 +480,20 @@ impl State {
         tickers_table: &'a TickersTable,
         compact_controls: Option<Element<'a, Message>>,
         panel: &'a Option<TimeAndSales>,
+        workspace_market: Option<TickerInfo>,
     ) -> Element<'a, Message> {
         if let Some(panel) = panel {
             let base = panel::view(panel, timezone)
                 .map(move |message| Message::PaneEvent(id, Event::PanelInteraction(message)));
 
-            let settings_modal = || modal::pane::settings::timesales_cfg_view(panel.config, id);
+            let settings_modal = || {
+                modal::pane::settings::timesales_cfg_view(
+                    panel.config,
+                    id,
+                    self.market_source(),
+                    workspace_market,
+                )
+            };
 
             self.compose_stack_view(
                 base,
@@ -474,12 +523,20 @@ impl State {
         tickers_table: &'a TickersTable,
         compact_controls: Option<Element<'a, Message>>,
         panel: &'a Option<Ladder>,
+        workspace_market: Option<TickerInfo>,
     ) -> Element<'a, Message> {
         if let Some(panel) = panel {
             let base = panel::view(panel, timezone)
                 .map(move |message| Message::PaneEvent(id, Event::PanelInteraction(message)));
 
-            let settings_modal = || modal::pane::settings::ladder_cfg_view(panel.config, id);
+            let settings_modal = || {
+                modal::pane::settings::ladder_cfg_view(
+                    panel.config,
+                    id,
+                    self.market_source(),
+                    workspace_market,
+                )
+            };
 
             self.compose_stack_view(
                 base,
@@ -510,6 +567,7 @@ impl State {
         compact_controls: Option<Element<'a, Message>>,
         chart: &'a Option<Box<HeatmapChart>>,
         indicators: &'a [HeatmapIndicator],
+        workspace_market: Option<TickerInfo>,
     ) -> Element<'a, Message> {
         if let Some(chart) = chart {
             let ticker_info = self.stream_pair();
@@ -527,6 +585,8 @@ impl State {
                     chart.study_configurator(),
                     &chart.studies,
                     basis,
+                    self.market_source(),
+                    workspace_market,
                 )
             };
 
@@ -560,6 +620,7 @@ impl State {
         chart: &'a Option<Box<KlineChart>>,
         indicators: &'a [KlineIndicator],
         chart_kind: &'a KlineChartKind,
+        workspace_market: Option<TickerInfo>,
     ) -> Element<'a, Message> {
         if let Some(chart) = chart {
             let base = chart::view(chart.as_ref(), indicators, timezone)
@@ -571,6 +632,8 @@ impl State {
                     chart_kind,
                     id,
                     chart.basis(),
+                    self.market_source(),
+                    workspace_market,
                 )
             };
 
@@ -606,6 +669,7 @@ impl State {
         tickers_table: &'a TickersTable,
         compact_controls: Option<Element<'a, Message>>,
         chart: &'a Option<Box<HeatmapShader>>,
+        workspace_market: Option<TickerInfo>,
     ) -> Element<'a, Message> {
         if let Some(chart) = chart {
             let base = HeatmapShader::view(chart, timezone).map(move |message| {
@@ -625,6 +689,8 @@ impl State {
                     chart.study_configurator(),
                     &chart.studies,
                     basis,
+                    self.market_source(),
+                    workspace_market,
                 )
             };
 
@@ -794,6 +860,11 @@ impl State {
 
         if let Some(label) = self.pane_ticker_label() {
             width += estimate_header_text_width(&label, style::text_size::TABLE_LABEL) + 14.0;
+            items += 1;
+        }
+
+        if self.market_source() == MarketSource::Independent {
+            width += independent_badge_width();
             items += 1;
         }
 
@@ -1073,6 +1144,9 @@ impl State {
         modifier: Option<modal::stream::Modifier>,
     ) -> Row<'a, Message> {
         let mut left = self.view_title_left(id);
+        if self.market_source() == MarketSource::Independent {
+            left = left.push(independent_badge());
+        }
         if let Some(modifiers) = self.view_header_modifiers(id, modifier) {
             left = left.push(modifiers);
         }
@@ -1395,6 +1469,30 @@ pub(super) fn estimate_header_text_width(label: &str, font_size: f32) -> f32 {
     label.chars().count() as f32 * font_size * 0.6 + 4.0
 }
 
+pub(super) fn independent_badge_width() -> f32 {
+    estimate_header_text_width(INDEPENDENT_BADGE_LABEL, style::text_size::SMALL) + 16.0
+}
+
+pub(super) fn independent_badge<'a>() -> Element<'a, Message> {
+    let badge = container(
+        text(INDEPENDENT_BADGE_LABEL)
+            .size(style::text_size::SMALL)
+            .wrapping(iced::widget::text::Wrapping::None),
+    )
+    .padding([style::spacing::XXS, style::spacing::SM])
+    .style(|theme: &Theme| style::controls::badge(theme, style::controls::BadgeTone::Neutral));
+
+    crate::widget::tooltip::SmartTooltip::new(
+        badge,
+        container(text(INDEPENDENT_BADGE_TOOLTIP))
+            .style(style::tooltip)
+            .padding(8),
+        tooltip::Position::Bottom,
+    )
+    .delay(widget::DEFAULT_TOOLTIP_DELAY)
+    .into()
+}
+
 pub(super) fn expanded_controls_width(action_count: usize) -> f32 {
     if action_count == 0 {
         0.0
@@ -1422,6 +1520,9 @@ pub(super) fn should_expand_pane_actions(
 
 const FOCUSED_BADGE_LABEL: &str = "Focused";
 const RESTORE_ACTION_LABEL: &str = "Restore";
+const INDEPENDENT_BADGE_LABEL: &str = "Independent";
+const INDEPENDENT_BADGE_TOOLTIP: &str =
+    "Independent market — does not follow workspace market changes";
 const STALE_BADGE_LABEL: &str = "! Stale";
 const RECONNECT_BADGE_LABEL: &str = "Reconnecting";
 

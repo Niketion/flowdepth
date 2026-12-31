@@ -245,12 +245,14 @@ impl State {
             .visual_config
             .as_ref()
             .and_then(VisualConfig::gex);
-        let liquidity_reference = existing_reference
-            .filter(|reference| {
-                exchange::options::resolve_gex_source(reference.ticker)
-                    .is_some_and(|source| source.source_underlying() == underlying)
-            })
-            .or(Some(base_ticker));
+        let liquidity_reference = resolved.and_then(|_| {
+            existing_reference
+                .filter(|reference| {
+                    exchange::options::resolve_gex_source(reference.ticker)
+                        .is_some_and(|source| source.source_underlying() == underlying)
+                })
+                .or(Some(base_ticker))
+        });
         self.content = Content::Gex {
             chart: resolved.map(|_| GexChart::new(underlying, config, liquidity_reference)),
             underlying,

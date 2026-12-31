@@ -8,7 +8,9 @@ use crate::widget::pick_list;
 use data::news::{Article, Config, classify, effective_assets, evidence};
 use iced::{
     Element, Length, Subscription,
-    widget::{button, checkbox, column, container, responsive, row, scrollable, text, text_input},
+    widget::{
+        button, checkbox, column, container, radio, responsive, row, scrollable, text, text_input,
+    },
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -62,6 +64,7 @@ pub enum Message {
     Macro(bool),
     Comfortable(bool),
     AssetToggled(String),
+    MarketSource(data::layout::pane::MarketSource),
     Scrolled(bool),
     RevealNew,
     Fetching(u64),
@@ -351,7 +354,12 @@ impl NewsTracker {
                 self.clear_hidden_selection();
             }
             Message::Search(s) => self.config.search = s,
-            Message::Assets(s) => self.config.assets = s,
+            Message::Assets(s) => {
+                if !s.trim().is_empty() {
+                    self.config.market_source = data::layout::pane::MarketSource::Independent;
+                }
+                self.config.assets = s;
+            }
             Message::Source(s) => self.config.source = (s != "All sources").then_some(s),
             Message::Category(s) => self.config.category = (s != "All categories").then_some(s),
             Message::Period(s) => {
@@ -371,6 +379,13 @@ impl NewsTracker {
                     selected.push(asset);
                 }
                 self.config.assets = selected.join(",");
+                self.config.market_source = data::layout::pane::MarketSource::Independent;
+            }
+            Message::MarketSource(market_source) => {
+                self.config.market_source = market_source;
+                if market_source == data::layout::pane::MarketSource::Workspace {
+                    self.config.assets.clear();
+                }
             }
             Message::Minimum(n) => self.config.min_impact = n,
             Message::Sort(v) => self.config.sort_by_impact = v,
@@ -881,6 +896,22 @@ impl NewsTracker {
                     );
                 }
                 let filters = column![
+                    row![
+                        radio(
+                            "Workspace market",
+                            data::layout::pane::MarketSource::Workspace,
+                            Some(self.config.market_source),
+                            Message::MarketSource,
+                        ),
+                        radio(
+                            "Independent",
+                            data::layout::pane::MarketSource::Independent,
+                            Some(self.config.market_source),
+                            Message::MarketSource,
+                        )
+                    ]
+                    .spacing(style::spacing::SM)
+                    .align_y(iced::Alignment::Center),
                     text_input("Watchlist: BTC, Ethereum, SOLUSDT...", &self.config.assets)
                         .on_input(Message::Assets)
                         .padding([style::spacing::XS, style::spacing::SM])

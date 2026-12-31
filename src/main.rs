@@ -1348,7 +1348,10 @@ impl Flowsurface {
             };
 
             let health = dashboard.health_summary(self.window.main_window.id);
-            let active_market = health.active_market;
+            let active_market = self
+                .workspace
+                .active_workspace_market(self.window.main_window.id)
+                .or(health.active_market);
             let ticker_stats = active_market.and_then(|ticker_info| {
                 self.workspace
                     .sidebar

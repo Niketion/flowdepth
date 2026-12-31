@@ -1127,6 +1127,7 @@ fn views_construct_cleanly_across_resolutions_dpi_themes_and_data_states() {
                     data::UserTimezone::Utc,
                     &tickers_table,
                     true,
+                    None,
                 );
                 let grid_view: Element<'_, pane::Message> =
                     pane_grid::PaneGrid::new(&grid, |id, state, _| {
@@ -1140,6 +1141,7 @@ fn views_construct_cleanly_across_resolutions_dpi_themes_and_data_states() {
                             data::UserTimezone::Utc,
                             &tickers_table,
                             true,
+                            None,
                         )
                     })
                     .into();

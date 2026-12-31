@@ -10,7 +10,7 @@ use crate::{
 };
 use data::{
     chart::{Basis, indicator::UiIndicator},
-    layout::pane::{ContentKind, Settings},
+    layout::pane::{ContentKind, MarketSource, Settings, VisualConfig},
     stream::PersistStreamKind,
 };
 use exchange::{
@@ -67,6 +67,10 @@ impl State {
             Event::RemoveUnavailableTapeTicker(ticker) => self.remove_tape_ticker(ticker),
             Event::MiniTickersListInteraction(message) => {
                 self.handle_mini_tickers_list_interaction(message)
+            }
+            Event::SetMarketSource(source) => {
+                self.set_market_source(source);
+                None
             }
         }
     }
@@ -189,6 +193,14 @@ impl State {
 
     fn handle_gex_asset_selected(&mut self, asset: GexChartAsset) -> Option<Effect> {
         let next = asset.underlying();
+        if matches!(self.content, Content::Gex { .. }) {
+            self.set_market_source(MarketSource::Independent);
+        }
+        let config = self
+            .settings
+            .visual_config
+            .as_ref()
+            .and_then(VisualConfig::gex);
         if let Content::Gex {
             chart,
             underlying,
@@ -197,7 +209,7 @@ impl State {
             unsupported,
         } = &mut self.content
         {
-            if *underlying == next {
+            if *underlying == next && !*unsupported && chart.is_some() {
                 return None;
             }
             let compatible_reference = liquidity_reference.filter(|reference| {
@@ -213,6 +225,8 @@ impl State {
             if let Some(chart) = chart {
                 chart.set_underlying(next);
                 chart.set_liquidity_reference(compatible_reference);
+            } else {
+                *chart = Some(GexChart::new(next, config, compatible_reference));
             }
             self.reconcile_gex_liquidity_stream();
             return Some(Effect::RefreshStreams);
@@ -637,6 +651,7 @@ impl State {
                 }
             }
             crate::modal::pane::mini_tickers_list::RowSelection::Switch(ti) => {
+                self.set_market_source(MarketSource::Independent);
                 return Some(Effect::SwitchFocusedPaneTicker(ti));
             }
         }

@@ -105,6 +105,46 @@ impl WorkspaceState {
             .expect("No active dashboard")
     }
 
+    pub(crate) fn active_workspace_market(
+        &self,
+        _main_window: window::Id,
+    ) -> Option<exchange::TickerInfo> {
+        let layout = self
+            .layout_manager
+            .active_layout_id()
+            .and_then(|id| self.layout_manager.get(id.unique))?;
+        layout
+            .market
+            .and_then(|ticker| self.sidebar.ticker_info(&ticker))
+            .or_else(|| layout.dashboard.workspace_market())
+    }
+
+    pub(crate) fn switch_active_workspace_market(
+        &mut self,
+        handles: &exchange::adapter::AdapterHandles,
+        main_window: window::Id,
+        target: exchange::TickerInfo,
+    ) -> Task<Message> {
+        let Some(layout_uid) = self
+            .layout_manager
+            .active_layout_id()
+            .map(|layout| layout.unique)
+        else {
+            return Task::none();
+        };
+        let Some(layout) = self.layout_manager.get_mut(layout_uid) else {
+            return Task::none();
+        };
+        layout.market = Some(target.ticker);
+        layout
+            .dashboard
+            .switch_workspace_market(handles, main_window, target)
+            .map(move |event| Message::Dashboard {
+                layout_id: Some(layout_uid),
+                event,
+            })
+    }
+
     pub(crate) fn load_layout(
         &mut self,
         window_state: &WindowState,

@@ -4,13 +4,17 @@ use crate::{
     style,
     widget::{self, pick_list},
 };
+use data::layout::pane::MarketSource;
 use exchange::TickerInfo;
 use iced::{
     Alignment, Element, Length,
     widget::{button, container, pane_grid, responsive, row, space, text, tooltip},
 };
 
-use super::view::{estimate_header_text_width, pane_header_hairline, should_expand_pane_actions};
+use super::view::{
+    estimate_header_text_width, independent_badge, independent_badge_width, pane_header_hairline,
+    should_expand_pane_actions,
+};
 use super::{Content, Event, Message, State};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,11 +82,15 @@ impl State {
             underlying,
             liquidity_reference,
             liquidity_reference_source,
+            unsupported,
             ..
         } = &self.content
         else {
             return None;
         };
+        if *unsupported {
+            return None;
+        }
         Some((
             *underlying,
             chart
@@ -174,9 +182,16 @@ impl State {
         let reference_width =
             estimate_header_text_width(&label, style::text_size::TABLE_LABEL).min(260.0) + 14.0;
 
+        let independent_width = if self.market_source() == MarketSource::Independent {
+            independent_badge_width() + style::spacing::XS
+        } else {
+            0.0
+        };
+
         title_width
             + asset_width
             + reference_width
+            + independent_width
             + style::spacing::XS * 2.0
             + style::spacing::XS * 2.0
     }
@@ -330,7 +345,11 @@ impl State {
             .padding([2.0, 6.0])
             .width(if width >= 300.0 { 82 } else { 64 }),
         );
-        header.push(reference_button).into()
+        header = header.push(reference_button);
+        if self.market_source() == MarketSource::Independent {
+            header = header.push(independent_badge());
+        }
+        header.into()
     }
 }
 

@@ -1,4 +1,5 @@
 use crate::chart::comparison::ComparisonChart;
+use crate::modal::pane::{Modal, mini_tickers_list::MiniPanel};
 use crate::screen::dashboard::pane::{Event, Message};
 use crate::screen::dashboard::panel::timeandsales;
 use crate::split_column;
@@ -12,10 +13,11 @@ use data::chart::{
     heatmap::{self, CoalesceKind},
     kline::ClusterKind,
 };
-use data::layout::pane::VisualConfig;
+use data::layout::pane::{MarketSource, VisualConfig};
 use data::panel::ladder;
 use data::panel::timeandsales::{StackedBar, StackedBarRatio, TickerDisplay, TimeFormat};
 use data::util::format_with_commas;
+use exchange::TickerInfo;
 
 use crate::widget::pick_list;
 use iced::widget::{checkbox, space};
@@ -37,6 +39,74 @@ where
         .padding(28)
         .style(style::chart_modal)
         .into()
+}
+
+fn market_source_section<'a>(
+    pane: pane_grid::Pane,
+    market_source: MarketSource,
+    workspace_market: Option<TickerInfo>,
+    gex: bool,
+) -> Element<'a, Message> {
+    let workspace_subtitle = workspace_market.map_or_else(
+        || "Follow workspace market".to_string(),
+        |market| {
+            let (symbol, market_kind) = market.ticker.display_symbol_and_type();
+            format!(
+                "Follow {} {}",
+                symbol,
+                crate::screen::shell::format_market_tag(market_kind)
+            )
+        },
+    );
+    let change_market = button(
+        text("Change market")
+            .size(crate::style::text_size::SMALL)
+            .wrapping(iced::widget::text::Wrapping::None),
+    )
+    .style(style::controls::standard_button)
+    .padding([2.0, 6.0])
+    .on_press(Message::PaneEvent(
+        pane,
+        Event::ShowModal(Modal::MiniTickersList(if gex {
+            MiniPanel::for_supported_options()
+        } else {
+            MiniPanel::new()
+        })),
+    ));
+    column![
+        text("Market source").size(crate::style::text_size::SECTION),
+        column![
+            radio(
+                "Workspace market",
+                MarketSource::Workspace,
+                Some(market_source),
+                move |source| Message::PaneEvent(pane, Event::SetMarketSource(source)),
+            ),
+            text(workspace_subtitle)
+                .size(crate::style::text_size::SMALL)
+                .style(style::secondary_text),
+        ]
+        .spacing(2),
+        column![
+            row![
+                radio(
+                    "Independent market",
+                    MarketSource::Independent,
+                    Some(market_source),
+                    move |source| Message::PaneEvent(pane, Event::SetMarketSource(source)),
+                ),
+                change_market,
+            ]
+            .spacing(style::spacing::XS)
+            .align_y(Alignment::Center),
+            text("Use this pane's own instrument")
+                .size(crate::style::text_size::SMALL)
+                .style(style::secondary_text),
+        ]
+        .spacing(2),
+    ]
+    .spacing(8)
+    .into()
 }
 
 fn trade_bubble_controls<'a>(
@@ -125,6 +195,8 @@ pub fn heatmap_cfg_view<'a>(
     study_config: &'a study::Configurator<HeatmapStudy>,
     studies: &'a [HeatmapStudy],
     basis: data::chart::Basis,
+    market_source: MarketSource,
+    workspace_market: Option<TickerInfo>,
 ) -> Element<'a, Message> {
     let trade_size_slider = {
         let filter = cfg.trade_size_filter;
@@ -330,6 +402,7 @@ pub fn heatmap_cfg_view<'a>(
     });
 
     let content = split_column![
+        market_source_section(pane, market_source, workspace_market, false),
         size_filters_column,
         noise_filters_column,
         trade_viz_column,
@@ -350,6 +423,8 @@ pub fn heatmap_shader_cfg_view<'a>(
     study_config: &'a study::Configurator<HeatmapStudy>,
     studies: &'a [HeatmapStudy],
     basis: data::chart::Basis,
+    market_source: MarketSource,
+    workspace_market: Option<TickerInfo>,
 ) -> Element<'a, Message> {
     let trade_size_slider = {
         let filter = cfg.trade_size_filter;
@@ -454,6 +529,7 @@ pub fn heatmap_shader_cfg_view<'a>(
     });
 
     let content = split_column![
+        market_source_section(pane, market_source, workspace_market, false),
         size_filters_column,
         appearance_column,
         trade_viz_column,
@@ -471,6 +547,8 @@ pub fn heatmap_shader_cfg_view<'a>(
 pub fn timesales_cfg_view<'a>(
     cfg: timeandsales::Config,
     pane: pane_grid::Pane,
+    market_source: MarketSource,
+    workspace_market: Option<TickerInfo>,
 ) -> Element<'a, Message> {
     let trade_size_column = {
         let filter = cfg.trade_size_filter;
@@ -647,6 +725,7 @@ pub fn timesales_cfg_view<'a>(
         )
     };
     let content = split_column![
+        market_source_section(pane, market_source, workspace_market, false),
         trade_size_column,
         column![
             text("Ticker display").size(crate::style::text_size::SECTION),
@@ -671,16 +750,22 @@ pub fn timesales_cfg_view<'a>(
 pub fn comparison_cfg_view<'a>(
     pane: pane_grid::Pane,
     chart: &'a ComparisonChart,
+    market_source: MarketSource,
+    workspace_market: Option<TickerInfo>,
 ) -> Element<'a, Message> {
     let series = &chart.series;
     let series_editor = &chart.series_editor;
 
-    let content = column![series_editor.view(series).map(move |msg| {
-        Message::PaneEvent(
-            pane,
-            Event::ComparisonChartInteraction(crate::chart::comparison::Message::Editor(msg)),
-        )
-    })];
+    let content = column![
+        market_source_section(pane, market_source, workspace_market, false),
+        series_editor.view(series).map(move |msg| {
+            Message::PaneEvent(
+                pane,
+                Event::ComparisonChartInteraction(crate::chart::comparison::Message::Editor(msg)),
+            )
+        })
+    ]
+    .spacing(12);
 
     cfg_view_container(320, content)
 }
@@ -688,6 +773,8 @@ pub fn comparison_cfg_view<'a>(
 pub fn gex_cfg_view<'a>(
     cfg: data::chart::gex::Config,
     pane: pane_grid::Pane,
+    market_source: MarketSource,
+    workspace_market: Option<TickerInfo>,
 ) -> Element<'a, Message> {
     use data::chart::gex::{GexExpiryFilter, GexSignModel};
 
@@ -774,6 +861,7 @@ pub fn gex_cfg_view<'a>(
                 })
         };
     let content = column![
+        market_source_section(pane, market_source, workspace_market, true),
         text("GEX model").size(crate::style::text_size::SECTION),
         model,
         text("Expiry filter").size(crate::style::text_size::SECTION),
@@ -875,6 +963,8 @@ pub fn kline_cfg_view<'a>(
     kind: &'a KlineChartKind,
     pane: pane_grid::Pane,
     basis: data::chart::Basis,
+    market_source: MarketSource,
+    workspace_market: Option<TickerInfo>,
 ) -> Element<'a, Message> {
     let display_readout_section = {
         let data_labels_checkbox = tooltip(
@@ -904,6 +994,7 @@ pub fn kline_cfg_view<'a>(
     let content = match kind {
         KlineChartKind::Candles => {
             split_column![
+                market_source_section(pane, market_source, workspace_market, false),
                 display_readout_section,
                 row![
                     space::horizontal(),
@@ -993,6 +1084,7 @@ pub fn kline_cfg_view<'a>(
                 });
 
             let mut content = split_column![
+                market_source_section(pane, market_source, workspace_market, false),
                 display_readout_section,
                 column![text("Footprint summary").size(crate::style::text_size::SECTION), footprint_summary_checkbox].spacing(8),
                 column![text("Cluster type").size(crate::style::text_size::SECTION), cluster_picklist].spacing(8),
@@ -1027,7 +1119,12 @@ pub fn kline_cfg_view<'a>(
     cfg_view_container(360, content)
 }
 
-pub fn ladder_cfg_view<'a>(cfg: ladder::Config, pane: pane_grid::Pane) -> Element<'a, Message> {
+pub fn ladder_cfg_view<'a>(
+    cfg: ladder::Config,
+    pane: pane_grid::Pane,
+    market_source: MarketSource,
+    workspace_market: Option<TickerInfo>,
+) -> Element<'a, Message> {
     let display_options = {
         let spread = checkbox(cfg.show_spread)
             .style(style::controls::checkbox)
@@ -1110,6 +1207,7 @@ pub fn ladder_cfg_view<'a>(cfg: ladder::Config, pane: pane_grid::Pane) -> Elemen
     .spacing(8);
 
     let content = split_column![
+        market_source_section(pane, market_source, workspace_market, false),
         display_options,
         history_column,
         row![

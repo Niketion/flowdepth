@@ -129,6 +129,10 @@ impl TradeFetchTracker {
         }
     }
 
+    pub(super) fn cancel_pane(&mut self, pane_id: uuid::Uuid) {
+        self.pending.retain(|(id, _), _| *id != pane_id);
+    }
+
     pub(super) fn purge_stale(&mut self, now: Instant) {
         self.pending.retain(|_, pending| {
             now.saturating_duration_since(pending.started) < Duration::from_secs(600)
@@ -477,13 +481,13 @@ pub(super) fn ingest_depth(
                 }
                 // Ladder depth is pulled from MarketData in sync_ladders_depth below.
                 pane::Content::Ladder(_) => {}
-                pane::Content::Gex { chart: None, .. } => {}
+                pane::Content::Gex { chart: None, .. } | pane::Content::Starter => {}
                 _ => {
                     debug_assert!(
                         !expected_consumer,
                         "expected depth consumer reached unexpected-chart path"
                     );
-                    log::error!(
+                    log::warn!(
                         "No chart found for the stream: {stream:?} pane={} content={:?}",
                         fetcher::short_id(pane_id),
                         content_kind
@@ -633,13 +637,15 @@ pub(super) fn ingest_trades(
                 pane::Content::Heatmap { chart: None, .. }
                 | pane::Content::ShaderHeatmap { chart: None, .. }
                 | pane::Content::Kline { chart: None, .. }
-                | pane::Content::Ladder(None) => {}
+                | pane::Content::Ladder(None)
+                | pane::Content::Gex { chart: None, .. }
+                | pane::Content::Starter => {}
                 _ => {
                     debug_assert!(
                         !is_expected_trade_consumer(&pane_state.content),
                         "expected trade consumer reached unexpected-chart path"
                     );
-                    log::error!(
+                    log::warn!(
                         "No chart found for the stream: {stream:?} pane={} content={:?}",
                         fetcher::short_id(pane_state.unique_id()),
                         pane_state.content.kind()
@@ -820,6 +826,18 @@ pub(super) fn distribute_fetched_data(
     stream_type: StreamKind,
     skip_stale_check: bool,
 ) -> Task<Message> {
+    if let Some(pane_state) = pane_state_by_uuid(panes, popout, pane_id)
+        && pane_state.streams.ready_iter().is_some()
+        && !pane_state.matches_stream(&stream_type)
+    {
+        log::debug!(
+            "FETCH StreamMismatch | pane={} stream={} action=discard",
+            fetcher::short_id(pane_id),
+            fetcher::format_stream(&stream_type)
+        );
+        return Task::none();
+    }
+
     // Check for stale generation before applying any data
     if !skip_stale_check {
         if discard_stale_fetch(panes, popout, trade_fetches, pane_id, &data) {

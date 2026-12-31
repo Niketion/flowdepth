@@ -22,7 +22,7 @@ use crate::{
 };
 use data::{
     chart::indicator::UiIndicator,
-    layout::pane::{ContentKind, Settings, VisualConfig},
+    layout::pane::{ContentKind, MarketSource, Settings, VisualConfig},
     stream::PersistStreamKind,
 };
 use exchange::TickerInfo;
@@ -34,6 +34,7 @@ pub enum Effect {
     RefreshStreams,
     RequestFetch(Vec<FetchSpec>),
     SwitchFocusedPaneTicker(TickerInfo),
+    SyncPaneToWorkspaceMarket(pane_grid::Pane),
     FocusWidget(iced::widget::Id),
     ScrollNews(iced::widget::Id),
     ToggleFavoriteDrawingTool(data::chart::kline::drawing::DrawingTool),
@@ -100,6 +101,7 @@ pub enum Event {
     HeatmapShaderInteraction(crate::widget::chart::heatmap::Message),
     MiniTickersListInteraction(modal::pane::mini_tickers_list::Message),
     RemoveUnavailableTapeTicker(exchange::Ticker),
+    SetMarketSource(MarketSource),
 }
 
 pub struct State {
@@ -266,6 +268,20 @@ impl State {
 
     pub fn unique_id(&self) -> uuid::Uuid {
         self.id
+    }
+
+    pub fn market_source(&self) -> MarketSource {
+        match &self.content {
+            Content::News(news) => news.config.market_source,
+            _ => self.settings.market_source,
+        }
+    }
+
+    pub fn set_market_source(&mut self, source: MarketSource) {
+        self.settings.market_source = source;
+        if let Content::News(news) = &mut self.content {
+            news.config.market_source = source;
+        }
     }
 
     pub fn sync_favorite_drawing_tools(
