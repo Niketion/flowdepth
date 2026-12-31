@@ -2297,7 +2297,13 @@ fn visual_render_settings_page_with(
         active_venue: Some(Venue::Binance),
         now_utc: chrono::DateTime::from_timestamp(1_735_689_600, 0),
     });
-    let sidebar_view = sidebar.view(None, true).map(crate::Message::Sidebar);
+    let sidebar_view = sidebar
+        .view(
+            None,
+            true,
+            category == crate::screen::settings_page::SettingsCategory::WorkspacesLayouts,
+        )
+        .map(crate::Message::Sidebar);
     let network_config = data::Network {
         server_url: Some("http://127.0.0.1:8080".to_string()),
         trade_fetch_mode: data::TradeFetchMode::Server,
@@ -2345,6 +2351,8 @@ fn visual_render_settings_page_with(
             active_layout_name,
             layout_count,
             pane_count,
+            auto_save_workspaces: true,
+            restore_last_workspace: true,
             network_restart_pending,
             active_streams: Vec::new(),
             update_state,
@@ -2442,7 +2450,9 @@ fn visual_render_full_workspace(
         active_venue: Some(Venue::Binance),
         now_utc: chrono::DateTime::from_timestamp(1_735_689_600, 0),
     });
-    let sidebar_view = sidebar.view(None, false).map(crate::Message::Sidebar);
+    let sidebar_view = sidebar
+        .view(None, false, false)
+        .map(crate::Message::Sidebar);
     let dashboard_view = dashboard
         .view(
             &main_window,
@@ -3189,7 +3199,9 @@ fn visual_m14_3_render_shell(
         active_venue: Some(Venue::Binance),
         now_utc: chrono::DateTime::from_timestamp(1_735_689_600, 0),
     });
-    let sidebar_view = sidebar.view(None, false).map(crate::Message::Sidebar);
+    let sidebar_view = sidebar
+        .view(None, false, false)
+        .map(crate::Message::Sidebar);
     let dashboard_view = dashboard
         .view(
             &main_window,

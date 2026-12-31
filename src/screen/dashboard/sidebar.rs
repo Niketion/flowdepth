@@ -108,6 +108,7 @@ fn rail_item<'a>(control: Element<'a, Message>, is_active: bool) -> Element<'a, 
 pub enum Message {
     ToggleSidebarMenu(Option<sidebar::Menu>),
     ToggleSettingsPage,
+    OpenWorkspaceManager,
     AddViewSelected(data::layout::pane::ContentKind),
     SetSidebarPosition(sidebar::Position),
     TickersTable(super::tickers_table::Message),
@@ -120,6 +121,7 @@ pub struct Sidebar {
 
 pub enum Action {
     ToggleSettingsPage,
+    OpenWorkspaceManager,
     AddViewSelected(data::layout::pane::ContentKind),
     TickerSelected(
         exchange::TickerInfo,
@@ -158,6 +160,10 @@ impl Sidebar {
             Message::ToggleSettingsPage => {
                 self.close_overlays();
                 return (Task::none(), Some(Action::ToggleSettingsPage));
+            }
+            Message::OpenWorkspaceManager => {
+                self.close_overlays();
+                return (Task::none(), Some(Action::OpenWorkspaceManager));
             }
             Message::ToggleSidebarMenu(menu) => {
                 if menu.is_some() {
@@ -213,6 +219,7 @@ impl Sidebar {
         &self,
         audio_volume: Option<f32>,
         settings_page_open: bool,
+        workspace_manager_active: bool,
     ) -> Element<'_, Message> {
         let state = &self.state;
 
@@ -229,6 +236,7 @@ impl Sidebar {
             audio_volume,
             tooltip_position,
             settings_page_open,
+            workspace_manager_active,
         );
 
         let tickers_table = if is_table_open {
@@ -275,9 +283,11 @@ impl Sidebar {
         audio_volume: Option<f32>,
         tooltip_position: TooltipPosition,
         settings_page_open: bool,
+        workspace_manager_active: bool,
     ) -> iced::widget::Column<'_, Message> {
-        let settings_active = settings_page_open || self.is_menu_active(sidebar::Menu::Settings);
-        let layout_active = self.is_menu_active(sidebar::Menu::Layout);
+        let settings_active = (settings_page_open && !workspace_manager_active)
+            || self.is_menu_active(sidebar::Menu::Settings);
+        let layout_active = workspace_manager_active || self.is_menu_active(sidebar::Menu::Layout);
         let add_view_active = self.is_menu_active(sidebar::Menu::AddView);
         let network_active = self.is_menu_active(sidebar::Menu::Network);
         let audio_active = self.is_menu_active(sidebar::Menu::Audio);
@@ -308,8 +318,8 @@ impl Sidebar {
         let layout_button = rail_button(
             style::icons::UiIcon::Grid,
             layout_active,
-            "Workspace layouts",
-            Message::ToggleSidebarMenu(Some(sidebar::Menu::Layout)),
+            "Workspaces",
+            Message::OpenWorkspaceManager,
             tooltip_position,
             tooltip_suppressed,
         );

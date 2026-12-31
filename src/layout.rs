@@ -867,7 +867,7 @@ pub fn load_saved_state() -> SavedStateLoadOutcome {
     }
 }
 
-fn saved_state_from_config(state: data::State) -> SavedState {
+pub(crate) fn saved_state_from_config(state: data::State) -> SavedState {
     let restore_last_workspace = state.restore_last_workspace;
     let mut layouts = Vec::with_capacity(state.layout_manager.layouts.len());
 
@@ -942,6 +942,7 @@ fn saved_state_from_config(state: data::State) -> SavedState {
 
     SavedState {
         theme: state.selected_theme,
+
         layout_manager,
         main_window: state.main_window,
         timezone: state.timezone,
@@ -958,6 +959,19 @@ fn saved_state_from_config(state: data::State) -> SavedState {
         restore_last_workspace: state.restore_last_workspace,
         favorite_drawing_tools: state.favorite_drawing_tools,
     }
+}
+
+/// Resolves the workspace selected at startup from the persisted active workspace
+/// and the restore preference. When restore is off, the first saved workspace wins.
+pub(crate) fn resolve_startup_active_layout(
+    layout_manager: &LayoutManager,
+    restore_last_workspace: bool,
+) -> Option<LayoutId> {
+    layout_manager
+        .active_layout_id()
+        .filter(|_| restore_last_workspace)
+        .or_else(|| layout_manager.layouts.first().map(|layout| &layout.id))
+        .cloned()
 }
 
 #[cfg(test)]
@@ -1869,5 +1883,112 @@ mod news_tests {
         assert_eq!(news.config.min_impact, 75);
         assert!(restored.stream_pair().is_none());
         assert!(restored.tick(std::time::Instant::now()).is_none());
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    fn data_layout(name: &str, id: Uuid) -> data::Layout {
+        data::Layout {
+            id: Some(id.to_string()),
+            name: name.to_string(),
+            market: None,
+            template_source: None,
+            dashboard: data::Dashboard::default(),
+        }
+    }
+
+    fn state_with_preferences(
+        first: Uuid,
+        second: Uuid,
+        third: Uuid,
+        restore_last_workspace: bool,
+    ) -> data::State {
+        data::State::from_parts(
+            data::Layouts {
+                layouts: vec![
+                    data_layout("First", first),
+                    data_layout("Second", second),
+                    data_layout("Third", third),
+                ],
+                active_layout: Some("Second".to_string()),
+            },
+            data::Theme::default(),
+            None,
+            data::UserTimezone::default(),
+            data::Sidebar::default(),
+            data::ScaleFactor::default(),
+            data::AudioStream::default(),
+            data::Network::default(),
+            exchange::SizeUnit::Base,
+            false,
+            false,
+        )
+        .with_workspace_preferences(true, restore_last_workspace)
+    }
+
+    #[test]
+    fn restore_last_workspace_startup_resolution_respects_preference() {
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let third = Uuid::new_v4();
+
+        let restored = saved_state_from_config(state_with_preferences(first, second, third, true));
+        assert!(restored.restore_last_workspace);
+        assert_eq!(
+            restored
+                .layout_manager
+                .active_layout_id()
+                .map(|id| id.unique),
+            Some(second)
+        );
+        assert_eq!(
+            resolve_startup_active_layout(
+                &restored.layout_manager,
+                restored.restore_last_workspace
+            )
+            .map(|id| id.unique),
+            Some(second)
+        );
+
+        let fresh = saved_state_from_config(state_with_preferences(first, second, third, false));
+        assert!(!fresh.restore_last_workspace);
+        assert!(fresh.layout_manager.active_layout_id().is_none());
+        assert_eq!(
+            resolve_startup_active_layout(&fresh.layout_manager, fresh.restore_last_workspace)
+                .map(|id| id.unique),
+            Some(first)
+        );
+
+        let layout = |name: &str, unique: Uuid| Layout {
+            id: LayoutId {
+                unique,
+                name: name.to_string(),
+            },
+            market: None,
+            template_source: None,
+            dashboard: Dashboard::empty(unique),
+        };
+        let manager = LayoutManager::from_config(
+            vec![
+                layout("First", first),
+                layout("Second", second),
+                layout("Third", third),
+            ],
+            Some(LayoutId {
+                unique: second,
+                name: "Second".to_string(),
+            }),
+        );
+        assert_eq!(
+            resolve_startup_active_layout(&manager, true).map(|id| id.unique),
+            Some(second)
+        );
+        assert_eq!(
+            resolve_startup_active_layout(&manager, false).map(|id| id.unique),
+            Some(first)
+        );
     }
 }

@@ -17,7 +17,7 @@ use crate::{
     update::{ReleaseAvailability, UpdateCheckStatus, UpdateOutcome},
     version,
     widget::{
-        pick_list,
+        column_drag, pick_list,
         workspace_preview::{self, PreviewNode},
     },
 };
@@ -59,6 +59,11 @@ const TEMPLATE_GALLERY_MIN_THREE_COLUMNS_WIDTH: f32 = 660.0;
 const TEMPLATE_MARKET_PICKER_HEIGHT: f32 = 240.0;
 const WORKSPACE_TAB_HEIGHT: f32 = 32.0;
 const MAX_WORKSPACE_NAME_CHARS: usize = 36;
+const WORKSPACE_CARD_PREVIEW_WIDTH: f32 = 88.0;
+const WORKSPACE_CARD_PREVIEW_HEIGHT: f32 = 56.0;
+const WORKSPACE_CARD_DRAG_HANDLE_WIDTH: f32 = 14.0;
+const WORKSPACE_CARD_ACTIONS_INSET: f32 = WORKSPACE_CARD_DRAG_HANDLE_WIDTH + 12.0 + 100.0;
+const WORKSPACE_MARKET_PICKER_HEIGHT: f32 = 220.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsCategory {
@@ -681,6 +686,8 @@ pub struct SettingsPageContext<'a> {
     pub active_layout_name: &'a str,
     pub layout_count: usize,
     pub pane_count: usize,
+    pub auto_save_workspaces: bool,
+    pub restore_last_workspace: bool,
     pub network_restart_pending: bool,
     pub active_streams: Vec<exchange::TickerInfo>,
     pub update_state: &'a crate::update::UpdateState,
@@ -713,6 +720,8 @@ pub fn view<'a>(ctx: SettingsPageContext<'a>) -> Element<'a, AppMessage> {
             active_layout_name: ctx.active_layout_name,
             layout_count: ctx.layout_count,
             pane_count: ctx.pane_count,
+            auto_save_workspaces: ctx.auto_save_workspaces,
+            restore_last_workspace: ctx.restore_last_workspace,
             network_restart_pending: ctx.network_restart_pending,
             active_streams: ctx.active_streams.clone(),
             update_state: ctx.update_state,
@@ -1371,134 +1380,330 @@ fn workspaces_tab_bar<'a>(active: WorkspacesTab) -> Element<'a, AppMessage> {
         .into()
 }
 
+fn workspace_card_style(theme: &Theme, is_active: bool) -> container::Style {
+    let tokens = UiTokens::from_theme(theme);
+    container::Style {
+        text_color: Some(tokens.text_primary),
+        background: Some(
+            if is_active {
+                tokens.accent_subtle
+            } else {
+                tokens.input_bg
+            }
+            .into(),
+        ),
+        border: iced::Border {
+            radius: style::radius::MD.into(),
+            width: 1.0,
+            color: if is_active {
+                tokens.accent.scale_alpha(0.7)
+            } else {
+                tokens.border_default
+            },
+        },
+        ..container::Style::default()
+    }
+}
+
 fn saved_workspaces_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMessage>> {
     let active_id = ctx
         .layout_manager
         .active_layout_id()
         .map(|layout| layout.unique);
-
-    let mut layout_rows: Vec<Element<'a, AppMessage>> = vec![
-        container(
-            row![
-                text(format!(
-                    "{} saved {}",
-                    ctx.layout_count,
-                    if ctx.layout_count == 1 {
-                        "layout"
-                    } else {
-                        "layouts"
-                    }
-                ))
+    let count = ctx.layout_count;
+    let saved_label = format!(
+        "{count} saved {}",
+        if count == 1 {
+            "workspace"
+        } else {
+            "workspaces"
+        }
+    );
+    let top_bar: Element<'a, AppMessage> = container(
+        row![
+            text(saved_label)
                 .size(text_size::SMALL)
                 .style(style::secondary_text),
-                iced::widget::space::horizontal(),
+            iced::widget::space::horizontal(),
+            standard_button(
+                "New blank workspace",
+                Some(style::icons::UiIcon::Plus),
+                Some(AppMessage::Layouts(
+                    modal::layout_manager::Message::AddLayout
+                )),
+            ),
+            standard_button(
+                "Create from template",
+                Some(style::icons::UiIcon::Layers),
+                Some(AppMessage::SettingsPage(Message::SelectWorkspacesTab(
+                    WorkspacesTab::Templates
+                ))),
+            ),
+            standard_button(
+                "Import workspace",
+                Some(style::icons::UiIcon::Folder),
+                Some(AppMessage::Layouts(
+                    modal::layout_manager::Message::ImportLayout,
+                )),
+            ),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .into();
+
+    let can_delete = ctx.layout_manager.layouts.len() > 1;
+    let mut rows: Vec<Element<'a, AppMessage>> =
+        Vec::with_capacity(ctx.layout_manager.layouts.len());
+    for layout in &ctx.layout_manager.layouts {
+        let id = layout.id.unique;
+        let is_active = active_id == Some(id);
+        let preview = workspace_preview::view(
+            layout.dashboard.layout_preview(),
+            WORKSPACE_CARD_PREVIEW_WIDTH,
+            WORKSPACE_CARD_PREVIEW_HEIGHT,
+            is_active,
+        );
+        let rename_draft = ctx
+            .layout_manager
+            .renaming_layout()
+            .filter(|(rename_id, _)| *rename_id == id)
+            .map(|(_, draft)| draft);
+        let picker_panel = ctx
+            .layout_manager
+            .market_picker_state()
+            .filter(|(source, _)| *source == id)
+            .map(|(_, panel)| panel);
+
+        let drag_handle = container(style::icons::ui_icon_styled(
+            style::icons::UiIcon::MoreHorizontal,
+            14,
+            |theme| UiTokens::from_theme(theme).text_muted,
+        ))
+        .width(Length::Fixed(WORKSPACE_CARD_DRAG_HANDLE_WIDTH))
+        .height(Length::Fixed(WORKSPACE_CARD_PREVIEW_HEIGHT))
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center);
+
+        let info: Element<'a, AppMessage> = if let Some(draft) = rename_draft {
+            row![
+                text_input("Workspace name", draft)
+                    .on_input(|value| AppMessage::Layouts(
+                        modal::layout_manager::Message::RenameChanged(value),
+                    ))
+                    .on_submit(AppMessage::Layouts(
+                        modal::layout_manager::Message::RenameSubmit,
+                    ))
+                    .padding(padding::top(6.0).bottom(6.0).left(10.0).right(10.0))
+                    .size(text_size::BODY)
+                    .style(style::controls::text_input)
+                    .width(Length::Fill),
                 standard_button(
-                    "New blank layout",
-                    Some(style::icons::UiIcon::Plus),
+                    "Save",
+                    None,
                     Some(AppMessage::Layouts(
-                        modal::layout_manager::Message::AddLayout
+                        modal::layout_manager::Message::RenameSubmit,
                     )),
                 ),
                 standard_button(
-                    "Import layout",
-                    Some(style::icons::UiIcon::Folder),
+                    "Cancel",
+                    None,
                     Some(AppMessage::Layouts(
-                        modal::layout_manager::Message::ImportLayout,
+                        modal::layout_manager::Message::RenameCancel,
                     )),
                 ),
             ]
-            .spacing(8)
+            .spacing(6)
             .align_y(Alignment::Center)
-            .width(Length::Fill),
-        )
-        .width(Length::Fill)
-        .into(),
-    ];
-
-    for layout in &ctx.layout_manager.layouts {
-        let is_active = active_id == Some(layout.id.unique);
-        let mut actions = row![].spacing(6).align_y(Alignment::Center);
-        if is_active {
-            actions = actions.push(badge("Active", style::controls::BadgeTone::Accent));
+            .width(Length::Fill)
+            .into()
         } else {
-            actions = actions.push(standard_button(
+            column![
+                text(layout.id.name.clone())
+                    .size(text_size::BODY)
+                    .font(style::UI_FONT_SEMIBOLD)
+                    .style(style::title_text)
+                    .wrapping(iced::widget::text::Wrapping::None),
+                text(modal::layout_manager::workspace_subtitle(layout))
+                    .size(text_size::SMALL)
+                    .style(style::secondary_text)
+                    .wrapping(iced::widget::text::Wrapping::None),
+            ]
+            .spacing(2)
+            .width(Length::Fill)
+            .into()
+        };
+
+        let switch_control: Element<'a, AppMessage> = if is_active {
+            badge("Active", style::controls::BadgeTone::Accent)
+        } else {
+            standard_button(
                 "Switch",
                 None,
                 Some(AppMessage::Layouts(
-                    modal::layout_manager::Message::SelectActive(layout.id.unique),
-                )),
-            ));
-        }
-        actions = actions.push(standard_button(
-            "Clone",
-            Some(style::icons::UiIcon::Copy),
-            Some(AppMessage::Layouts(
-                modal::layout_manager::Message::CloneLayout(layout.id.unique),
-            )),
-        ));
-        actions = actions.push(standard_button(
-            "Export",
-            Some(style::icons::UiIcon::Download),
-            Some(AppMessage::Layouts(
-                modal::layout_manager::Message::ExportLayout(layout.id.unique),
-            )),
-        ));
-        if !is_active {
-            let delete_dialog = crate::screen::ConfirmDialog::new(
-                format!(
-                    "Delete layout \"{}\"? This cannot be undone.",
-                    layout.id.name
-                ),
-                Box::new(AppMessage::Layouts(
-                    modal::layout_manager::Message::RemoveLayout(layout.id.unique),
+                    modal::layout_manager::Message::SelectActive(id),
                 )),
             )
-            .with_confirm_btn_text("Delete layout".to_string());
-            actions = actions.push(danger_button(
+        };
+
+        let header = row![drag_handle, preview, info, switch_control]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .width(Length::Fill);
+        let mut card = column![header].spacing(10).width(Length::Fill);
+
+        if rename_draft.is_none() {
+            let mut actions = row![].spacing(6).align_y(Alignment::Center);
+            actions = actions.push(standard_button(
+                "Rename",
+                Some(style::icons::UiIcon::Edit),
+                Some(AppMessage::Layouts(
+                    modal::layout_manager::Message::StartRename(id),
+                )),
+            ));
+            actions = actions.push(standard_button(
+                "Duplicate",
+                Some(style::icons::UiIcon::Copy),
+                Some(AppMessage::Layouts(
+                    modal::layout_manager::Message::CloneLayout(id),
+                )),
+            ));
+            actions = actions.push(standard_button(
+                "Duplicate with market",
+                Some(style::icons::UiIcon::Globe),
+                Some(AppMessage::Layouts(
+                    modal::layout_manager::Message::ToggleMarketPicker(id),
+                )),
+            ));
+            if layout.template_source.is_some() {
+                let reset_dialog = crate::screen::ConfirmDialog::new(
+                    format!(
+                        "Reset \"{}\" to its template? This replaces its panes with a fresh build of the template. Workspace name and market stay the same.",
+                        layout.id.name
+                    ),
+                    Box::new(AppMessage::Layouts(
+                        modal::layout_manager::Message::ResetToTemplate(id),
+                    )),
+                )
+                .with_confirm_btn_text("Reset to template".to_string());
+                actions = actions.push(standard_button(
+                    "Reset to template",
+                    Some(style::icons::UiIcon::Refresh),
+                    Some(AppMessage::ToggleDialogModal(Some(reset_dialog))),
+                ));
+            }
+            actions = actions.push(standard_button(
+                "Export",
+                Some(style::icons::UiIcon::Download),
+                Some(AppMessage::Layouts(
+                    modal::layout_manager::Message::ExportLayout(id),
+                )),
+            ));
+            let delete_message = can_delete.then(|| {
+                let delete_dialog = crate::screen::ConfirmDialog::new(
+                    format!(
+                        "Delete workspace \"{}\"? This cannot be undone.",
+                        layout.id.name
+                    ),
+                    Box::new(AppMessage::Layouts(
+                        modal::layout_manager::Message::RemoveLayout(id),
+                    )),
+                )
+                .with_confirm_btn_text("Delete workspace".to_string());
+                AppMessage::ToggleDialogModal(Some(delete_dialog))
+            });
+            actions = actions.push(action_button(
                 "Delete",
                 Some(style::icons::UiIcon::Trash),
-                AppMessage::ToggleDialogModal(Some(delete_dialog)),
+                ActionButtonTone::Danger,
+                delete_message,
             ));
-        }
+            card = card.push(
+                container(actions)
+                    .width(Length::Fill)
+                    .padding(padding::left(WORKSPACE_CARD_ACTIONS_INSET)),
+            );
 
-        let pane_count = layout.dashboard.panes.len();
-        let status_line = if is_active {
-            "Currently active workspace".to_string()
-        } else {
-            format!("{pane_count} panes")
-        };
-        layout_rows.push(
-            container(
-                row![
-                    column![
-                        text(layout.id.name.clone())
-                            .size(text_size::BODY)
-                            .font(style::UI_FONT_SEMIBOLD)
-                            .style(style::title_text),
-                        text(status_line)
+            if let Some(panel) = picker_panel {
+                let picker = panel.view(ctx.tickers_table, None, None).map(|message| {
+                    AppMessage::Layouts(modal::layout_manager::Message::MarketPicker(message))
+                });
+                card = card.push(
+                    container(
+                        column![
+                            text(format!(
+                                "Choose a market for a copy of \"{}\".",
+                                layout.id.name
+                            ))
                             .size(text_size::SMALL)
                             .style(style::secondary_text),
-                    ]
-                    .spacing(2)
-                    .width(Length::Fill),
-                    actions,
-                ]
-                .spacing(16)
-                .align_y(Alignment::Center)
-                .width(Length::Fill),
-            )
-            .width(Length::Fill)
-            .padding(12.0)
-            .style(item_card)
-            .into(),
+                            container(picker)
+                                .width(Length::Fill)
+                                .height(Length::Fixed(WORKSPACE_MARKET_PICKER_HEIGHT))
+                                .clip(true),
+                        ]
+                        .spacing(6)
+                        .width(Length::Fill),
+                    )
+                    .width(Length::Fill)
+                    .padding(padding::left(WORKSPACE_CARD_ACTIONS_INSET)),
+                );
+            }
+        }
+
+        rows.push(
+            container(card)
+                .width(Length::Fill)
+                .padding(padding::top(10.0).bottom(10.0).right(12.0))
+                .style(move |theme: &Theme| workspace_card_style(theme, is_active))
+                .into(),
         );
     }
 
-    vec![section_card(
-        "Saved Workspaces",
-        "Switch, clone, export, or remove workspaces. Opening Settings keeps the active workspace loaded.",
-        layout_rows,
-    )]
+    let workspace_list: Element<'a, AppMessage> = column_drag::Column::with_children(rows)
+        .on_drag(|event| AppMessage::Layouts(modal::layout_manager::Message::Reorder(event)))
+        .spacing(10)
+        .into();
+
+    let auto_save_toggle: Element<'a, AppMessage> = toggler(ctx.auto_save_workspaces)
+        .on_toggle(AppMessage::SetAutoSaveWorkspaces)
+        .style(style::controls::toggler)
+        .into();
+    let restore_toggle: Element<'a, AppMessage> = toggler(ctx.restore_last_workspace)
+        .on_toggle(AppMessage::SetRestoreLastWorkspace)
+        .style(style::controls::toggler)
+        .into();
+
+    vec![
+        section_card(
+            "Saved Workspaces",
+            "Drag cards to reorder. Switch, rename, duplicate, reset, export, or remove workspaces. Opening Workspaces keeps the active workspace loaded.",
+            vec![top_bar, workspace_list],
+        ),
+        section_card(
+            "Workspace Preferences",
+            "Control how workspace changes and startup selection are handled.",
+            vec![
+                setting_row(
+                    "Auto-save workspaces",
+                    "Save workspace changes, reorders, renames, deletions, and market switches automatically.",
+                    auto_save_toggle,
+                ),
+                setting_row(
+                    "Restore last active workspace on startup",
+                    "Reopen the workspace that was active at exit. When off, Flowdepth starts with the first workspace.",
+                    restore_toggle,
+                ),
+                setting_row(
+                    "Switch workspaces",
+                    "Press Ctrl+1 through Ctrl+9 to jump directly to a saved workspace by position.",
+                    value_text("Ctrl+1–9"),
+                ),
+            ],
+        ),
+    ]
 }
 
 fn template_gallery_sections<'a>(
@@ -2801,6 +3006,8 @@ mod tests {
             active_layout_name: "Default",
             layout_count: 1,
             pane_count: 1,
+            auto_save_workspaces: true,
+            restore_last_workspace: true,
             network_restart_pending: false,
             active_streams: Vec::new(),
             update_state,
@@ -2911,6 +3118,8 @@ mod tests {
                 active_layout_name: "Default",
                 layout_count: 1,
                 pane_count: 1,
+                auto_save_workspaces: true,
+                restore_last_workspace: true,
                 network_restart_pending: false,
                 active_streams: Vec::new(),
                 update_state: &update_state,

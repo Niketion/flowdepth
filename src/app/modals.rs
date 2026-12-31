@@ -320,6 +320,12 @@ pub(crate) fn handle_sidebar(
                 settings_page.update(screen::settings_page::Message::Open(None));
             }
         }
+        Some(crate::screen::dashboard::sidebar::Action::OpenWorkspaceManager) => {
+            workspace.layout_manager.reset_switcher_state();
+            settings_page.update(screen::settings_page::Message::OpenWorkspaces(
+                screen::settings_page::WorkspacesTab::Saved,
+            ));
+        }
         Some(crate::screen::dashboard::sidebar::Action::MenuChanged(Some(
             sidebar::Menu::Network,
         ))) => {
@@ -365,7 +371,11 @@ pub(crate) fn handle_sidebar(
                 });
             }
 
-            return workspace.switch_active_workspace_market(&handles, main_window_id, ticker_info);
+            let switch_task =
+                workspace.switch_active_workspace_market(&handles, main_window_id, ticker_info);
+            let save_task =
+                crate::app::layout_window::auto_save_workspace_task(workspace, window_state);
+            return switch_task.chain(save_task);
         }
         Some(crate::screen::dashboard::sidebar::Action::ErrorOccurred(err)) => {
             notifications.push(Toast::error(err.to_string()));
@@ -405,11 +415,14 @@ pub(crate) fn handle_command_palette(
         )),
         CommandAction::SwitchMarket(ticker_info) => {
             let main_window = window_state.main_window.id;
-            workspace.switch_active_workspace_market(
+            let switch_task = workspace.switch_active_workspace_market(
                 &data_sources.exchange,
                 main_window,
                 ticker_info,
-            )
+            );
+            let save_task =
+                crate::app::layout_window::auto_save_workspace_task(workspace, window_state);
+            switch_task.chain(save_task)
         }
         CommandAction::OpenMenu(menu) => match menu {
             sidebar::Menu::Settings => Task::done(Message::SettingsPage(

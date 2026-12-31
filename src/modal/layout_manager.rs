@@ -53,6 +53,7 @@ pub enum Message {
     ExportLayout(Uuid),
     ImportLayout,
     RemoveLayout(Uuid),
+    ResetToTemplate(Uuid),
     CloneLayout(Uuid),
     Reorder(DragEvent),
     Dismiss,
@@ -79,6 +80,7 @@ pub enum Action {
         removed: Uuid,
         next_active: Option<Uuid>,
     },
+    ResetToTemplate(Uuid),
     Dismiss,
     BrowseTemplates,
     ManageWorkspaces,
@@ -156,6 +158,18 @@ impl LayoutManager {
 
     pub fn active_layout_id(&self) -> Option<&LayoutId> {
         self.get(self.active_layout_id?).map(|layout| &layout.id)
+    }
+
+    pub fn renaming_layout(&self) -> Option<(Uuid, &str)> {
+        self.rename
+            .as_ref()
+            .map(|rename| (rename.id, rename.draft.as_str()))
+    }
+
+    pub fn market_picker_state(&self) -> Option<(Uuid, &MiniPanel)> {
+        self.market_picker
+            .as_ref()
+            .map(|picker| (picker.source, &picker.panel))
     }
 
     pub fn insert_layout(&mut self, id: LayoutId, dashboard: Dashboard) {
@@ -547,6 +561,15 @@ impl LayoutManager {
                 if self.get(id).is_some() {
                     self.reset_transient_state();
                     return Some(Action::Clone(id));
+                }
+            }
+            Message::ResetToTemplate(id) => {
+                if self
+                    .get(id)
+                    .is_some_and(|layout| layout.template_source.is_some())
+                {
+                    self.reset_transient_state();
+                    return Some(Action::ResetToTemplate(id));
                 }
             }
             Message::Reorder(event) => {
@@ -1072,7 +1095,7 @@ fn layout_matches_query(layout: &Layout, query: &str) -> bool {
     exchange.contains(query) || venue.contains(query)
 }
 
-fn workspace_subtitle(layout: &Layout) -> String {
+pub(crate) fn workspace_subtitle(layout: &Layout) -> String {
     let pane_count = layout.dashboard.panes.len();
     let panel_label = if pane_count == 1 { "panel" } else { "panels" };
     match workspace_market_ticker(layout) {

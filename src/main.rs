@@ -310,6 +310,8 @@ enum Message {
     ToggleDebugTerminal(bool),
     DebugTerminal(debug_terminal::Message),
     SetMetadataCaching(bool),
+    SetAutoSaveWorkspaces(bool),
+    SetRestoreLastWorkspace(bool),
     RefreshMetadata,
     CheckForUpdatesManual,
     UpdateCheckCompleted(Result<update::CheckResponse, update::UpdateCheckError>),
@@ -658,20 +660,11 @@ impl Flowsurface {
             dashboard.sync_favorite_drawing_tools(&favorite_drawing_tools);
         }
 
-        let active_layout_id = state
-            .workspace
-            .layout_manager
-            .active_layout_id()
-            .filter(|_| state.workspace.restore_last_workspace)
-            .or_else(|| {
-                state
-                    .workspace
-                    .layout_manager
-                    .layouts
-                    .first()
-                    .map(|layout| &layout.id)
-            })
-            .map(|layout| layout.unique);
+        let active_layout_id = layout::resolve_startup_active_layout(
+            &state.workspace.layout_manager,
+            state.workspace.restore_last_workspace,
+        )
+        .map(|layout| layout.unique);
 
         let load_layout = active_layout_id
             .map(|uid| {
@@ -955,6 +948,14 @@ impl Flowsurface {
                 self.workspace.sidebar.set_cache_enabled(enabled);
                 Task::none()
             }
+            Message::SetAutoSaveWorkspaces(enabled) => {
+                self.workspace.auto_save_workspaces = enabled;
+                Task::none()
+            }
+            Message::SetRestoreLastWorkspace(enabled) => {
+                self.workspace.restore_last_workspace = enabled;
+                Task::none()
+            }
             Message::CheckForUpdatesManual => {
                 if self
                     .settings
@@ -1102,6 +1103,7 @@ impl Flowsurface {
                     &message,
                     dashboard::sidebar::Message::ToggleSidebarMenu(Some(_))
                         | dashboard::sidebar::Message::ToggleSettingsPage
+                        | dashboard::sidebar::Message::OpenWorkspaceManager
                         | dashboard::sidebar::Message::TickersTable(
                             dashboard::tickers_table::Message::ToggleTable
                         )
@@ -1307,10 +1309,17 @@ impl Flowsurface {
 
         let content = if id == self.window.main_window.id {
             let settings_page_open = self.modals.settings_page.open;
+            let workspace_manager_active = settings_page_open
+                && self.modals.settings_page.category
+                    == screen::settings_page::SettingsCategory::WorkspacesLayouts;
             let sidebar_view = self
                 .workspace
                 .sidebar
-                .view(self.market.audio_stream.volume(), settings_page_open)
+                .view(
+                    self.market.audio_stream.volume(),
+                    settings_page_open,
+                    workspace_manager_active,
+                )
                 .map(Message::Sidebar);
 
             let dashboard_view = dashboard
@@ -1388,6 +1397,8 @@ impl Flowsurface {
                     active_layout_name,
                     layout_count,
                     pane_count,
+                    auto_save_workspaces: self.workspace.auto_save_workspaces,
+                    restore_last_workspace: self.workspace.restore_last_workspace,
                     network_restart_pending: self
                         .settings
                         .network_config
@@ -1773,12 +1784,26 @@ impl Flowsurface {
             theme_gallery_active && self.modals.settings_page.focused_theme_index.is_some();
         let layout_switcher_open = self.workspace.sidebar.is_menu_active(sidebar::Menu::Layout);
         let market_switcher_open = self.modals.market_switcher.is_open();
+        let text_overlay_open = palette_open
+            || layout_switcher_open
+            || market_switcher_open
+            || self.modals.confirm_dialog.is_some();
+        let workspace_ids = self
+            .workspace
+            .layout_manager
+            .layouts
+            .iter()
+            .take(9)
+            .map(|layout| layout.id.unique)
+            .collect::<Vec<_>>();
         let hotkeys = keyboard::listen()
             .with((
                 palette_open,
                 theme_gallery_focus_active,
                 layout_switcher_open,
                 market_switcher_open,
+                text_overlay_open,
+                workspace_ids,
             ))
             .filter_map(
                 |(
@@ -1787,6 +1812,8 @@ impl Flowsurface {
                         theme_gallery_focus_active,
                         layout_switcher_open,
                         market_switcher_open,
+                        text_overlay_open,
+                        workspace_ids,
                     ),
                     event,
                 )| {
@@ -1892,6 +1919,25 @@ impl Flowsurface {
                                     sidebar::Menu::AddView,
                                 )),
                             ))
+                        }
+                        keyboard::Key::Character(value)
+                            if modifiers.control()
+                                && !modifiers.shift()
+                                && !modifiers.alt()
+                                && !text_overlay_open
+                                && value.chars().count() == 1 =>
+                        {
+                            let digit = value.chars().next()?;
+                            if ('1'..='9').contains(&digit) {
+                                let index = digit.to_digit(10)? as usize - 1;
+                                workspace_ids.get(index).copied().map(|id| {
+                                    Message::Layouts(modal::layout_manager::Message::SelectActive(
+                                        id,
+                                    ))
+                                })
+                            } else {
+                                None
+                            }
                         }
                         _ => None,
                     }
