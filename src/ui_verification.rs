@@ -23,7 +23,7 @@ use data::{
         kline::Config as KlineConfig,
     },
     config::theme::{contrast_ratio, default_theme, legacy_flowsurface_theme},
-    layout::pane::{Axis, ContentKind, LinkGroup, Settings, VisualConfig},
+    layout::pane::{Axis, ContentKind, LinkGroup, MarketSource, Settings, VisualConfig},
     stream::PersistStreamKind,
 };
 use exchange::{
@@ -1802,21 +1802,17 @@ fn visual_prime_dashboard(dashboard: &mut Dashboard, logical_w: f32, logical_h: 
         if kind == ContentKind::Starter {
             continue;
         }
-        let persisted = match &pane.streams {
+        let ticker = match &pane.streams {
             ResolvedStream::Waiting { streams, .. } | ResolvedStream::Blocked { streams, .. } => {
-                streams.clone()
+                streams.first().map(PersistStreamKind::ticker)
             }
-            ResolvedStream::PartiallyReady { configured, .. } => configured.clone(),
-            ResolvedStream::Ready(_) => Vec::new(),
+            ResolvedStream::PartiallyReady { configured, .. } => {
+                configured.first().map(PersistStreamKind::ticker)
+            }
+            ResolvedStream::Ready(streams) => {
+                streams.first().map(|stream| stream.ticker_info().ticker)
+            }
         };
-        let ticker = persisted.first().map(|stream| match stream {
-            PersistStreamKind::Kline { ticker, .. } | PersistStreamKind::Trades { ticker } => {
-                *ticker
-            }
-            PersistStreamKind::Depth(depth) | PersistStreamKind::DepthAndTrades(depth) => {
-                depth.ticker
-            }
-        });
         let Some(ticker) = ticker else {
             continue;
         };
@@ -2259,6 +2255,45 @@ fn visual_render_settings_page_with(
     update_state: &crate::update::UpdateState,
     scroll_pixels: f32,
 ) {
+    let settings_state = crate::screen::settings_page::SettingsPageState {
+        open: true,
+        category,
+        focused_theme_index,
+        ..Default::default()
+    };
+    visual_render_settings_page_state(
+        renderer,
+        theme,
+        out_dir,
+        stem,
+        logical_w,
+        logical_h,
+        physical_w,
+        physical_h,
+        scale_factor,
+        settings_state,
+        layout_manager,
+        update_state,
+        scroll_pixels,
+    );
+}
+
+fn visual_render_settings_page_state(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+    stem: &str,
+    logical_w: f32,
+    logical_h: f32,
+    physical_w: u32,
+    physical_h: u32,
+    scale_factor: f32,
+    settings_state: crate::screen::settings_page::SettingsPageState,
+    layout_manager: &crate::modal::LayoutManager,
+    update_state: &crate::update::UpdateState,
+    scroll_pixels: f32,
+) {
+    let category = settings_state.category;
     let data_dashboard = WorkspacePreset::FullWorkspace.build_dashboard(None);
     let mut dashboard = crate::layout::dashboard_from_data(data_dashboard, Uuid::new_v4());
     visual_prime_dashboard(&mut dashboard, logical_w, logical_h);
@@ -2316,12 +2351,6 @@ fn visual_render_settings_page_with(
         .map_or("Workspace", |layout| layout.name.as_str());
     let layout_count = layout_manager.layouts.len();
     let pane_count = dashboard.panes.len();
-    let settings_state = crate::screen::settings_page::SettingsPageState {
-        open: true,
-        category,
-        focused_theme_index,
-        ..Default::default()
-    };
     let network_restart_pending = matches!(
         category,
         crate::screen::settings_page::SettingsCategory::MarketDataConnections
@@ -3660,4 +3689,1080 @@ fn render_m14_3_visual_snapshots() {
     visual_m14_3_render_candlestick_short_pane_favorites(&mut renderer, &theme, &out_dir);
     visual_m14_3_render_settings_about(&mut renderer, &theme, &out_dir);
     visual_m14_3_render_update_banners(&mut renderer, &theme, &out_dir);
+}
+
+fn visual_m14_4_extract_preset_pane(
+    preset: WorkspacePreset,
+    ticker: Option<TickerInfo>,
+    kind: ContentKind,
+) -> data::Pane {
+    fn find(pane: data::Pane, kind: ContentKind) -> Option<data::Pane> {
+        match pane {
+            data::Pane::Split { a, b, .. } => find(*a, kind).or_else(|| find(*b, kind)),
+            other => {
+                let matched = matches!(
+                    (&other, kind),
+                    (data::Pane::Starter { .. }, ContentKind::Starter)
+                        | (data::Pane::HeatmapChart { .. }, ContentKind::HeatmapChart)
+                        | (data::Pane::ShaderHeatmap { .. }, ContentKind::ShaderHeatmap)
+                        | (
+                            data::Pane::KlineChart {
+                                kind: data::chart::KlineChartKind::Footprint { .. },
+                                ..
+                            },
+                            ContentKind::FootprintChart
+                        )
+                        | (data::Pane::KlineChart { .. }, ContentKind::CandlestickChart)
+                        | (data::Pane::GexChart { .. }, ContentKind::GexChart)
+                        | (data::Pane::NewsTracker { .. }, ContentKind::NewsTracker)
+                        | (
+                            data::Pane::ComparisonChart { .. },
+                            ContentKind::ComparisonChart
+                        )
+                        | (data::Pane::TimeAndSales { .. }, ContentKind::TimeAndSales)
+                        | (data::Pane::Ladder { .. }, ContentKind::Ladder)
+                );
+                matched.then_some(other)
+            }
+        }
+    }
+    let data_dashboard = preset.build_dashboard(ticker);
+    find(data_dashboard.pane, kind).expect("workspace preset must contain the requested pane")
+}
+
+fn visual_m14_4_populated_tickers(
+    handles: AdapterHandles,
+) -> dashboard::tickers_table::TickersTable {
+    use dashboard::tickers_table::{Message as TableMessage, TickersTable};
+
+    let (mut table, _task) = TickersTable::new_with_settings(
+        &data::tickers_table::Settings::default(),
+        handles,
+        data::MarketMetadata::default(),
+    );
+    let venues = [
+        (
+            Venue::Binance,
+            [Exchange::BinanceSpot, Exchange::BinanceLinear],
+        ),
+        (Venue::Bybit, [Exchange::BybitSpot, Exchange::BybitLinear]),
+        (Venue::Okex, [Exchange::OkexSpot, Exchange::OkexLinear]),
+    ];
+    for (venue_index, (venue, exchanges)) in venues.into_iter().enumerate() {
+        let mut entries = std::collections::HashMap::new();
+        let mut stats = std::collections::HashMap::new();
+        for (exchange_index, exchange) in exchanges.into_iter().enumerate() {
+            for (symbol_index, symbol) in ["BTC", "ETH", "SOL", "DOGE"].into_iter().enumerate() {
+                let ticker = Ticker::new(&format!("{symbol}USDT"), exchange);
+                entries.insert(ticker, Some(TickerInfo::new(ticker, 0.01, 0.001, None)));
+                let spot_factor = if matches!(
+                    exchange,
+                    Exchange::BinanceSpot | Exchange::BybitSpot | Exchange::OkexSpot
+                ) {
+                    0.997
+                } else {
+                    1.0
+                };
+                let change = match (venue_index + exchange_index + symbol_index) % 5 {
+                    0 => 2.35,
+                    1 => 1.12,
+                    2 => -0.84,
+                    3 => 3.61,
+                    _ => -1.47,
+                };
+                stats.insert(
+                    ticker,
+                    TickerStats {
+                        mark_price: Price::from_f64(
+                            visual_base_price(symbol)
+                                * spot_factor
+                                * (1.0 + venue_index as f64 * 0.011),
+                        ),
+                        daily_price_chg: change,
+                        daily_volume: Qty::from_f64(
+                            (4.8 - symbol_index as f64 * 0.65 - venue_index as f64 * 0.3)
+                                * 1_000_000_000.0,
+                        ),
+                    },
+                );
+            }
+        }
+        table
+            .metadata
+            .ingest(venue, &entries, data::MetadataSource::Fresh);
+        let _ = table.update(TableMessage::UpdateStats(venue, stats));
+    }
+    for ticker in [
+        Ticker::new("BTCUSDT", Exchange::BinanceLinear),
+        Ticker::new("ETHUSDT", Exchange::BybitLinear),
+        Ticker::new("SOLUSDT", Exchange::OkexSpot),
+    ] {
+        let _ = table.update(TableMessage::FavoriteTicker(ticker));
+    }
+    table
+}
+
+fn visual_m14_4_sidebar(
+    populated: bool,
+    active_menu: Option<data::sidebar::Menu>,
+) -> dashboard::sidebar::Sidebar {
+    let client = reqwest::Client::new();
+    let handles = AdapterHandles::spawn_venues(&client, std::iter::empty::<Venue>(), None);
+    let tickers_table = if populated {
+        visual_m14_4_populated_tickers(handles)
+    } else {
+        dashboard::tickers_table::TickersTable::new(handles, data::MarketMetadata::default()).0
+    };
+    let state = data::Sidebar {
+        active_menu,
+        ..Default::default()
+    };
+    dashboard::sidebar::Sidebar {
+        state,
+        tickers_table,
+    }
+}
+
+fn visual_m14_4_layout(
+    name: &str,
+    preset: WorkspacePreset,
+    market: Option<TickerInfo>,
+    template_source: Option<data::layout::WorkspaceTemplateId>,
+) -> crate::layout::Layout {
+    let unique = Uuid::new_v4();
+    let dashboard = match market {
+        Some(info) => {
+            crate::layout::dashboard_from_data(preset.build_dashboard(Some(info)), unique)
+                .with_workspace_market(Some(info))
+        }
+        None => Dashboard::empty(unique),
+    };
+    crate::layout::Layout {
+        id: crate::layout::LayoutId {
+            unique,
+            name: name.to_string(),
+        },
+        market: market.map(|info| info.ticker),
+        template_source,
+        dashboard,
+    }
+}
+
+fn visual_m14_4_workspace_manager() -> crate::modal::LayoutManager {
+    use data::layout::WorkspaceTemplateId;
+
+    let btc = market_info("BTCUSDT");
+    let eth = market_info("ETHUSDT");
+    let sol = market_info("SOLUSDT");
+    let layouts = vec![
+        visual_m14_4_layout(
+            "Full Workspace — BTC",
+            WorkspacePreset::FullWorkspace,
+            Some(btc),
+            Some(WorkspaceTemplateId::FullWorkspace),
+        ),
+        visual_m14_4_layout(
+            "Full Workspace — ETH",
+            WorkspacePreset::FullWorkspace,
+            Some(eth),
+            Some(WorkspaceTemplateId::FullWorkspace),
+        ),
+        visual_m14_4_layout(
+            "Scalping Flow — SOL",
+            WorkspacePreset::ScalpingOrderFlow,
+            Some(sol),
+            Some(WorkspaceTemplateId::ScalpingOrderFlow),
+        ),
+        visual_m14_4_layout(
+            "Market Structure",
+            WorkspacePreset::MarketStructure,
+            Some(eth),
+            Some(WorkspaceTemplateId::MarketStructure),
+        ),
+        visual_m14_4_layout(
+            "Blank Workspace",
+            WorkspacePreset::FullWorkspace,
+            None,
+            None,
+        ),
+    ];
+    let active = layouts[0].id.clone();
+    crate::modal::LayoutManager::from_config(layouts, Some(active))
+}
+
+fn visual_m14_4_settings_manager() -> crate::modal::LayoutManager {
+    use data::layout::WorkspaceTemplateId;
+
+    let btc = market_info("BTCUSDT");
+    let eth = market_info("ETHUSDT");
+    let sol = market_info("SOLUSDT");
+    let layouts = vec![
+        visual_m14_4_layout(
+            "Full Workspace — BTC",
+            WorkspacePreset::FullWorkspace,
+            Some(btc),
+            Some(WorkspaceTemplateId::FullWorkspace),
+        ),
+        visual_m14_4_layout(
+            "Scalping Flow — SOL",
+            WorkspacePreset::ScalpingOrderFlow,
+            Some(sol),
+            Some(WorkspaceTemplateId::ScalpingOrderFlow),
+        ),
+        visual_m14_4_layout(
+            "Market Structure",
+            WorkspacePreset::MarketStructure,
+            Some(eth),
+            None,
+        ),
+    ];
+    let active = layouts[0].id.clone();
+    crate::modal::LayoutManager::from_config(layouts, Some(active))
+}
+
+fn visual_m14_4_full_workspace(ticker: TickerInfo, logical_w: f32, logical_h: f32) -> Dashboard {
+    let data_dashboard = WorkspacePreset::FullWorkspace.build_dashboard(Some(ticker));
+    let mut dashboard = crate::layout::dashboard_from_data(data_dashboard, Uuid::new_v4())
+        .with_workspace_market(Some(ticker));
+    visual_prime_dashboard(&mut dashboard, logical_w, logical_h);
+    dashboard
+}
+
+fn visual_m14_4_persist_png(out_dir: &Path, stem: &str, physical_w: u32, physical_h: u32) {
+    let rgba_path = out_dir.join(format!("{stem}-{physical_w}x{physical_h}.rgba"));
+    let bytes = std::fs::read(&rgba_path).expect("read rendered RGBA snapshot");
+    image::save_buffer(
+        out_dir.join(format!("{stem}.png")),
+        &bytes,
+        physical_w,
+        physical_h,
+        image::ExtendedColorType::Rgba8,
+    )
+    .expect("write PNG visual qualification snapshot");
+    std::fs::remove_file(&rgba_path).expect("remove raw RGBA snapshot");
+}
+
+struct VisualM14_4Snapshot<'a> {
+    stem: &'a str,
+    logical_w: f32,
+    logical_h: f32,
+    physical_w: u32,
+    physical_h: u32,
+    scale: f32,
+    layout_name: &'a str,
+    active_market: Option<TickerInfo>,
+    focus_kind: Option<ContentKind>,
+    layout_manager: Option<&'a crate::modal::LayoutManager>,
+    market_switcher: Option<&'a crate::modal::market_switcher::MarketSwitcher>,
+}
+
+fn visual_m14_4_render_workspace_scene(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+    spec: VisualM14_4Snapshot<'_>,
+    dashboard: &mut Dashboard,
+    sidebar: &dashboard::sidebar::Sidebar,
+) {
+    let main_window = Window::new(window::Id::unique());
+    let focus_id = spec
+        .focus_kind
+        .and_then(|kind| {
+            dashboard
+                .panes
+                .iter()
+                .find(|(_, state)| state.content.kind() == kind)
+                .map(|(id, _)| *id)
+        })
+        .or_else(|| dashboard.panes.iter().next().map(|(id, _)| *id));
+    dashboard.focus = focus_id.map(|id| (main_window.id, id));
+    let stats = spec.active_market.map(|info| {
+        let (symbol, _) = info.ticker.display_symbol_and_type();
+        TickerStats {
+            mark_price: Price::from_f64(visual_base_price(&symbol) * 1.0025),
+            daily_price_chg: 1.85,
+            daily_volume: Qty::from_f64(2_450_000_000.0),
+        }
+    });
+    let health = dashboard.health_summary(main_window.id);
+    let header = shell::header_view(shell::HeaderContext {
+        layout_name: spec.layout_name,
+        active_market: spec.active_market,
+        active_pane_title: Some("Candlestick"),
+        ticker_stats: stats,
+        connectivity_phase: ConnectivityPhase::Online,
+        connected_streams: 12,
+        expected_streams: 12,
+        menu_open: spec.layout_manager.is_some() || spec.market_switcher.is_some(),
+    });
+    let status_bar = shell::status_bar_view(shell::StatusBarContext {
+        health,
+        connectivity_phase: ConnectivityPhase::Online,
+        connected_streams: 12,
+        expected_streams: 12,
+        offline_reason: None,
+        debug_terminal_enabled: false,
+        active_venue: spec.active_market.map(|info| info.ticker.exchange.venue()),
+        now_utc: chrono::DateTime::from_timestamp(1_735_689_600, 0),
+    });
+    let sidebar_view = sidebar
+        .view(None, false, false)
+        .map(crate::Message::Sidebar);
+    let dashboard_view = dashboard
+        .view(
+            &main_window,
+            &sidebar.tickers_table,
+            data::UserTimezone::Utc,
+            true,
+        )
+        .map(|event| crate::Message::Dashboard {
+            layout_id: None,
+            event,
+        });
+    let workspace_row = iced::widget::row![sidebar_view, dashboard_view]
+        .spacing(6)
+        .padding(6);
+    let mut element: Element<'_, crate::Message> = iced::widget::column![
+        header,
+        container(workspace_row)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .clip(true),
+        status_bar,
+    ]
+    .width(Length::Fixed(spec.logical_w))
+    .height(Length::Fixed(spec.logical_h))
+    .into();
+    if let Some(manager) = spec.layout_manager {
+        let panel = manager
+            .view(&sidebar.tickers_table)
+            .map(crate::Message::Layouts);
+        element = crate::modal::dashboard_modal(
+            element,
+            panel,
+            crate::Message::Layouts(crate::modal::layout_manager::Message::Dismiss),
+            iced::padding::left(138.0)
+                .right(8.0)
+                .top(crate::style::TITLE_PADDING_TOP + crate::style::sizing::HEADER_HEIGHT + 6.0)
+                .bottom(8.0),
+            iced::Alignment::Start,
+            iced::Alignment::Start,
+        );
+    } else if let Some(switcher) = spec.market_switcher {
+        let panel = switcher
+            .view(&sidebar.tickers_table, spec.active_market)
+            .map(crate::Message::MarketSwitcher);
+        let max_left =
+            (spec.logical_w - crate::modal::market_switcher::DROPDOWN_WIDTH - 8.0).max(8.0);
+        let left = (spec.logical_w * 0.16).clamp(8.0, 240.0).min(max_left);
+        element = crate::modal::dashboard_modal(
+            element,
+            panel,
+            crate::Message::MarketSwitcher(crate::modal::market_switcher::Message::Dismiss),
+            iced::padding::top(
+                crate::style::TITLE_PADDING_TOP + crate::style::sizing::HEADER_HEIGHT + 6.0,
+            )
+            .bottom(8.0)
+            .left(left)
+            .right(8.0),
+            iced::Alignment::Start,
+            iced::Alignment::Start,
+        );
+    }
+    render_visual_element(
+        renderer,
+        &mut element,
+        theme,
+        iced::Size::new(spec.logical_w, spec.logical_h),
+        iced::Size::new(spec.physical_w, spec.physical_h),
+        spec.scale,
+        out_dir,
+        spec.stem,
+        iced::mouse::Cursor::Unavailable,
+    );
+    visual_m14_4_persist_png(out_dir, spec.stem, spec.physical_w, spec.physical_h);
+}
+
+fn visual_m14_4_render_workspace_switcher(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+    stem: &str,
+    logical_w: f32,
+    logical_h: f32,
+    physical_w: u32,
+    physical_h: u32,
+    scale: f32,
+    manager: &crate::modal::LayoutManager,
+) {
+    let btc = market_info("BTCUSDT");
+    let sidebar = visual_m14_4_sidebar(true, Some(data::sidebar::Menu::Layout));
+    let mut dashboard = visual_m14_4_full_workspace(btc, logical_w, logical_h);
+    let layout_name = manager
+        .active_layout_id()
+        .map_or("Full Workspace", |layout| layout.name.as_str());
+    let spec = VisualM14_4Snapshot {
+        stem,
+        logical_w,
+        logical_h,
+        physical_w,
+        physical_h,
+        scale,
+        layout_name,
+        active_market: Some(btc),
+        focus_kind: Some(ContentKind::CandlestickChart),
+        layout_manager: Some(manager),
+        market_switcher: None,
+    };
+    visual_m14_4_render_workspace_scene(renderer, theme, out_dir, spec, &mut dashboard, &sidebar);
+}
+
+fn visual_m14_4_render_market_switcher(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+    stem: &str,
+    logical_w: f32,
+    logical_h: f32,
+    physical_w: u32,
+    physical_h: u32,
+    scale: f32,
+    filtered: bool,
+) {
+    use crate::modal::market_switcher::{MarketFilter, MarketSwitcher, Message as SwitcherMessage};
+
+    let btc = market_info("BTCUSDT");
+    let sidebar = visual_m14_4_sidebar(true, None);
+    let mut switcher = MarketSwitcher::new();
+    let _ = switcher.update(SwitcherMessage::Toggle, &sidebar.tickers_table);
+    if filtered {
+        let _ = switcher.update(
+            SwitcherMessage::SetFilter(MarketFilter::Perpetuals),
+            &sidebar.tickers_table,
+        );
+        let _ = switcher.update(
+            SwitcherMessage::SearchChanged("ETH".to_string()),
+            &sidebar.tickers_table,
+        );
+    }
+    let mut dashboard = visual_m14_4_full_workspace(btc, logical_w, logical_h);
+    let spec = VisualM14_4Snapshot {
+        stem,
+        logical_w,
+        logical_h,
+        physical_w,
+        physical_h,
+        scale,
+        layout_name: "Full Workspace — BTC",
+        active_market: Some(btc),
+        focus_kind: Some(ContentKind::CandlestickChart),
+        layout_manager: None,
+        market_switcher: Some(&switcher),
+    };
+    visual_m14_4_render_workspace_scene(renderer, theme, out_dir, spec, &mut dashboard, &sidebar);
+}
+
+fn visual_m14_4_render_template_gallery(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+    stem: &str,
+    logical_w: f32,
+    logical_h: f32,
+    physical_w: u32,
+    physical_h: u32,
+    scale: f32,
+) {
+    use crate::screen::settings_page::{SettingsCategory, SettingsPageState, WorkspacesTab};
+    use data::layout::WorkspaceTemplateId;
+
+    let mut state = SettingsPageState {
+        open: true,
+        category: SettingsCategory::WorkspacesLayouts,
+        workspaces_tab: WorkspacesTab::Templates,
+        ..Default::default()
+    };
+    state.template_gallery.selected_template = Some(WorkspaceTemplateId::FullWorkspace);
+    state.template_gallery.market = Some(market_info("ETHUSDT"));
+    state.template_gallery.name = "Full Workspace — ETH".to_string();
+    state.template_gallery.name_edited = true;
+    let manager = visual_m14_4_workspace_manager();
+    let update_state = crate::update::UpdateState::new(true, None);
+    visual_render_settings_page_state(
+        renderer,
+        theme,
+        out_dir,
+        stem,
+        logical_w,
+        logical_h,
+        physical_w,
+        physical_h,
+        scale,
+        state,
+        &manager,
+        &update_state,
+        0.0,
+    );
+    visual_m14_4_persist_png(out_dir, stem, physical_w, physical_h);
+}
+
+fn visual_m14_4_render_workspace_manager(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+    stem: &str,
+    logical_w: f32,
+    logical_h: f32,
+    physical_w: u32,
+    physical_h: u32,
+    scale: f32,
+) {
+    use crate::screen::settings_page::{SettingsCategory, SettingsPageState, WorkspacesTab};
+
+    let state = SettingsPageState {
+        open: true,
+        category: SettingsCategory::WorkspacesLayouts,
+        workspaces_tab: WorkspacesTab::Saved,
+        ..Default::default()
+    };
+    let manager = visual_m14_4_settings_manager();
+    let update_state = crate::update::UpdateState::new(true, None);
+    visual_render_settings_page_state(
+        renderer,
+        theme,
+        out_dir,
+        stem,
+        logical_w,
+        logical_h,
+        physical_w,
+        physical_h,
+        scale,
+        state,
+        &manager,
+        &update_state,
+        0.0,
+    );
+    visual_m14_4_persist_png(out_dir, stem, physical_w, physical_h);
+}
+
+fn visual_m14_4_render_selected_dashboard(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+    stem: &str,
+    logical_w: f32,
+    logical_h: f32,
+    physical_w: u32,
+    physical_h: u32,
+    scale: f32,
+    ticker: TickerInfo,
+    focus_kind: ContentKind,
+    layout_name: &str,
+) {
+    let sidebar = visual_m14_4_sidebar(false, None);
+    let mut dashboard = visual_m14_4_full_workspace(ticker, logical_w, logical_h);
+    let spec = VisualM14_4Snapshot {
+        stem,
+        logical_w,
+        logical_h,
+        physical_w,
+        physical_h,
+        scale,
+        layout_name,
+        active_market: Some(ticker),
+        focus_kind: Some(focus_kind),
+        layout_manager: None,
+        market_switcher: None,
+    };
+    visual_m14_4_render_workspace_scene(renderer, theme, out_dir, spec, &mut dashboard, &sidebar);
+}
+
+fn visual_m14_4_render_eth_independent_btc(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+    stem: &str,
+    logical_w: f32,
+    logical_h: f32,
+    physical_w: u32,
+    physical_h: u32,
+    scale: f32,
+) {
+    let eth = market_info("ETHUSDT");
+    let btc = market_info("BTCUSDT");
+    let sidebar = visual_m14_4_sidebar(false, None);
+    let data_dashboard = WorkspacePreset::FullWorkspace.build_dashboard(Some(eth));
+    let mut dashboard = crate::layout::dashboard_from_data(data_dashboard, Uuid::new_v4())
+        .with_workspace_market(Some(eth));
+    for (_, pane_state) in dashboard.panes.iter_mut() {
+        if pane_state.content.kind() == ContentKind::CandlestickChart {
+            let streams =
+                pane_state.set_content_and_streams(vec![btc], ContentKind::CandlestickChart);
+            pane_state.streams = ResolvedStream::Ready(streams);
+            pane_state.set_market_source(MarketSource::Independent);
+        }
+    }
+    visual_prime_dashboard(&mut dashboard, logical_w, logical_h);
+    let spec = VisualM14_4Snapshot {
+        stem,
+        logical_w,
+        logical_h,
+        physical_w,
+        physical_h,
+        scale,
+        layout_name: "Full Workspace",
+        active_market: Some(eth),
+        focus_kind: Some(ContentKind::CandlestickChart),
+        layout_manager: None,
+        market_switcher: None,
+    };
+    visual_m14_4_render_workspace_scene(renderer, theme, out_dir, spec, &mut dashboard, &sidebar);
+}
+
+fn visual_m14_4_render_pane_market_source_settings(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+    stem: &str,
+    logical_w: f32,
+    logical_h: f32,
+    physical_w: u32,
+    physical_h: u32,
+    scale: f32,
+) {
+    let eth = market_info("ETHUSDT");
+    let pane_data = visual_m14_4_extract_preset_pane(
+        WorkspacePreset::FullWorkspace,
+        Some(eth),
+        ContentKind::CandlestickChart,
+    );
+    let mut dashboard = crate::layout::dashboard_from_data(
+        data::Dashboard {
+            pane: pane_data,
+            popout: Vec::new(),
+        },
+        Uuid::new_v4(),
+    )
+    .with_workspace_market(Some(eth));
+    visual_m14_3_prime_single_candlestick(&mut dashboard, 1500.0, 750.0);
+    for (_, pane_state) in dashboard.panes.iter_mut() {
+        if pane_state.content.kind() == ContentKind::CandlestickChart {
+            pane_state.modal = Some(crate::modal::pane::Modal::Settings);
+        }
+    }
+    visual_m14_3_render_dashboard_surface(
+        renderer,
+        theme,
+        out_dir,
+        stem,
+        logical_w,
+        logical_h,
+        physical_w,
+        physical_h,
+        scale,
+        &mut dashboard,
+    );
+    visual_m14_4_persist_png(out_dir, stem, physical_w, physical_h);
+}
+
+fn visual_m14_4_render_fullscreen_candlestick(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+    stem: &str,
+    logical_w: f32,
+    logical_h: f32,
+    physical_w: u32,
+    physical_h: u32,
+    scale: f32,
+) {
+    use data::chart::kline::drawing::DrawingTool;
+
+    let btc = market_info("BTCUSDT");
+    let sidebar = visual_m14_4_sidebar(false, None);
+    let mut dashboard = visual_m14_4_full_workspace(btc, logical_w, logical_h);
+    let mut candlestick = None;
+    for (pane_id, pane_state) in dashboard.panes.iter_mut() {
+        if pane_state.content.kind() == ContentKind::CandlestickChart {
+            candlestick = Some(*pane_id);
+        }
+        if let pane::Content::Kline {
+            chart: Some(chart), ..
+        } = &mut pane_state.content
+        {
+            chart.set_favorite_drawing_tools(&[
+                DrawingTool::TrendLine,
+                DrawingTool::HorizontalLine,
+                DrawingTool::Fibonacci,
+                DrawingTool::Text,
+            ]);
+        }
+    }
+    if let Some(pane_id) = candlestick {
+        dashboard.panes.maximize(pane_id);
+    }
+    let spec = VisualM14_4Snapshot {
+        stem,
+        logical_w,
+        logical_h,
+        physical_w,
+        physical_h,
+        scale,
+        layout_name: "Full Workspace",
+        active_market: Some(btc),
+        focus_kind: Some(ContentKind::CandlestickChart),
+        layout_manager: None,
+        market_switcher: None,
+    };
+    visual_m14_4_render_workspace_scene(renderer, theme, out_dir, spec, &mut dashboard, &sidebar);
+}
+
+fn visual_m14_4_render_drawing_toolbar_menu(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+    stem: &str,
+    logical_w: f32,
+    logical_h: f32,
+    physical_w: u32,
+    physical_h: u32,
+    scale: f32,
+) {
+    use data::chart::kline::drawing::{DrawingTool, DrawingToolCategory};
+
+    let btc = market_info("BTCUSDT");
+    let pane_data = visual_m14_3_extract_preset_pane(
+        WorkspacePreset::FullWorkspace,
+        ContentKind::CandlestickChart,
+    );
+    let mut dashboard = crate::layout::dashboard_from_data(
+        data::Dashboard {
+            pane: pane_data,
+            popout: Vec::new(),
+        },
+        Uuid::new_v4(),
+    )
+    .with_workspace_market(Some(btc));
+    visual_m14_3_prime_single_candlestick(&mut dashboard, 1750.0, 820.0);
+    for (_, pane_state) in dashboard.panes.iter_mut() {
+        if let pane::Content::Kline {
+            chart: Some(chart), ..
+        } = &mut pane_state.content
+        {
+            chart.set_favorite_drawing_tools(&[
+                DrawingTool::Pen,
+                DrawingTool::HorizontalLine,
+                DrawingTool::VerticalLine,
+                DrawingTool::Rectangle,
+                DrawingTool::Fibonacci,
+                DrawingTool::TrendLine,
+                DrawingTool::Text,
+            ]);
+            let _ = chart.handle_drawing(&crate::chart::DrawingMessage::ToggleCategoryMenu(
+                DrawingToolCategory::ShapesAndRetracements,
+            ));
+        }
+    }
+    visual_m14_3_render_dashboard_surface(
+        renderer,
+        theme,
+        out_dir,
+        stem,
+        logical_w,
+        logical_h,
+        physical_w,
+        physical_h,
+        scale,
+        &mut dashboard,
+    );
+    visual_m14_4_persist_png(out_dir, stem, physical_w, physical_h);
+}
+
+#[test]
+#[ignore = "requires local GPU; writes M14.4 visual verification screenshots"]
+fn render_m14_4_visual_snapshots() {
+    let out_dir = std::env::var_os("FLOWSURFACE_M14_4_VISUAL_OUT").map_or_else(
+        || PathBuf::from("target/m14_4_visual_snapshots"),
+        PathBuf::from,
+    );
+    std::fs::create_dir_all(&out_dir).expect("create M14.4 visual qualification output directory");
+    let runtime = tokio::runtime::Runtime::new().expect("create tokio runtime");
+    let _guard = runtime.enter();
+    let mut renderer = runtime
+        .block_on(<iced::Renderer as iced::advanced::renderer::Headless>::new(
+            iced::advanced::renderer::Settings {
+                default_text_size: iced::Pixels(12.0),
+                default_font: crate::style::UI_FONT,
+                ..Default::default()
+            },
+            Some("wgpu"),
+        ))
+        .expect("create GPU headless renderer");
+    {
+        let mut fonts = iced_wgpu::graphics::text::font_system()
+            .write()
+            .expect("font system");
+        fonts.load_font(std::borrow::Cow::Borrowed(
+            crate::style::INTER_REGULAR_BYTES,
+        ));
+        fonts.load_font(std::borrow::Cow::Borrowed(crate::style::INTER_MEDIUM_BYTES));
+        fonts.load_font(std::borrow::Cow::Borrowed(
+            crate::style::INTER_SEMIBOLD_BYTES,
+        ));
+        fonts.load_font(std::borrow::Cow::Borrowed(crate::style::AZERET_MONO_BYTES));
+        fonts.load_font(std::borrow::Cow::Borrowed(crate::style::ICONS_BYTES));
+    }
+
+    let obsidian = obsidian_theme();
+    let manager = visual_m14_4_workspace_manager();
+    visual_m14_4_render_workspace_switcher(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "01_workspace_switcher_multi_previews",
+        1920.0,
+        1080.0,
+        1920,
+        1080,
+        1.0,
+        &manager,
+    );
+    let mut manager = visual_m14_4_workspace_manager();
+    let second = manager.layouts[1].id.unique;
+    let _ = manager.update(crate::modal::layout_manager::Message::ToggleRowMenu(second));
+    visual_m14_4_render_workspace_switcher(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "02_workspace_switcher_context_menu",
+        1920.0,
+        1080.0,
+        1920,
+        1080,
+        1.0,
+        &manager,
+    );
+    let mut manager = visual_m14_4_workspace_manager();
+    let second = manager.layouts[1].id.unique;
+    let _ = manager.update(crate::modal::layout_manager::Message::ToggleMarketPicker(
+        second,
+    ));
+    visual_m14_4_render_workspace_switcher(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "03_workspace_switcher_duplicate_market",
+        1920.0,
+        1080.0,
+        1920,
+        1080,
+        1.0,
+        &manager,
+    );
+    visual_m14_4_render_template_gallery(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "04_template_gallery",
+        1920.0,
+        1080.0,
+        1920,
+        1080,
+        1.0,
+    );
+    visual_m14_4_render_workspace_manager(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "05_workspace_manager",
+        1920.0,
+        1080.0,
+        1920,
+        1080,
+        1.0,
+    );
+    visual_m14_4_render_market_switcher(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "06_market_switcher_dropdown",
+        1920.0,
+        1080.0,
+        1920,
+        1080,
+        1.0,
+        false,
+    );
+    visual_m14_4_render_market_switcher(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "07_market_switcher_filtered",
+        1920.0,
+        1080.0,
+        1920,
+        1080,
+        1.0,
+        true,
+    );
+    visual_m14_4_render_selected_dashboard(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "08_full_workspace_btc_selected_candlestick",
+        1920.0,
+        1080.0,
+        1920,
+        1080,
+        1.0,
+        market_info("BTCUSDT"),
+        ContentKind::CandlestickChart,
+        "Full Workspace",
+    );
+    visual_m14_4_render_eth_independent_btc(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "09_full_workspace_eth_with_independent_btc",
+        1920.0,
+        1080.0,
+        1920,
+        1080,
+        1.0,
+    );
+    visual_m14_4_render_pane_market_source_settings(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "10_pane_market_source_settings",
+        1920.0,
+        1080.0,
+        1920,
+        1080,
+        1.0,
+    );
+    visual_m14_4_render_selected_dashboard(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "11_unsupported_gex_market_state",
+        1920.0,
+        1080.0,
+        1920,
+        1080,
+        1.0,
+        market_info("DOGEUSDT"),
+        ContentKind::GexChart,
+        "Full Workspace",
+    );
+    visual_m14_4_render_selected_dashboard(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "12_selected_non_chart_pane_frame",
+        1920.0,
+        1080.0,
+        1920,
+        1080,
+        1.0,
+        market_info("BTCUSDT"),
+        ContentKind::Ladder,
+        "Full Workspace",
+    );
+    visual_m14_4_render_fullscreen_candlestick(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "13_fullscreen_candlestick_no_outline",
+        1920.0,
+        1080.0,
+        1920,
+        1080,
+        1.0,
+    );
+    visual_m14_4_render_drawing_toolbar_menu(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "14_drawing_toolbar_category_menu_and_favorites",
+        1920.0,
+        1080.0,
+        1920,
+        1080,
+        1.0,
+    );
+    let manager = visual_m14_4_workspace_manager();
+    visual_m14_4_render_workspace_switcher(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "15_reduced_1280x720_workspace_switcher",
+        1280.0,
+        720.0,
+        1280,
+        720,
+        1.0,
+        &manager,
+    );
+    visual_m14_4_render_market_switcher(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "16_hidpi_125_market_switcher",
+        1920.0,
+        1080.0,
+        2400,
+        1350,
+        1.25,
+        false,
+    );
+    visual_m14_4_render_template_gallery(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "17_hidpi_150_template_gallery",
+        1920.0,
+        1080.0,
+        2880,
+        1620,
+        1.5,
+    );
+    visual_m14_4_render_selected_dashboard(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "18_qhd_2560x1440_full_workspace",
+        2560.0,
+        1440.0,
+        2560,
+        1440,
+        1.0,
+        market_info("BTCUSDT"),
+        ContentKind::CandlestickChart,
+        "Full Workspace",
+    );
+    visual_m14_4_render_workspace_manager(
+        &mut renderer,
+        &Theme::Light,
+        &out_dir,
+        "19_light_theme_workspace_manager",
+        1920.0,
+        1080.0,
+        1920,
+        1080,
+        1.0,
+    );
+    let manager = visual_m14_4_workspace_manager();
+    visual_m14_4_render_workspace_switcher(
+        &mut renderer,
+        &Theme::TokyoNight,
+        &out_dir,
+        "20_tokyonight_workspace_switcher",
+        1920.0,
+        1080.0,
+        1920,
+        1080,
+        1.0,
+        &manager,
+    );
 }

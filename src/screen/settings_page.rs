@@ -1663,6 +1663,7 @@ fn saved_workspaces_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'
     }
 
     let workspace_list: Element<'a, AppMessage> = column_drag::Column::with_children(rows)
+        .width(Length::Fill)
         .on_drag(|event| AppMessage::Layouts(modal::layout_manager::Message::Reorder(event)))
         .spacing(10)
         .into();

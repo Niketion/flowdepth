@@ -15,7 +15,7 @@ use iced::widget::{
 use iced::{Alignment, Border, Color, Element, Length, Shadow, Theme, Vector, padding, window};
 use uuid::Uuid;
 
-const DROPDOWN_WIDTH: f32 = 356.0;
+const DROPDOWN_WIDTH: f32 = 374.0;
 const MARKET_PICKER_WIDTH: f32 = 400.0;
 const ROW_HEIGHT: f32 = 58.0;
 const ROW_CONTENT_HEIGHT: f32 = 56.0;
@@ -749,11 +749,12 @@ impl LayoutManager {
 
         let list: Element<'a, Message> = if self.search_query.trim().is_empty() {
             column_drag::Column::with_children(rows)
+                .width(Length::Fill)
                 .on_drag(Message::Reorder)
                 .spacing(4)
                 .into()
         } else {
-            column(rows).spacing(4).into()
+            column(rows).spacing(4).width(Length::Fill).into()
         };
         scrollable::Scrollable::with_direction(
             list,
