@@ -3856,19 +3856,19 @@ fn visual_m14_4_workspace_manager() -> crate::modal::LayoutManager {
     let sol = market_info("SOLUSDT");
     let layouts = vec![
         visual_m14_4_layout(
-            "Full Workspace — BTC",
+            "Full Workspace - BTC",
             WorkspacePreset::FullWorkspace,
             Some(btc),
             Some(WorkspaceTemplateId::FullWorkspace),
         ),
         visual_m14_4_layout(
-            "Full Workspace — ETH",
+            "Full Workspace - ETH",
             WorkspacePreset::FullWorkspace,
             Some(eth),
             Some(WorkspaceTemplateId::FullWorkspace),
         ),
         visual_m14_4_layout(
-            "Scalping Flow — SOL",
+            "Scalping Flow - SOL",
             WorkspacePreset::ScalpingOrderFlow,
             Some(sol),
             Some(WorkspaceTemplateId::ScalpingOrderFlow),
@@ -3898,13 +3898,13 @@ fn visual_m14_4_settings_manager() -> crate::modal::LayoutManager {
     let sol = market_info("SOLUSDT");
     let layouts = vec![
         visual_m14_4_layout(
-            "Full Workspace — BTC",
+            "Full Workspace - BTC",
             WorkspacePreset::FullWorkspace,
             Some(btc),
             Some(WorkspaceTemplateId::FullWorkspace),
         ),
         visual_m14_4_layout(
-            "Scalping Flow — SOL",
+            "Scalping Flow - SOL",
             WorkspacePreset::ScalpingOrderFlow,
             Some(sol),
             Some(WorkspaceTemplateId::ScalpingOrderFlow),
@@ -4153,7 +4153,7 @@ fn visual_m14_4_render_market_switcher(
         physical_w,
         physical_h,
         scale,
-        layout_name: "Full Workspace — BTC",
+        layout_name: "Full Workspace - BTC",
         active_market: Some(btc),
         focus_kind: Some(ContentKind::CandlestickChart),
         layout_manager: None,
@@ -4184,7 +4184,7 @@ fn visual_m14_4_render_template_gallery(
     };
     state.template_gallery.selected_template = Some(WorkspaceTemplateId::FullWorkspace);
     state.template_gallery.market = Some(market_info("ETHUSDT"));
-    state.template_gallery.name = "Full Workspace — ETH".to_string();
+    state.template_gallery.name = "Full Workspace - ETH".to_string();
     state.template_gallery.name_edited = true;
     let manager = visual_m14_4_workspace_manager();
     let update_state = crate::update::UpdateState::new(true, None);

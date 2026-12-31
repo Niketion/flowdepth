@@ -5,7 +5,7 @@ Status: accepted decisions for branch `refactor/enterprise-reengineering`
 [ROADMAP.md](ROADMAP.md), [UPSTREAM.md](UPSTREAM.md),
 [UI_DESIGN_SYSTEM.md](UI_DESIGN_SYSTEM.md).
 
-## ADR-01 — Keep upstream paths and isolate Flowdepth seams
+## ADR-01: Keep upstream paths and isolate Flowdepth seams
 
 **Status:** Accepted (M1, M4, M5; decisions D5, D17)
 
@@ -26,7 +26,7 @@ shared files remain explicit and measurable; see [UPSTREAM.md](UPSTREAM.md).
 
 **Evidence.** `51dc592`, `2f4e2ce`, `1afedbb`, `e998174`, `8dc7c1b`, `8dc7cd9`.
 
-## ADR-02 — Shared depth sync machine and streaming `DeOrder` visitor
+## ADR-02: Shared depth sync machine and streaming `DeOrder` visitor
 
 **Status:** Accepted (M2; decisions D10–D13)
 
@@ -48,7 +48,7 @@ acceptance rules. Measured depth parse throughput improves; see
 
 **Evidence.** `ce384f3`, `6daf4ca`, `1fb7636`, `23801a2`, `4d2d684`.
 
-## ADR-03 — Split GEX domain and precompute Black-Scholes scenario terms
+## ADR-03: Split GEX domain and precompute Black-Scholes scenario terms
 
 **Status:** Accepted (M3; decisions D14, D16)
 
@@ -69,7 +69,7 @@ The `data::chart::gex` module is now a re-export facade over focused files.
 
 **Evidence.** `09627a9`, `7116c20`, `8ec2af5`.
 
-## ADR-04 — Maintain incremental `StreamIndex` and dirty-flag `StreamCache`
+## ADR-04: Maintain incremental `StreamIndex` and dirty-flag `StreamCache`
 
 **Status:** Accepted (M5; decision D18)
 
@@ -88,7 +88,7 @@ changes), not on every frame. Routing is O(subscribers) for the affected stream.
 
 **Evidence.** `1afedbb`, `e998174`, `8dc7c1b`.
 
-## ADR-05 — Box large `Pane::Content`, `Message` and visual config variants
+## ADR-05: Box large `Pane::Content`, `Message` and visual config variants
 
 **Status:** Accepted (M5; decision D18)
 
@@ -104,7 +104,7 @@ attributes. Enum sizes are bounded while public variant names stay unchanged.
 
 **Evidence.** `1afedbb`, `8b75807`, `dd222a3`.
 
-## ADR-06 — Debounce GEX snapshots and offload redb work from UI/async threads
+## ADR-06: Debounce GEX snapshots and offload redb work from UI/async threads
 
 **Status:** Accepted (M5, M6; decision D19)
 
@@ -126,7 +126,7 @@ schema 3. `Cargo.lock` and Tokio features are unchanged.
 
 **Evidence.** `8dc7cd9`, `b1e34e8`, `8fd2bb5`.
 
-## ADR-07 — Bound the heatmap pause buffer with shared `Arc<Depth>`
+## ADR-07: Bound the heatmap pause buffer with shared `Arc<Depth>`
 
 **Status:** Accepted (M6; decision D19)
 
@@ -146,7 +146,7 @@ cap, pointer identity and replay behavior.
 
 **Evidence.** `03403f0`.
 
-## ADR-08 — Zero-dependency release benchmarks with an untouched lockfile
+## ADR-08: Zero-dependency release benchmarks with an untouched lockfile
 
 **Status:** Accepted (M1–M3; decisions D2, D3, D8, D9)
 
@@ -165,7 +165,7 @@ post-M7 follow-up.
 
 **Evidence.** `e92bd50`, `23801a2`, `4d2d684`, `8ec2af5`.
 
-## ADR-09 — Canonical market-data identity
+## ADR-09: Canonical market-data identity
 
 **Status:** Accepted (M9A, M9B)
 
@@ -182,7 +182,7 @@ share one canonical identity model.
 
 **Evidence.** `04cc9d8`, `4ca47d4`, `4e91140`.
 
-## ADR-10 — Bounded persistent cache worker and atomic GEX persistence
+## ADR-10: Bounded persistent cache worker and atomic GEX persistence
 
 **Status:** Accepted (M9A)
 
@@ -205,7 +205,7 @@ interrupted replacement.
 
 **Evidence.** `42e4928`, `37ca5fd`.
 
-## ADR-11 — Heatmap discontinuities and bounded incremental pause replay
+## ADR-11: Heatmap discontinuities and bounded incremental pause replay
 
 **Status:** Accepted (M9A, M9B)
 
@@ -224,7 +224,7 @@ discontinuities.
 
 **Evidence.** `7f08286`, `4ca47d4`.
 
-## ADR-12 — Bounded WebSocket transport and event-aware backpressure
+## ADR-12: Bounded WebSocket transport and event-aware backpressure
 
 **Status:** Accepted (M9B)
 
@@ -245,7 +245,7 @@ per event. The unbounded path remains an explicit opt-in.
 
 **Evidence.** `75f18ce`.
 
-## ADR-13 — Phase II cohesive modularization, replay benchmarks and cross-platform CI
+## ADR-13: Phase II cohesive modularization, replay benchmarks and cross-platform CI
 
 **Status:** Accepted (M9C, M10, M11)
 
@@ -264,7 +264,7 @@ new dependencies, and Windows, Linux and macOS quality checks are configured in
 
 **Evidence.** `2cd9e24`, `4e91140`, `f37d22b`, `f3e989b`, `15453b9`, `49fd1e3`.
 
-## ADR-14 — Genuinely bounded WS critical queues and per-market orderflow isolation
+## ADR-14: Genuinely bounded WS critical queues and per-market orderflow isolation
 
 **Status:** Accepted (M11.1)
 
@@ -290,7 +290,7 @@ gap accounting. The `unbounded-channel` path remains an explicit opt-in.
 
 **Evidence.** `c2d2a46`, `fcf104f`.
 
-## ADR-15 — Explicit depth discontinuity propagation and bounded cache worker shutdown/recovery
+## ADR-15: Explicit depth discontinuity propagation and bounded cache worker shutdown/recovery
 
 **Status:** Accepted (M11.1)
 
@@ -319,7 +319,7 @@ restarts within a bounded timeout without leaking reservations.
 
 **Evidence.** `e13d330`, `64ef482`, `4078fa9`.
 
-## ADR-16 — M12 Deep Architectural Decomposition, Typed Cache Read Outcomes, and Explicit State Ownership
+## ADR-16: M12 Deep Architectural Decomposition, Typed Cache Read Outcomes, and Explicit State Ownership
 
 **Status:** Accepted (M12)
 
@@ -350,7 +350,7 @@ boundaries stay unchanged and `Cargo.lock` stays identical to `origin/develop`.
 `8f8a9d2`, `f05598e`, `5e0797d`, `b614e73`, `621bf7d`, `3b33c9c`, `20e3248`,
 `8932952`.
 
-## ADR-17 — M13 Cargo Workspace Extraction of `flowsurface-cache` and `flowsurface-gex`
+## ADR-17: M13 Cargo Workspace Extraction of `flowsurface-cache` and `flowsurface-gex`
 
 **Status:** Accepted (M13)
 
@@ -427,7 +427,7 @@ boundaries.
 
 **Evidence.** `c3f8276`, `dfc88d4`, `fb6b6d3`, `6ca3a05`.
 
-## ADR-18 — M14 UI/UX Redesign: FlowDepth Obsidian Design System, Application Shell, and GEX Exposure Heatmap Overlay
+## ADR-18: M14 UI/UX Redesign: FlowDepth Obsidian Design System, Application Shell, and GEX Exposure Heatmap Overlay
 
 **Status:** Accepted (M14, implemented and verified at `a16675f`)
 

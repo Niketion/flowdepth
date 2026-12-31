@@ -2185,7 +2185,7 @@ impl Dashboard {
     }
 
     /// Computes real offline gap from stored disconnect state and enqueues backfill.
-    /// Called when WS reconnects — the gap is now `last_seen → reconnect_time`
+    /// Called when WS reconnects: the gap is now `last_seen → reconnect_time`
     /// which accurately reflects the offline duration.
     pub fn execute_reconnect_backfill(
         &mut self,

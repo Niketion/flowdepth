@@ -345,7 +345,7 @@ impl PriceAxis {
 /// Computes a "nice" span for a range `[low, high]` (both in the same units):
 /// starting from the power of ten at/above the range, it repeatedly divides by
 /// the `dividers` pattern while the span still fits the pixel budget
-/// (`max_span` — the largest span that yields the target label count) and stays
+/// (`max_span`: the largest span that yields the target label count) and stays
 /// above `min_span`. The final span is always `>= min_span`.
 fn tick_span(low: f64, high: f64, max_span: f64, min_span: f64, dividers: [f64; 3]) -> f64 {
     const EPS: f64 = 1e-14;

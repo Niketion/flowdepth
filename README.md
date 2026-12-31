@@ -1,4 +1,4 @@
-# Flowdepth — crypto order flow, below the surface
+# Flowdepth: crypto order flow, below the surface
 
 > Flowdepth is an independent open-source desktop terminal for crypto order flow and options analytics, built natively in Rust.
 

@@ -493,7 +493,7 @@ impl TimeAxisGrid {
         // Required center-to-center gap so two labels never overlap: the sum
         // of their half-widths `(chars(a) + chars(b)) * char_w`. Sizing each
         // pair keeps short day/month marks dense while guaranteeing kept
-        // labels never overlap — overlap is what made the drop pattern
+        // labels never overlap; overlap is what made the drop pattern
         // re-anchor to the moving window edge and flip the whole set on pan.
         let gap =
             |a: TickWeight, b: TickWeight| f64::from((a.chars() + b.chars()) as f32 * label_char_w);
@@ -569,7 +569,7 @@ impl TimeAxisGrid {
         // stay comfortably apart on zoomed-out views.
         let skip_ms = boundary_skip_ms(DAY_MS, span_ms, width, 6.0 * label_char_w);
         // Phase-align the walk start to an absolute skip grid so the thinned
-        // day set is anchored to fixed dates — otherwise it re-anchors to the
+        // day set is anchored to fixed dates; otherwise it re-anchors to the
         // sliding visible edge and the whole day-label set shifts by one day
         // whenever the edge crosses a midnight while panning.
         let start_ms = timezone

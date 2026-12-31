@@ -2290,7 +2290,7 @@ fn about_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMessa
     };
     let latest_known = update_state
         .latest_known_version()
-        .unwrap_or("—")
+        .unwrap_or("--")
         .to_string();
     let channel = update_state.installed.channel().label();
     let installed_version = update_state.installed.display_version();
@@ -3195,7 +3195,7 @@ mod tests {
             Message::SelectTemplate(WorkspaceTemplateId::FullWorkspace),
             Some(eth),
         );
-        assert_eq!(state.template_gallery.name, "Full Workspace — ETH");
+        assert_eq!(state.template_gallery.name, "Full Workspace - ETH");
         assert_eq!(state.template_gallery.effective_market(Some(eth)), eth);
         state.update_with_market(
             Message::TemplateMarketPicker(mini_tickers_list::Message::RowSelected(
@@ -3208,10 +3208,10 @@ mod tests {
             Message::SelectTemplate(WorkspaceTemplateId::ScalpingOrderFlow),
             Some(btc),
         );
-        assert_eq!(state.template_gallery.name, "Scalping Flow — ETH");
+        assert_eq!(state.template_gallery.name, "Scalping Flow - ETH");
         assert_eq!(
             suggested_template_name(WorkspaceTemplateId::Blank, Some(eth)),
-            "Blank Workspace — ETH"
+            "Blank Workspace - ETH"
         );
         assert_eq!(
             suggested_template_name(WorkspaceTemplateId::Blank, None),
@@ -3259,7 +3259,7 @@ mod tests {
             &mut notifications,
             modal::layout_manager::Message::CreateFromTemplate {
                 template: WorkspaceTemplateId::FullWorkspace,
-                name: "Full Workspace — ETH".to_string(),
+                name: "Full Workspace - ETH".to_string(),
                 market: Some(eth),
             },
         );
@@ -3290,7 +3290,7 @@ mod tests {
             .layouts
             .last()
             .expect("created workspace");
-        assert_eq!(new_layout.id.name, "Full Workspace — ETH");
+        assert_eq!(new_layout.id.name, "Full Workspace - ETH");
         assert_eq!(new_layout.market, Some(eth.ticker));
         assert_eq!(
             new_layout.template_source,
@@ -3329,7 +3329,7 @@ mod tests {
             &mut notifications,
             modal::layout_manager::Message::CreateFromTemplate {
                 template: WorkspaceTemplateId::Blank,
-                name: "Blank Workspace — ETH".to_string(),
+                name: "Blank Workspace - ETH".to_string(),
                 market: Some(eth),
             },
         );
@@ -3341,7 +3341,7 @@ mod tests {
             .layouts
             .last()
             .expect("blank workspace");
-        assert_eq!(blank.id.name, "Blank Workspace — ETH");
+        assert_eq!(blank.id.name, "Blank Workspace - ETH");
         assert_eq!(blank.market, Some(eth.ticker));
         assert_eq!(blank.template_source, Some(WorkspaceTemplateId::Blank));
         assert_eq!(blank.dashboard.layout_id(), blank_id);
@@ -3359,7 +3359,7 @@ mod tests {
             &mut notifications,
             modal::layout_manager::Message::CreateFromTemplate {
                 template: WorkspaceTemplateId::Blank,
-                name: "Blank Workspace — ETH".to_string(),
+                name: "Blank Workspace - ETH".to_string(),
                 market: None,
             },
         );
@@ -3368,7 +3368,7 @@ mod tests {
             .layouts
             .last()
             .expect("second blank workspace");
-        assert_eq!(second.id.name, "Blank Workspace — ETH (2)");
+        assert_eq!(second.id.name, "Blank Workspace - ETH (2)");
         assert_eq!(second.market, None);
         assert_eq!(second.template_source, Some(WorkspaceTemplateId::Blank));
         assert_eq!(second.dashboard.panes.len(), 1);

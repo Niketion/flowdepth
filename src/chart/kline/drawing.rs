@@ -39,10 +39,10 @@ impl DrawingRailControlKind {
 
 fn category_tooltip_label(category: DrawingToolCategory) -> &'static str {
     match category {
-        DrawingToolCategory::LinesAndLevels => "Lines & Levels — tools",
-        DrawingToolCategory::ShapesAndRetracements => "Shapes & Retracements — tools",
-        DrawingToolCategory::VolumeAndRange => "Volume & Range — tools",
-        DrawingToolCategory::Annotations => "Annotations — tools",
+        DrawingToolCategory::LinesAndLevels => "Lines & Levels (tools)",
+        DrawingToolCategory::ShapesAndRetracements => "Shapes & Retracements (tools)",
+        DrawingToolCategory::VolumeAndRange => "Volume & Range (tools)",
+        DrawingToolCategory::Annotations => "Annotations (tools)",
     }
 }
 
@@ -3131,7 +3131,7 @@ mod tests {
         for category in DrawingToolCategory::ALL {
             assert_eq!(
                 category_tooltip_label(category),
-                format!("{} — tools", category.label())
+                format!("{} (tools)", category.label())
             );
             assert_ne!(category_tooltip_label(category), category.label());
             for tool in category.tools() {
@@ -3140,7 +3140,7 @@ mod tests {
         }
         assert_eq!(
             category_tooltip_label(DrawingToolCategory::LinesAndLevels),
-            "Lines & Levels — tools"
+            "Lines & Levels (tools)"
         );
         assert_eq!(tool_tooltip_label(DrawingTool::Select), "Select (Esc)");
         assert_eq!(

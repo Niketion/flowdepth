@@ -1553,7 +1553,7 @@ const FOCUSED_BADGE_LABEL: &str = "Focused";
 const RESTORE_ACTION_LABEL: &str = "Restore";
 const INDEPENDENT_BADGE_LABEL: &str = "Independent";
 const INDEPENDENT_BADGE_TOOLTIP: &str =
-    "Independent market — does not follow workspace market changes";
+    "Independent market: does not follow workspace market changes";
 const STALE_BADGE_LABEL: &str = "! Stale";
 const RECONNECT_BADGE_LABEL: &str = "Reconnecting";
 

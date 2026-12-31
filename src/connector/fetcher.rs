@@ -41,7 +41,7 @@ pub fn set_trade_fetch_mode(mode: TradeFetchMode) {
     if let Ok(mut guard) = TRADE_FETCH_MODE.write() {
         *guard = mode;
     } else {
-        log::error!("Trade fetch mode lock poisoned — resetting to Off");
+        log::error!("Trade fetch mode lock poisoned; resetting to Off");
     }
 }
 

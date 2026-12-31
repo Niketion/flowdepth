@@ -1555,7 +1555,7 @@ fn resolve_backfill_window(
     disconnect_last_seen_by_route: &HashMap<StreamRouteKey, UnixMs>,
     now: UnixMs,
 ) -> Option<BackfillWindow> {
-    // Depth streams are stateful snapshots — no historical gap to fill.
+    // Depth streams are stateful snapshots; no historical gap to fill.
     if matches!(stream, StreamKind::Depth { .. }) {
         log::info!(
             "BACKFILL Decision | stream={} has_last_seen={} last_seen=- full_from=- full_to={} gap_ms=0 capped=false grouped_panes=0 registered_panes=0 reason=depth_not_supported",
@@ -1933,7 +1933,7 @@ pub(super) fn record_pending_disconnect_gaps(
 }
 
 /// Computes real offline gap from stored disconnect state and enqueues backfill.
-/// Called when WS reconnects — the gap is now `last_seen → reconnect_time`
+/// Called when WS reconnects: the gap is now `last_seen → reconnect_time`
 /// which accurately reflects the offline duration.
 pub(super) fn execute_reconnect_backfill(
     panes: &pane_grid::State<pane::State>,

@@ -1507,7 +1507,7 @@ mod tests {
         prepare_full_workspace_btc(&mut saved_dashboard, &drawing);
         let original_dashboard = layout::dashboard_from_data(saved_dashboard, original_id);
         let original_pane_ids = pane_ids(&original_dashboard);
-        let original_name = "Full Workspace — BTC".to_string();
+        let original_name = "Full Workspace - BTC".to_string();
         let manager = LayoutManager::from_config(
             vec![Layout {
                 id: LayoutId {
@@ -1593,7 +1593,7 @@ mod tests {
             .expect("duplicated workspace");
         let duplicate_id = duplicate.id.unique;
         assert_ne!(duplicate_id, original_id);
-        assert_eq!(duplicate.id.name, "Full Workspace — ETH");
+        assert_eq!(duplicate.id.name, "Full Workspace - ETH");
         assert_eq!(duplicate.market, Some(eth.ticker));
         assert_eq!(
             duplicate.template_source,
@@ -1673,7 +1673,7 @@ mod tests {
                 .iter()
                 .map(|layout| layout.name.as_str())
                 .collect::<Vec<_>>(),
-            vec!["Full Workspace — BTC", "Full Workspace — ETH"]
+            vec!["Full Workspace - BTC", "Full Workspace - ETH"]
         );
         assert_eq!(
             reloaded.layout_manager.layouts[0].market_ticker(),
@@ -1702,7 +1702,7 @@ mod tests {
                 .iter()
                 .map(|layout| layout.id.name.as_str())
                 .collect::<Vec<_>>(),
-            vec!["Full Workspace — BTC", "Full Workspace — ETH"]
+            vec!["Full Workspace - BTC", "Full Workspace - ETH"]
         );
         assert_eq!(restored.layout_manager.layouts[0].market, Some(btc.ticker));
         assert_eq!(restored.layout_manager.layouts[1].market, Some(eth.ticker));
@@ -1718,13 +1718,13 @@ mod tests {
             restored
                 .layout_manager
                 .get(original_id)
-                .is_some_and(|layout| layout.id.name == "Full Workspace — BTC")
+                .is_some_and(|layout| layout.id.name == "Full Workspace - BTC")
         );
         assert!(
             restored
                 .layout_manager
                 .get(duplicate_id)
-                .is_some_and(|layout| layout.id.name == "Full Workspace — ETH")
+                .is_some_and(|layout| layout.id.name == "Full Workspace - ETH")
         );
         assert!(!restored.auto_save_workspaces);
         assert!(!restored.restore_last_workspace);
@@ -1735,7 +1735,7 @@ mod tests {
         let handles = test_handles();
         let eth = ticker_info("ETHUSDT");
         let id = Uuid::new_v4();
-        let name = "Scalping Flow — ETH".to_string();
+        let name = "Scalping Flow - ETH".to_string();
         let dashboard = Dashboard::empty(id).with_workspace_market(Some(eth));
         let old_pane_ids = pane_ids(&dashboard);
         let manager = LayoutManager::from_config(

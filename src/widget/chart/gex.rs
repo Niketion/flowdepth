@@ -477,7 +477,7 @@ fn analytics_view<'a>(
             semantic,
             metrics
                 .gamma_vega_ratio
-                .map_or_else(|| "—".into(), format_ratio),
+                .map_or_else(|| "--".into(), format_ratio),
             format!(
                 "Gamma {} / Vega {}",
                 format_unsigned_exposure(metrics.gamma_shock_1pct_usd),
@@ -602,7 +602,7 @@ fn quantwheel_quota_card(
     } else {
         used
     }
-    .map_or_else(|| "—".to_owned(), |value| value.to_string());
+    .map_or_else(|| "--".to_owned(), |value| value.to_string());
     let usage_label = if quota.authenticated && quota.limit_is_estimate {
         "account fetches remaining today"
     } else if quota.authenticated {
@@ -1012,7 +1012,7 @@ fn reference_label(ticker: exchange::TickerInfo, depth_bps: f64) -> String {
 
 fn format_unsigned_exposure(value: f64) -> String {
     if !value.is_finite() || value < 0.0 {
-        return "—".into();
+        return "--".into();
     }
     format_exposure(value).trim_start_matches('+').to_string()
 }
@@ -1269,7 +1269,7 @@ fn summary_strip<'a>(
     let spot_value = if spot.is_finite() && spot > 0.0 {
         format!("${spot:.2}")
     } else {
-        "—".into()
+        "--".into()
     };
     container(
         row![
@@ -2270,7 +2270,7 @@ fn draw_hover(
 
 fn format_distance(distance: f64, spot: f64) -> String {
     if !distance.is_finite() || !spot.is_finite() || spot <= 0.0 {
-        return "—".into();
+        return "--".into();
     }
     format!("{distance:+.2} ({:+.2}%)", distance / spot * 100.0)
 }
@@ -2279,7 +2279,7 @@ fn format_open_interest(value: f64) -> String {
     if value.is_finite() {
         format!("{value:.2}")
     } else {
-        "—".into()
+        "--".into()
     }
 }
 
@@ -2336,12 +2336,12 @@ fn draw_text_at(
 fn format_level(value: Option<f64>) -> String {
     value
         .filter(|value| value.is_finite())
-        .map_or_else(|| "—".into(), |value| format!("{value:.2}"))
+        .map_or_else(|| "--".into(), |value| format!("{value:.2}"))
 }
 
 fn compact_abs(value: f64) -> String {
     if !value.is_finite() {
-        return "—".into();
+        return "--".into();
     }
     format_exposure(value.abs())
         .trim_start_matches('+')
@@ -2350,7 +2350,7 @@ fn compact_abs(value: f64) -> String {
 
 pub fn format_exposure(value: f64) -> String {
     if !value.is_finite() {
-        return "—".into();
+        return "--".into();
     }
     let sign = if value >= 0.0 { "+" } else { "-" };
     let absolute = value.abs();

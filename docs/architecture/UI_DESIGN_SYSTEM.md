@@ -1,4 +1,4 @@
-# Flowdepth UI Design System — M14 / M14.1 / M14.2 / M14.2L–N / M14.3 / M14.4 Implemented Specification
+# Flowdepth UI Design System: M14 / M14.1 / M14.2 / M14.2L–N / M14.3 / M14.4 Implemented Specification
 
 Status: Implemented & Verified at `03cbd8c` (M14.4 workspace domain model, coordinated market switching, workspace management, and visual suite complete; local 14-command quality gate, AGY 20-render real-GPU wgpu headless visual verification, and isolated release desktop capture passed; remote `Refactor CI` pending push). Previous M14.3 verified code commit: `e3a5e85`.
 Branch: `refactor/enterprise-reengineering` at `03cbd8c` (local; not pushed/merged/released; remote `Refactor CI` pending push). M14.4: 10 atomic commits `cef23df`..`03cbd8c` on top of M14.3 documentation HEAD `b7286ff`; previous M14.3 verified code `e3a5e85` (11 atomic commits `4bcfecb`..`e3a5e85` on top of M14.2L–N documentation HEAD `689c232`); previous M14.2L–N verified code `86f77ae` (3 atomic commits `d8fa09d`..`86f77ae` on top of M14.2 documentation HEAD `2b99716`); previous M14.2 verified code `34edd05`; previous M14.1 verified code `1ef9d40`; baseline `c7fa474` / M13 code commit `6ca3a05`.
@@ -7,7 +7,7 @@ M14.4 status: workspace domain model, coordinated market switching, native works
 
 Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ROADMAP.md](ROADMAP.md), [ADR.md](ADR.md), [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md).
 
-## 1. FlowDepth Obsidian — Default Dark Palette
+## 1. FlowDepth Obsidian: Default Dark Palette
 
 FlowDepth Obsidian is the default dark theme. Hex values are exact tokens.
 
@@ -104,7 +104,7 @@ Implemented with bundled Inter v4.1 (`assets/fonts/Inter-{Regular,Medium,SemiBol
 - **Global Header (44px, M14.2D-1):** Flowdepth brand, workspace selector, separator, market selector, real venue selector, price, signed % change, `Live` dot, layout/save/add actions, responsive Search `(Ctrl+K)`, and a health pill derived from real feed/cache state.
 - **Icon Navigation Rail (44px wide, M14.2D-1):** narrow outline SVG icon-only navigation for primary views, workspaces, and tools. Selected and focused states use accent plus shape/border cues; every icon has a tooltip and keyboard access.
 - **Pane Grid and native windows:** `pane_grid` area with split, drag, focus, and maximize behavior; native popout windows and redocking remain supported. Pane headers are 32px tall (M14.2D-2) and responsive (M14.3A, Section 8.2): single-row clipped left title + right outline action controls + 1px bottom divider; the header measures its actual rendered width and collapses all secondary controls into a single `...` overflow menu when the expanded row does not fit, with zero duplicate actions.
-- **Data-Health Status Bar (30px, M14.2D-1; 26px in M14.1):** compact, non-intrusive bottom bar. It shows only real runtime metrics such as venue/connection, backfill status, warnings, Logs toggle, Local + UTC clocks, cache worker state, dropped/resync counters, last update time, and GEX freshness/watermark state. It must show zero fabricated latency or throughput; unmeasured values are omitted or shown as `—`.
+- **Data-Health Status Bar (30px, M14.2D-1; 26px in M14.1):** compact, non-intrusive bottom bar. It shows only real runtime metrics such as venue/connection, backfill status, warnings, Logs toggle, Local + UTC clocks, cache worker state, dropped/resync counters, last update time, and GEX freshness/watermark state. It must show zero fabricated latency or throughput; unmeasured values are omitted or shown as `--`.
 - **Update notification banner (M14.3I):** discreet, dismissible banner below the header for an undismissed newer release; it distinguishes downloadable binaries from `Source tag only · no binary release` (Section 8.2).
 
 Implemented in `src/screen/shell.rs` (`HeaderContext` + `header_view`, `StatusBarContext` + `status_bar_view`, and pure formatting helpers such as `format_price_change`, `format_connectivity_label`, `format_feed_status_label`, and `format_warning_label`). The Obsidian navigation rail is implemented in `src/screen/dashboard/sidebar.rs`. The Command Palette is implemented in `src/modal/command_palette.rs` (`CommandPalette`, `PaletteContext`, `CommandAction`, `CommandEntry`, `matching_entries`) and opens or dismisses with `Ctrl+K`; the keyboard subscription is keyed through `keyboard::listen().with(palette_open)` in `src/main.rs` and guarded by `dock_receiver_active` while Windows native docking is active. The global header is 44px tall, the navigation rail is 44px wide, and the status bar is 30px tall (M14.2; 26px in M14.1). Pane headers are 32px tall with single-row clipped left titles, right-aligned outline action controls, and a 1px bottom divider (M14.2D-2). Pane headers show recognizable component titles on all eight panes, and modifier controls use neutral dark outlined styling.
@@ -118,11 +118,11 @@ Four built-in workspaces are editable copies. Applying a preset creates or edits
 | Scalping / Order Flow (`ScalpingOrderFlow`) | Candlestick Chart, Footprint Chart, Liquidity Heatmap (`ShaderHeatmap`), DOM/Ladder, Time & Sales with independent panes (`link_group: None`) |
 | Market Structure (`MarketStructure`) | Candlestick Chart, Liquidity Heatmap, Comparison Chart, News Tracker |
 | Options Intelligence (`OptionsIntelligence`) | Candlestick Chart with the GEX Exposure Heatmap overlay (`GexVisualizationMode::ExposureHeatmap`), DOM/Ladder, GEX Options Chart, News Tracker |
-| Full Workspace (`FullWorkspace`) | 4-column workspace at 27% / 28% / 17% / 28% width: all eight addable views — Candlestick Chart, Footprint Chart, Liquidity Heatmap, DOM/Ladder, Time & Sales, GEX Options Chart, Comparison Chart, News Tracker — with recognizable component titles on all 8 panes and neutral dark outlined modifier controls |
+| Full Workspace (`FullWorkspace`) | 4-column workspace at 27% / 28% / 17% / 28% width: all eight addable views (Candlestick Chart, Footprint Chart, Liquidity Heatmap, DOM/Ladder, Time & Sales, GEX Options Chart, Comparison Chart, News Tracker) with recognizable component titles on all 8 panes and neutral dark outlined modifier controls |
 
 Implemented in `src/layout/presets.rs` as `WorkspacePreset::{ScalpingOrderFlow, MarketStructure, OptionsIntelligence, FullWorkspace}` (`WorkspacePreset::ALL`, `name`, `short_name`, `summary`, `build_dashboard`); preset panes use independent market selection and persist `link_group: None` (legacy link-group metadata is sanitized to `None` on load; runtime linked-pane switching is removed in M14.3E). Preset persistence uses backward-compatible layout/template defaults. Missing preset fields load defaults; saved-state v1 and template v1 remain valid. Applying a preset creates an editable copy and never overwrites an existing user layout; presets round-trip and retarget to another market. The Full Workspace preset uses a 4-column layout with column widths 27% / 28% / 17% / 28%; the global header is 44px, the navigation rail is 44px wide, and the status bar is 30px tall (M14.2; 26px in M14.1); pane headers are 32px tall. All eight panes show recognizable component titles, and modifier controls use neutral dark outlined styling.
 
-## 7. Priority Feature — GEX Exposure Heatmap Overlay (Candlestick Chart)
+## 7. Priority Feature: GEX Exposure Heatmap Overlay (Candlestick Chart)
 
 ### 7.1 Modes
 

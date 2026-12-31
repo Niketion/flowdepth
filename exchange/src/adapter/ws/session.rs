@@ -72,7 +72,7 @@ pub(in crate::adapter) struct WsSession {
 }
 
 /// How often [`on_tick`](WsAdapter::on_tick) fires. Also serves as the time-bucket
-/// granularity for trade aggregation — trades within one interval are collapsed
+/// granularity for trade aggregation: trades within one interval are collapsed
 /// into a single [`Event::TradesReceived`].
 pub(super) const ADAPTER_TICK_INTERVAL: Duration = Duration::from_micros(33_333);
 
@@ -102,7 +102,7 @@ pub(in crate::adapter) trait WsAdapter {
     /// Called periodically while connected, at the cadence returned by
     /// [`tick_interval`].
     ///
-    /// This is where **trade adapters** flush their [`TradeBuffer`](super::TradeBuffer) — trades are
+    /// This is where **trade adapters** flush their [`TradeBuffer`](super::TradeBuffer): trades are
     /// batched across one tick interval and emerge as a single
     /// [`Event::TradesReceived`]. Non-trade adapters leave this as the default
     /// no-op because they push events directly in [`on_text`](Self::on_text).

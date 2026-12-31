@@ -97,7 +97,7 @@ impl ServerClient {
     /// (e.g. `http://127.0.0.1:8080`).
     ///
     /// The `client` is a shared `reqwest::Client` that carries the
-    /// application-wide proxy and TLS configuration — it is **not** owned
+    /// application-wide proxy and TLS configuration; it is **not** owned
     /// by this struct.
     ///
     /// An optional bearer token is sent as

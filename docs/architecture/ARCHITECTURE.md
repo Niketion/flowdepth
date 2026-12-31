@@ -37,12 +37,12 @@ boundary, and the measured size reductions against the baseline (`931e6bd`).
 
 Related documents:
 
-- [ADR.md](ADR.md) — accepted architecture decisions (M1–M14).
-- [UI_DESIGN_SYSTEM.md](UI_DESIGN_SYSTEM.md) — M14 FlowDepth Obsidian design system, shell, command palette, liquidity palettes and GEX Exposure Heatmap overlay specification.
-- [UPSTREAM.md](UPSTREAM.md) — isolated upstream merge simulation and compatibility report.
-- [ROADMAP.md](ROADMAP.md) — milestone tracker, decisions and change log.
-- [BENCHMARKS.md](BENCHMARKS.md) — reproducible release benchmark baseline, comparisons and replay benchmarks.
-- [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) — release checklist.
+- [ADR.md](ADR.md): accepted architecture decisions (M1–M14).
+- [UI_DESIGN_SYSTEM.md](UI_DESIGN_SYSTEM.md): M14 FlowDepth Obsidian design system, shell, command palette, liquidity palettes and GEX Exposure Heatmap overlay specification.
+- [UPSTREAM.md](UPSTREAM.md): isolated upstream merge simulation and compatibility report.
+- [ROADMAP.md](ROADMAP.md): milestone tracker, decisions and change log.
+- [BENCHMARKS.md](BENCHMARKS.md): reproducible release benchmark baseline, comparisons and replay benchmarks.
+- [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md): release checklist.
 
 ## 1. Implemented architecture
 
@@ -590,7 +590,7 @@ M12 lines are at `8932952`; M13 facade lines are at `6ca3a05`.
 - Automated benchmark thresholds and fuzz/property-test suites are follow-ups;
   benchmarks currently provide recorded comparisons.
 
-## M13 Workspace Extraction — Implemented (`6ca3a05`)
+## M13 Workspace Extraction: Implemented (`6ca3a05`)
 
 M13 extracted `flowsurface-cache` and `flowsurface-gex` as workspace crates.
 M12 created zero new Cargo crates; M13 adds the two local workspace packages
@@ -601,9 +601,9 @@ with zero external dependency churn.
 | `flowsurface` (binary) | `src/` | `flowsurface-cache`, `flowsurface-gex`, `flowsurface-data`, `flowsurface-exchange`, `flowsurface-indicator-engine` | `flowsurface-cache` with `test-support` |
 | `flowsurface-gex` | `gex/` | `flowsurface-cache`, `flowsurface-data`, `flowsurface-exchange` | `flowsurface-cache` with `test-support`, `uuid` |
 | `flowsurface-cache` | `cache/` | `flowsurface-data`, `flowsurface-exchange` | `uuid` |
-| `flowsurface-data` | `data/` | `flowsurface-exchange`, `flowsurface-indicator-engine`, `iced_core` | — |
-| `flowsurface-exchange` | `exchange/` | none | — |
-| `flowsurface-indicator-engine` | `indicator-engine/` | none | — |
+| `flowsurface-data` | `data/` | `flowsurface-exchange`, `flowsurface-indicator-engine`, `iced_core` | -- |
+| `flowsurface-exchange` | `exchange/` | none | -- |
+| `flowsurface-indicator-engine` | `indicator-engine/` | none | -- |
 
 - **Single-authority ownership:** `flowsurface-cache` owns `CACHE`,
   `CACHE_EPOCH`, `CACHE_WORKER` and the `market.redb` schema 3 / `FSCACHE1`

@@ -55,7 +55,7 @@ Power management, background load and CPU frequency scaling were not pinned. See
 
 ## Baseline results
 
-### `flowsurface-exchange` — `market_data`
+### `flowsurface-exchange`: `market_data`
 
 Command: `cargo bench --locked -p flowsurface-exchange --bench market_data`
 
@@ -72,7 +72,7 @@ Command: `cargo bench --locked -p flowsurface-exchange --bench market_data`
 | `depth_clone_and_mid_price` | 2000 levels/side | 28.74 us | 152.36 us | 158.45 us | 34.79 K ops/s |
 | `trade_buffer_batching` | 1000 trades per ingest+flush batch | 25.28 us | 35.12 us | 44.81 us | 39.55 M trades/s |
 
-### `flowsurface-data` — `domain_hotpaths`
+### `flowsurface-data`: `domain_hotpaths`
 
 Command: `cargo bench --locked -p flowsurface-data --bench domain_hotpaths`
 
@@ -170,7 +170,7 @@ Interpretation and caveats:
   `ln(price) - ln(strike)` instead of `ln(price / strike)`, which can differ in the last
   floating-point bits but stays well inside test tolerances.
 
-## Milestone 9C — Post-M9B Release Benchmarks & `origin/develop` (`af06eb9`) Comparison
+## Milestone 9C: Post-M9B Release Benchmarks & `origin/develop` (`af06eb9`) Comparison
 
 - **Evaluated refactor commits**: `4ca47d4` for the existing `market_data` and
   `domain_hotpaths` benchmarks; `2cd9e24` for the new M9C end-to-end replay,
@@ -278,7 +278,7 @@ so the noise floor for micro-operations is about ±20-25%.
 | Cache epoch gating | After an epoch bump, stale writes are rejected or skipped before they can mutate state (`stale_rejected=1`, `stale_queued_skipped=3`), while the new-epoch control job is admitted (`control_admitted=true`) and completes at `aux_drain_latency` median 700.0 ns (p95 1.40 us, p99 2.00 us). |
 | Microbenchmark regression alert | Alert when the median regresses by more than `+30%` across 2 consecutive same-machine runs. The `+30%` margin sits above the measured ±20-25% laptop noise floor; deltas within the noise floor (such as the untouched M2 hot paths above) are not treated as regressions. |
 
-## Milestone 11.1 — Persistent Soak & Interleaved A/B Qualification
+## Milestone 11.1: Persistent Soak & Interleaved A/B Qualification
 
 - **Branch:** `refactor/enterprise-reengineering`
 - **Commit:** `3d63d7c`
@@ -298,7 +298,7 @@ Values below report median-of-3-rounds medians plus round-3 p95/p99.
     `[8.95, 8.43, 8.44]` (**-16.9%**, r3 p95 8.97 us / p99 9.81 us)
   - 2000 levels/side: `af06eb9` 45.29 us `[47.71, 38.59, 45.29]` vs `3d63d7c` 35.30 us
     `[35.30, 35.16, 35.84]` (**-22.1%**, r3 p95 73.42 us / p99 73.93 us)
-- `depth_incremental_diff` (disproves the earlier single-run M9C regression — faster
+- `depth_incremental_diff` (disproves the earlier single-run M9C regression; faster
   in all 4 cases):
   - 10-order / 500-level: `af06eb9` 251.8 ns `[251.8, 252.4, 250.8]` vs `3d63d7c` 248.1 ns
     `[248.1, 250.6, 246.8]` (**-1.5%**, r3 p95 269.6 ns / p99 269.8 ns)
@@ -315,7 +315,7 @@ Values below report median-of-3-rounds medians plus round-3 p95/p99.
     r3 p95 35.55 us / p99 38.26 us)
   - 2000 levels/side: `af06eb9` 530.68 us vs `3d63d7c` 137.54 us (**-74.1%, 3.86x faster**,
     r3 p95 147.77 us / p99 202.91 us)
-- `depth_clone_and_mid_price` (honest finding — reproducible delta on AST-identical code):
+- `depth_clone_and_mid_price` (honest finding; reproducible delta on AST-identical code):
   - 500 levels/side: `af06eb9` 5.48 us `[5.56, 5.48, 5.16]` vs `3d63d7c` 6.27 us
     `[6.29, 6.27, 6.20]` (**+14.4%**, r3 p95 6.38 us / p99 6.39 us)
   - 2000 levels/side: `af06eb9` 21.03 us `[21.03, 21.29, 20.25]` vs `3d63d7c` 25.32 us
@@ -373,7 +373,7 @@ Heatmap + ShaderHeatmap + Kline + 3 popouts + CacheWorker.
 These are synthetic, deterministic benchmarks. They do not include real GUI rendering
 (wgpu/iced frame pacing, OS window compositing) or live network/exchange feed behavior.
 
-## Milestone 12 — Post-Decomposition Release Benchmarks & Soak Qualification (`8932952`, 2026-12-28)
+## Milestone 12: Post-Decomposition Release Benchmarks & Soak Qualification (`8932952`, 2026-12-28)
 
 - **Branch:** `refactor/enterprise-reengineering`
 - **Commit:** `8932952`
@@ -446,7 +446,7 @@ These are synthetic, deterministic benchmarks. They do not include real GUI rend
   `raw_peak_bytes=8,388,608`. An initial post-compile cold run measured
   `5.32 ms`; the 3 clean runs disproved it.
 
-## Milestone 13 — M13A-2 Interleaved A/B Investigation and Post-Extraction Qualification (`6ca3a05`, 2026-12-28)
+## Milestone 13: M13A-2 Interleaved A/B Investigation and Post-Extraction Qualification (`6ca3a05`, 2026-12-28)
 
 ### M13A-2 3-round strictly interleaved A/B investigation (`3d63d7c` M11.1 vs `8932952` M12)
 
@@ -486,16 +486,16 @@ toolchain: Windows x64, `rustc 1.95.0`; `bench` / `--release` profile.
 | `depth_snapshot_replace` | 50 levels/side | 1.22 us | 1.27 us | 1.29 us |
 | `depth_snapshot_replace` | 500 levels/side | 10.90 us | 11.61 us | 11.73 us |
 | `depth_snapshot_replace` | 2000 levels/side | 45.53 us | 84.68 us | 87.78 us |
-| `depth_incremental_diff` | 10-order diff / 500-level book | 296.9 ns | — | — |
-| `depth_incremental_diff` | 100-order diff / 500-level book | 2.16 us | — | — |
-| `depth_incremental_diff` | 10-order diff / 2000-level book | 330.9 ns | — | — |
-| `depth_incremental_diff` | 100-order diff / 2000-level book | 2.54 us | — | — |
+| `depth_incremental_diff` | 10-order diff / 500-level book | 296.9 ns | -- |: |
+| `depth_incremental_diff` | 100-order diff / 500-level book | 2.16 us | -- |: |
+| `depth_incremental_diff` | 10-order diff / 2000-level book | 330.9 ns | -- |: |
+| `depth_incremental_diff` | 100-order diff / 2000-level book | 2.54 us | -- |: |
 | `depth_payload_parse` | 100 levels/side | 10.25 us | 10.60 us | 10.70 us |
 | `depth_payload_parse` | 500 levels/side | 48.14 us | 49.66 us | 50.70 us |
 | `depth_payload_parse` | 2000 levels/side | 190.96 us | 195.80 us | 196.80 us |
-| `depth_clone_and_mid_price` | 500 levels/side | 6.82 us | — | — |
-| `depth_clone_and_mid_price` | 2000 levels/side | 26.29 us | — | — |
-| `trade_buffer_batching` | 1000 trades per ingest+flush batch | 3.56 us | — | — |
+| `depth_clone_and_mid_price` | 500 levels/side | 6.82 us | -- |: |
+| `depth_clone_and_mid_price` | 2000 levels/side | 26.29 us | -- |: |
+| `trade_buffer_batching` | 1000 trades per ingest+flush batch | 3.56 us | -- |: |
 
 #### `data/domain_hotpaths` (`6ca3a05`)
 
@@ -560,7 +560,7 @@ binary test build: **7.3x faster for `flowsurface-cache`** (5.91s vs 43.61s) and
 warm-dependency rebuilds (`cargo clean -p <pkg>`); cold workspace builds were
 not separately timed and remain dominated by compiling `iced`/`wgpu`.
 
-## Milestone 14 — M14J Release Benchmarks and Persistent Soak (`a16675f`, 2026-12-29)
+## Milestone 14: M14J Release Benchmarks and Persistent Soak (`a16675f`, 2026-12-29)
 
 Release benchmarks and persistent soak measured on verified M14 code commit
 `a16675f` (Windows x64, `rustc 1.95.0`; sequential prebuilt release binaries,
@@ -621,7 +621,7 @@ confirmed regression vs M13 `6ca3a05` was found.
 | Workload | Median | Frame budget | Notes |
 | --- | ---: | ---: | --- |
 | `dashboard_stream_index_multi_pane_popout_burst` | 318.92 us | 1.91% | `no_match_fallbacks=0` |
-| `dashboard_reconnect_backfill_replay` | 19.25 us | 0.12% | — |
+| `dashboard_reconnect_backfill_replay` | 19.25 us | 0.12% | -- |
 | `cache_worker_saturation_replay` | 82.30 us | 0.49% | `aux_drain_latency` median `1.30 us`, `queue_hwm=16`, `peak_reserved_bytes=61,440`, `control_admitted=true` |
 
 - **`flowsurface` sustained session persistent soak (96 cycles / 12 panes):**
@@ -633,7 +633,7 @@ confirmed regression vs M13 `6ca3a05` was found.
 **Verdict:** All five release benchmark suites passed on `a16675f`; zero
 confirmed regressions vs M13 `6ca3a05`.
 
-## Milestone 14.2 — M14.2 Focused Release Benchmarks (`34edd05`, 2026-12-30)
+## Milestone 14.2: M14.2 Focused Release Benchmarks (`34edd05`, 2026-12-30)
 
 Focused release benchmarks on Windows x64, `rustc 1.95.0`, 2026-12-30.
 
@@ -661,15 +661,15 @@ Focused release benchmarks on Windows x64, `rustc 1.95.0`, 2026-12-30.
 | --- | --- | ---: | --- |
 | `gex_snapshot_compute` | 200 strikes | 1.90 ms | p95 `2.09 ms`, `527.25 ops/s` |
 | `gex_snapshot_compute` | 1000 strikes | 9.41 ms | p95 `9.88 ms`, `106.22 ops/s` |
-| `time_series_trade_ingest` | — | 138.45 us | `36.11 M trades/s` |
-| `tick_aggr_ingest` | — | 62.44 us | `80.07 M trades/s` |
+| `time_series_trade_ingest` | -- | 138.45 us | `36.11 M trades/s` |
+| `tick_aggr_ingest` | -- | 62.44 us | `80.07 M trades/s` |
 
 ### Application replay (`flowsurface`, `bench_replay`)
 
 | Workload | Median | Frame budget | Notes |
 | --- | ---: | ---: | --- |
 | `dashboard_stream_index_multi_pane_popout_burst` | 318.06 us | 1.91% | `no_match_fallbacks=0` |
-| `dashboard_reconnect_backfill_replay` | 19.67 us | 0.12% | — |
+| `dashboard_reconnect_backfill_replay` | 19.67 us | 0.12% | -- |
 | `cache_worker_saturation_replay` | 84.93 us | 0.51% | `aux_drain_latency` median `1.20 us`, `queue_hwm=16`, `peak_reserved_bytes=61,440`, `control_admitted=true` |
 
 - **Sustained session persistent soak (96 cycles / 12 panes):** median `480.50 us` (2.88% frame budget), `no_match_fallbacks=0`, `cache_final_reserved_bytes=0`; checkpoints cycle 1/48/96 `store_approx_bytes` `20,448` / `709,776` / `1,275,024`; discontinuities `15 / 15`.

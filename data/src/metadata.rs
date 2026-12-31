@@ -113,7 +113,7 @@ impl MarketMetadata {
         &self.tickers
     }
 
-    /// Entries available for a venue — session-fetched or cache-seeded —
+    /// Entries available for a venue (session-fetched or cache-seeded)
     /// regardless of the cache toggle. Used for startup cache hits and for
     /// deciding whether a failed refresh can degrade gracefully.
     pub fn usable_entries_for(&self, venue: Venue) -> HashMap<Ticker, Option<TickerInfo>> {

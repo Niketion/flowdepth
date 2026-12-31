@@ -1213,7 +1213,7 @@ fn crosshair_badge_center(anchor: f32, start: f32, span: f32, size: f32) -> Opti
 
 fn format_signed_pct(val: f32, step: f32, show_decimals: bool) -> String {
     if !val.is_finite() {
-        return "—".to_owned();
+        return "--".to_owned();
     }
 
     let formatted = super::format_pct(val, step, show_decimals);
@@ -1504,7 +1504,7 @@ fn visible_baseline_and_last<S: SeriesLike>(series: &S, ctx: &PlotContext) -> Op
 fn legend_pct_for_series<S: SeriesLike>(series: &S, ctx: &PlotContext, step: f32) -> String {
     visible_baseline_and_last(series, ctx)
         .map(|(y0, y1)| format_signed_pct(((y1 / y0) - 1.0) * 100.0, step, true))
-        .unwrap_or_else(|| "—".to_owned())
+        .unwrap_or_else(|| "--".to_owned())
 }
 
 fn end_pill_rect(plot_right_x: f32, gutter: f32, pct_label: &str, center_y: f32) -> Rectangle {
@@ -1715,9 +1715,9 @@ mod signed_pct_formatting_tests {
         assert_eq!(format_signed_pct(-0.0, 0.1, true), "0.00%");
         assert_eq!(format_signed_pct(0.0001, 0.1, true), "0.00%");
         assert_eq!(format_signed_pct(-0.0001, 0.1, true), "0.00%");
-        assert_eq!(format_signed_pct(f32::NAN, 0.1, true), "—");
-        assert_eq!(format_signed_pct(f32::INFINITY, 0.1, true), "—");
-        assert_eq!(format_signed_pct(f32::NEG_INFINITY, 0.1, true), "—");
+        assert_eq!(format_signed_pct(f32::NAN, 0.1, true), "--");
+        assert_eq!(format_signed_pct(f32::INFINITY, 0.1, true), "--");
+        assert_eq!(format_signed_pct(f32::NEG_INFINITY, 0.1, true), "--");
     }
 }
 

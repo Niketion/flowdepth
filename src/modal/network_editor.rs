@@ -280,7 +280,7 @@ impl QuantWheelForm {
         let status = if self.authenticated {
             "Authenticated session stored securely"
         } else if self.code_sent {
-            "Code sent — check your email"
+            "Code sent. Check your email"
         } else {
             "Anonymous access (5 results/day)"
         };

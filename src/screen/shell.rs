@@ -80,7 +80,7 @@ fn rounded_price_change(change: f32) -> f32 {
 /// fabricated number.
 pub fn format_price_change(change: f32) -> String {
     if !change.is_finite() {
-        return "—".to_string();
+        return "--".to_string();
     }
 
     let rounded = rounded_price_change(change);
@@ -383,7 +383,7 @@ pub fn header_view<'a>(ctx: HeaderContext<'a>) -> Element<'a, crate::Message> {
         menu_open,
     );
 
-    let market_tooltip = "Workspace market — switches all workspace-following panes";
+    let market_tooltip = "Workspace market: switches all workspace-following panes";
     let (market_button, price_readout): (
         Element<'a, crate::Message>,
         Option<Element<'a, crate::Message>>,
@@ -959,9 +959,9 @@ mod tests {
         assert_eq!(format_price_change(12.346), "+12.35%");
         assert_eq!(format_price_change(-12.346), "-12.35%");
         assert_eq!(format_price_change(-0.001), "+0.00%");
-        assert_eq!(format_price_change(f32::NAN), "—");
-        assert_eq!(format_price_change(f32::INFINITY), "—");
-        assert_eq!(format_price_change(f32::NEG_INFINITY), "—");
+        assert_eq!(format_price_change(f32::NAN), "--");
+        assert_eq!(format_price_change(f32::INFINITY), "--");
+        assert_eq!(format_price_change(f32::NEG_INFINITY), "--");
     }
 
     #[test]

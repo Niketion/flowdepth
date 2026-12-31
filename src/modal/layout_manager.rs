@@ -1144,10 +1144,10 @@ pub fn suggested_template_name(base_name: &str, market: Option<exchange::TickerI
 }
 
 fn suggested_market_name(base_name: &str, ticker: exchange::Ticker) -> String {
-    let base = base_name.split(" — ").next().unwrap_or(base_name).trim();
+    let base = base_name.split(" - ").next().unwrap_or(base_name).trim();
     let base = if base.is_empty() { "Workspace" } else { base };
     let symbol = market_short_label(ticker);
-    let suffix = format!(" — {symbol}");
+    let suffix = format!(" - {symbol}");
     let max_base_chars = MAX_WORKSPACE_NAME_CHARS.saturating_sub(suffix.chars().count());
     let truncated_base: String = base.chars().take(max_base_chars).collect();
     format!(
@@ -1275,7 +1275,7 @@ mod tests {
         );
         let action = manager.update(Message::CreateFromTemplate {
             template: data::layout::WorkspaceTemplateId::FullWorkspace,
-            name: "Full Workspace — ETH".to_string(),
+            name: "Full Workspace - ETH".to_string(),
             market: Some(eth),
         });
         match action {
@@ -1285,7 +1285,7 @@ mod tests {
                 market,
             }) => {
                 assert_eq!(template, data::layout::WorkspaceTemplateId::FullWorkspace);
-                assert_eq!(name, "Full Workspace — ETH");
+                assert_eq!(name, "Full Workspace - ETH");
                 assert_eq!(market, Some(eth));
             }
             _ => panic!("expected CreateFromTemplate action"),
@@ -1490,29 +1490,29 @@ mod tests {
     fn suggested_market_name_replaces_prior_market_and_deduplicates() {
         let eth = Ticker::new("ETHUSDT", Exchange::BinanceLinear);
         assert_eq!(
-            suggested_market_name("Full Workspace — BTC", eth),
-            "Full Workspace — ETH"
+            suggested_market_name("Full Workspace - BTC", eth),
+            "Full Workspace - ETH"
         );
         assert_eq!(
             suggested_market_name("Full Workspace", eth),
-            "Full Workspace — ETH"
+            "Full Workspace - ETH"
         );
         assert_eq!(
-            suggested_market_name("Options Intelligence — ETH", eth),
-            "Options Intelligence — ETH"
+            suggested_market_name("Options Intelligence - ETH", eth),
+            "Options Intelligence - ETH"
         );
 
         let mut manager = LayoutManager::new();
         let source = add_layout(
             &mut manager,
-            "Full Workspace — BTC",
+            "Full Workspace - BTC",
             Some(Ticker::new("BTCUSDT", Exchange::BinanceLinear)),
         );
-        add_layout(&mut manager, "Full Workspace — ETH", Some(eth));
+        add_layout(&mut manager, "Full Workspace - ETH", Some(eth));
         let new_id = Uuid::new_v4();
         assert_eq!(
             manager.suggested_clone_name(source, eth, new_id),
-            "Full Workspace — ETH (2)"
+            "Full Workspace - ETH (2)"
         );
     }
 
