@@ -3735,11 +3735,12 @@ fn visual_m14_4_populated_tickers(
 ) -> dashboard::tickers_table::TickersTable {
     use dashboard::tickers_table::{Message as TableMessage, TickersTable};
 
-    let (mut table, _task) = TickersTable::new_with_settings(
-        &data::tickers_table::Settings::default(),
-        handles,
-        data::MarketMetadata::default(),
-    );
+    let settings = data::tickers_table::Settings {
+        favorited_tickers: vec![],
+        ..data::tickers_table::Settings::default()
+    };
+    let (mut table, _task) =
+        TickersTable::new_with_settings(&settings, handles, data::MarketMetadata::default());
     let venues = [
         (
             Venue::Binance,

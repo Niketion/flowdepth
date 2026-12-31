@@ -6,8 +6,17 @@ use exchange::{
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 
+pub fn default_favorited_tickers() -> Vec<Ticker> {
+    vec![
+        Ticker::new("BTCUSDT", Exchange::BinanceLinear),
+        Ticker::new("ETHUSDT", Exchange::BinanceLinear),
+        Ticker::new("SOLUSDT", Exchange::BinanceLinear),
+    ]
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Settings {
+    #[serde(default = "default_favorited_tickers")]
     pub favorited_tickers: Vec<Ticker>,
     pub show_favorites: bool,
     pub selected_sort_option: SortOptions,
@@ -18,7 +27,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            favorited_tickers: vec![],
+            favorited_tickers: default_favorited_tickers(),
             show_favorites: false,
             selected_sort_option: SortOptions::VolumeDesc,
             selected_exchanges: Venue::ALL.to_vec(),
@@ -242,4 +251,43 @@ fn split_price_changes(
 
 fn price_to_display_string(price: Price, precision: Option<MinTicksize>) -> Option<String> {
     precision.map(|precision| price.to_string(precision))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_settings_favorite_binance_linear_majors() {
+        assert_eq!(
+            Settings::default().favorited_tickers,
+            vec![
+                Ticker::new("BTCUSDT", Exchange::BinanceLinear),
+                Ticker::new("ETHUSDT", Exchange::BinanceLinear),
+                Ticker::new("SOLUSDT", Exchange::BinanceLinear),
+            ]
+        );
+    }
+
+    #[test]
+    fn explicit_empty_favorites_deserialize_as_empty_and_missing_field_uses_default() {
+        let explicit_empty = r#"{
+            "favorited_tickers": [],
+            "show_favorites": false,
+            "selected_sort_option": "VolumeDesc",
+            "selected_exchanges": ["Binance"],
+            "selected_markets": ["LinearPerps"]
+        }"#;
+        let parsed: Settings = serde_json::from_str(explicit_empty).unwrap();
+        assert!(parsed.favorited_tickers.is_empty());
+
+        let omitted = r#"{
+            "show_favorites": false,
+            "selected_sort_option": "VolumeDesc",
+            "selected_exchanges": ["Binance"],
+            "selected_markets": ["LinearPerps"]
+        }"#;
+        let parsed: Settings = serde_json::from_str(omitted).unwrap();
+        assert_eq!(parsed.favorited_tickers, default_favorited_tickers());
+    }
 }

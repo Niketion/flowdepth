@@ -1601,19 +1601,8 @@ fn saved_workspaces_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'
                     modal::layout_manager::Message::ExportLayout(id),
                 )),
             ));
-            let delete_message = can_delete.then(|| {
-                let delete_dialog = crate::screen::ConfirmDialog::new(
-                    format!(
-                        "Delete workspace \"{}\"? This cannot be undone.",
-                        layout.id.name
-                    ),
-                    Box::new(AppMessage::Layouts(
-                        modal::layout_manager::Message::RemoveLayout(id),
-                    )),
-                )
-                .with_confirm_btn_text("Delete workspace".to_string());
-                AppMessage::ToggleDialogModal(Some(delete_dialog))
-            });
+            let delete_message = can_delete
+                .then(|| AppMessage::Layouts(modal::layout_manager::Message::RemoveLayout(id)));
             actions = actions.push(action_button(
                 "Delete",
                 Some(style::icons::UiIcon::Trash),

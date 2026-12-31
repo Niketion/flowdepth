@@ -863,7 +863,6 @@ pub(crate) fn handle_layouts(
 ) -> Task<Message> {
     let deleting_active_popouts = match &message {
         modal::layout_manager::Message::RemoveLayout(id)
-        | modal::layout_manager::Message::ConfirmDelete(id)
             if workspace
                 .layout_manager
                 .active_layout_id()

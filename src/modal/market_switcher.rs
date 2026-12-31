@@ -779,6 +779,7 @@ mod tests {
         let client = reqwest::Client::new();
         let handles = AdapterHandles::spawn_venues(&client, std::iter::empty::<Venue>(), None);
         let settings = Settings {
+            favorited_tickers: vec![],
             selected_exchanges: vec![],
             ..Settings::default()
         };

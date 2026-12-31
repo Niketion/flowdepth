@@ -24,7 +24,6 @@ const PANEL_FIXED_HEIGHT: f32 = 160.0;
 const MAX_LIST_HEIGHT: f32 = 420.0;
 const MAX_WORKSPACE_NAME_CHARS: usize = 36;
 const MENU_EXTRA_HEIGHT: f32 = 250.0;
-const DELETE_EXTRA_HEIGHT: f32 = 98.0;
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -47,9 +46,6 @@ pub enum Message {
     RenameCancel,
     ToggleMarketPicker(Uuid),
     MarketPicker(mini_tickers_list::Message),
-    RequestDelete(Uuid),
-    CancelDelete,
-    ConfirmDelete(Uuid),
     ExportLayout(Uuid),
     ImportLayout,
     RemoveLayout(Uuid),
@@ -103,7 +99,6 @@ pub struct LayoutManager {
     highlighted: usize,
     open_menu: Option<Uuid>,
     rename: Option<RenameState>,
-    delete_confirm: Option<Uuid>,
     market_picker: Option<MarketPickerState>,
 }
 
@@ -126,7 +121,6 @@ impl LayoutManager {
             highlighted: 0,
             open_menu: None,
             rename: None,
-            delete_confirm: None,
             market_picker: None,
         }
     }
@@ -139,7 +133,6 @@ impl LayoutManager {
             highlighted: 0,
             open_menu: None,
             rename: None,
-            delete_confirm: None,
             market_picker: None,
         }
     }
@@ -282,10 +275,6 @@ impl LayoutManager {
             self.rename = None;
             return true;
         }
-        if self.delete_confirm.is_some() {
-            self.delete_confirm = None;
-            return true;
-        }
         if self.open_menu.is_some() {
             self.open_menu = None;
             return true;
@@ -298,14 +287,12 @@ impl LayoutManager {
         self.highlighted = 0;
         self.open_menu = None;
         self.rename = None;
-        self.delete_confirm = None;
         self.market_picker = None;
     }
 
     fn reset_transient_state(&mut self) {
         self.open_menu = None;
         self.rename = None;
-        self.delete_confirm = None;
         self.market_picker = None;
     }
 
@@ -363,9 +350,6 @@ impl LayoutManager {
         }
         if self.rename.as_ref().is_some_and(|rename| rename.id == id) {
             self.rename = None;
-        }
-        if self.delete_confirm == Some(id) {
-            self.delete_confirm = None;
         }
         if self
             .market_picker
@@ -460,7 +444,6 @@ impl LayoutManager {
             Message::ToggleRowMenu(id) => {
                 self.get(id)?;
                 self.rename = None;
-                self.delete_confirm = None;
                 self.market_picker = None;
                 self.open_menu = if self.open_menu == Some(id) {
                     None
@@ -471,7 +454,6 @@ impl LayoutManager {
             Message::StartRename(id) => {
                 if let Some(name) = self.get(id).map(|layout| layout.id.name.clone()) {
                     self.open_menu = None;
-                    self.delete_confirm = None;
                     self.market_picker = None;
                     self.rename = Some(RenameState { id, draft: name });
                 }
@@ -500,7 +482,6 @@ impl LayoutManager {
                 self.get(source)?;
                 self.open_menu = None;
                 self.rename = None;
-                self.delete_confirm = None;
                 if self
                     .market_picker
                     .as_ref()
@@ -523,28 +504,8 @@ impl LayoutManager {
                     self.market_picker = None;
                     self.open_menu = None;
                     self.rename = None;
-                    self.delete_confirm = None;
                     return Some(Action::CloneForMarket { source, ticker });
                 }
-            }
-            Message::RequestDelete(id) => {
-                if self.layouts.len() <= 1 || self.get(id).is_none() {
-                    return None;
-                }
-                self.open_menu = None;
-                self.rename = None;
-                self.market_picker = None;
-                self.delete_confirm = Some(id);
-            }
-            Message::CancelDelete => {
-                self.delete_confirm = None;
-            }
-            Message::ConfirmDelete(id) => {
-                if self.delete_confirm != Some(id) {
-                    return None;
-                }
-                self.delete_confirm = None;
-                return self.remove_layout(id);
             }
             Message::ExportLayout(id) => {
                 if self.get(id).is_some() {
@@ -735,9 +696,7 @@ impl LayoutManager {
             })
             .collect();
 
-        let menu_extra = if self.delete_confirm.is_some() {
-            DELETE_EXTRA_HEIGHT
-        } else if self.open_menu.is_some() {
+        let menu_extra = if self.open_menu.is_some() {
             MENU_EXTRA_HEIGHT
         } else {
             0.0
@@ -820,7 +779,6 @@ impl LayoutManager {
         let id = layout.id.unique;
         let is_renaming = self.rename.as_ref().is_some_and(|rename| rename.id == id);
         let is_menu_open = self.open_menu == Some(id);
-        let is_deleting = self.delete_confirm == Some(id);
         let rename = self.rename.as_ref().filter(|rename| rename.id == id);
 
         let preview =
@@ -929,9 +887,7 @@ impl LayoutManager {
 
         let mut outer_content = column![top_row].spacing(0).width(Length::Fill);
 
-        if is_deleting && !is_renaming {
-            outer_content = outer_content.push(delete_confirmation(layout));
-        } else if is_menu_open && !is_renaming {
+        if is_menu_open && !is_renaming {
             outer_content = outer_content.push(self.row_menu(layout));
         }
 
@@ -942,7 +898,7 @@ impl LayoutManager {
                     theme,
                     is_active,
                     is_highlighted,
-                    is_menu_open || is_deleting || is_renaming,
+                    is_menu_open || is_renaming,
                 )
             })
             .into()
@@ -968,7 +924,7 @@ impl LayoutManager {
             menu = menu.push(menu_item(
                 UiIcon::Trash,
                 "Delete",
-                Message::RequestDelete(id),
+                Message::RemoveLayout(id),
                 true,
             ));
         } else {
@@ -1002,45 +958,6 @@ impl LayoutManager {
             .padding(padding::top(4).bottom(8).left(8).right(8))
             .into()
     }
-}
-
-fn delete_confirmation<'a>(layout: &'a Layout) -> Element<'a, Message> {
-    let id = layout.id.unique;
-    container(
-        column![
-            rule::horizontal(1.0).style(divider_style),
-            text(format!(
-                "Delete \"{}\"? This cannot be undone.",
-                layout.id.name
-            ))
-            .size(style::text_size::SMALL)
-            .style(style::secondary_text),
-            row![
-                space::horizontal(),
-                button(
-                    text("Cancel")
-                        .font(style::UI_FONT_MEDIUM)
-                        .size(style::text_size::SMALL)
-                )
-                .padding(padding::top(4).bottom(4).left(8).right(8))
-                .style(style::controls::standard_button)
-                .on_press(Message::CancelDelete),
-                button(
-                    text("Delete")
-                        .font(style::UI_FONT_MEDIUM)
-                        .size(style::text_size::SMALL)
-                )
-                .padding(padding::top(4).bottom(4).left(8).right(8))
-                .style(style::controls::danger_button)
-                .on_press(Message::ConfirmDelete(id)),
-            ]
-            .spacing(6)
-            .align_y(Alignment::Center),
-        ]
-        .spacing(6),
-    )
-    .padding(padding::top(4).bottom(8).left(12).right(10))
-    .into()
 }
 
 fn menu_item<'a>(
@@ -1375,23 +1292,28 @@ mod tests {
         let mut manager = LayoutManager::new();
         let id = manager.layouts[0].id.unique;
 
-        manager.update(Message::ToggleRowMenu(id));
-        manager.update(Message::ToggleMarketPicker(id));
-        assert!(manager.is_selecting_market());
-        assert!(manager.open_menu.is_none());
+        manager.open_menu = Some(id);
+        manager.rename = Some(RenameState {
+            id,
+            draft: "Draft".to_string(),
+        });
+        manager.market_picker = Some(MarketPickerState {
+            source: id,
+            panel: MiniPanel::new(),
+        });
+
         assert!(manager.handle_escape());
         assert!(!manager.is_selecting_market());
-
-        manager.update(Message::ToggleRowMenu(id));
+        assert!(manager.rename.is_some());
         assert_eq!(manager.open_menu, Some(id));
+
+        assert!(manager.handle_escape());
+        assert!(manager.rename.is_none());
+        assert_eq!(manager.open_menu, Some(id));
+
         assert!(manager.handle_escape());
         assert!(manager.open_menu.is_none());
         assert!(!manager.handle_escape());
-
-        manager.update(Message::StartRename(id));
-        assert!(manager.rename.is_some());
-        assert!(manager.handle_escape());
-        assert!(manager.rename.is_none());
     }
 
     #[test]
@@ -1403,6 +1325,8 @@ mod tests {
             "Swing Desk",
             Some(Ticker::new("SOLUSDT", Exchange::BybitLinear)),
         );
+        manager.update(Message::ToggleRowMenu(inactive));
+        assert_eq!(manager.open_menu, Some(inactive));
 
         let action = manager.update(Message::RemoveLayout(inactive));
         assert!(matches!(
@@ -1414,6 +1338,7 @@ mod tests {
         ));
         assert_eq!(manager.active_layout_id, Some(active));
         assert!(manager.get(inactive).is_none());
+        assert!(manager.open_menu.is_none());
     }
 
     #[test]
@@ -1460,10 +1385,7 @@ mod tests {
         let mut manager = LayoutManager::new();
         let active = manager.active_layout_id.unwrap();
 
-        assert!(manager.update(Message::RequestDelete(active)).is_none());
-        assert!(manager.delete_confirm.is_none());
         assert!(manager.update(Message::RemoveLayout(active)).is_none());
-        assert!(manager.update(Message::ConfirmDelete(active)).is_none());
         assert_eq!(manager.layouts.len(), 1);
         assert_eq!(manager.active_layout_id, Some(active));
     }
