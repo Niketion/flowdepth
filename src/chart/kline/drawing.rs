@@ -21,6 +21,42 @@ use iced_core::mouse::{Click, click};
 
 pub const DRAWING_TOOLBAR_WIDTH: f32 = 36.0;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DrawingRailControlKind {
+    Select,
+    Category(DrawingToolCategory),
+    PinnedFavorite(DrawingTool),
+    DrawingsList,
+    ToggleVisibility,
+    ClearAll,
+}
+
+impl DrawingRailControlKind {
+    fn shows_disclosure_arrow(&self) -> bool {
+        matches!(self, Self::Category(_))
+    }
+}
+
+fn category_tooltip_label(category: DrawingToolCategory) -> &'static str {
+    match category {
+        DrawingToolCategory::LinesAndLevels => "Lines & Levels — tools",
+        DrawingToolCategory::ShapesAndRetracements => "Shapes & Retracements — tools",
+        DrawingToolCategory::VolumeAndRange => "Volume & Range — tools",
+        DrawingToolCategory::Annotations => "Annotations — tools",
+    }
+}
+
+fn tool_tooltip_label(tool: DrawingTool) -> &'static str {
+    match tool {
+        DrawingTool::Select => "Select (Esc)",
+        _ => tool.label(),
+    }
+}
+
+fn rail_tooltips_suppressed(open_category_menu: Option<DrawingToolCategory>) -> bool {
+    open_category_menu.is_some()
+}
+
 #[derive(Debug, Clone)]
 pub(super) enum Draft {
     TwoPoint {
@@ -1198,19 +1234,19 @@ impl KlineChart {
         let visible = self.drawings.visible;
         let drawing_list_open = self.drawings.drawing_list_open;
         let open_category_menu = self.drawings.open_category_menu;
+        let tooltips_suppressed = rail_tooltips_suppressed(open_category_menu);
 
         let mut items = column![].spacing(3.0).align_x(Alignment::Center);
-        let tool_button = |tool: DrawingTool, label: &'static str| -> Element<'static, Message> {
-            rail_button(
-                tool_asset(tool),
-                label,
-                tool == active_tool,
-                Message::Drawing(DrawingMessage::ToolSelected(tool)),
-            )
-        };
 
         items = items
-            .push(tool_button(DrawingTool::Select, "Select (Esc)"))
+            .push(rail_control_button(
+                DrawingRailControlKind::Select,
+                tool_asset(DrawingTool::Select),
+                tool_tooltip_label(DrawingTool::Select),
+                active_tool == DrawingTool::Select,
+                false,
+                tooltips_suppressed,
+            ))
             .push(rule::horizontal(1).style(crate::style::chart_axis_separator));
 
         for category in DrawingToolCategory::ALL {
@@ -1221,35 +1257,41 @@ impl KlineChart {
             };
             let emphasized =
                 open_category_menu == Some(category) || active_tool.category() == Some(category);
-            let button = rail_icon_button(
+            items = items.push(rail_control_button(
+                DrawingRailControlKind::Category(category),
                 tool_asset(icon_tool),
+                category_tooltip_label(category),
                 emphasized,
-                Message::Drawing(DrawingMessage::ToggleCategoryMenu(category)),
-            );
-            items = items.push(crate::widget::tooltip_suppressed(
-                button,
-                Some(category.label()),
-                iced::widget::tooltip::Position::Right,
-                crate::widget::DEFAULT_TOOLTIP_DELAY,
                 open_category_menu == Some(category),
+                tooltips_suppressed,
             ));
         }
 
         if !self.drawings.favorite_tools.is_empty() {
             items = items.push(rule::horizontal(1).style(crate::style::chart_axis_separator));
             for tool in &self.drawings.favorite_tools {
-                items = items.push(tool_button(*tool, tool.label()));
+                let tool = *tool;
+                items = items.push(rail_control_button(
+                    DrawingRailControlKind::PinnedFavorite(tool),
+                    tool_asset(tool),
+                    tool_tooltip_label(tool),
+                    tool == active_tool,
+                    false,
+                    tooltips_suppressed,
+                ));
             }
         }
 
         items = items.push(rule::horizontal(1).style(crate::style::chart_axis_separator));
 
         if !self.drawings.drawings.is_empty() {
-            items = items.push(rail_button(
+            items = items.push(rail_control_button(
+                DrawingRailControlKind::DrawingsList,
                 include_bytes!("../../../assets/ui/drawing-list.svg"),
                 "Drawings list",
                 drawing_list_open,
-                Message::Drawing(DrawingMessage::ToggleDrawingList),
+                false,
+                tooltips_suppressed,
             ));
         }
         let eye: &'static [u8] = if visible {
@@ -1258,7 +1300,8 @@ impl KlineChart {
             include_bytes!("../../../assets/ui/drawing-eye-off.svg")
         };
         items = items
-            .push(rail_button(
+            .push(rail_control_button(
+                DrawingRailControlKind::ToggleVisibility,
                 eye,
                 if visible {
                     "Hide drawings"
@@ -1266,13 +1309,16 @@ impl KlineChart {
                     "Show drawings"
                 },
                 visible,
-                Message::Drawing(DrawingMessage::ToggleDrawingsVisibility),
+                false,
+                tooltips_suppressed,
             ))
-            .push(rail_button(
+            .push(rail_control_button(
+                DrawingRailControlKind::ClearAll,
                 include_bytes!("../../../assets/ui/drawing-trash.svg"),
                 "Clear all drawings",
                 false,
-                Message::Drawing(DrawingMessage::ClearAllDrawings),
+                false,
+                tooltips_suppressed,
             ));
 
         let scroll = scrollable::Scrollable::with_direction(
@@ -2278,17 +2324,112 @@ fn rail_icon_button(
     .into()
 }
 
-fn rail_button(
+fn rail_control_message(kind: DrawingRailControlKind) -> Message {
+    match kind {
+        DrawingRailControlKind::Select => {
+            Message::Drawing(DrawingMessage::ToolSelected(DrawingTool::Select))
+        }
+        DrawingRailControlKind::Category(category) => {
+            Message::Drawing(DrawingMessage::ToggleCategoryMenu(category))
+        }
+        DrawingRailControlKind::PinnedFavorite(tool) => {
+            Message::Drawing(DrawingMessage::ToolSelected(tool))
+        }
+        DrawingRailControlKind::DrawingsList => Message::Drawing(DrawingMessage::ToggleDrawingList),
+        DrawingRailControlKind::ToggleVisibility => {
+            Message::Drawing(DrawingMessage::ToggleDrawingsVisibility)
+        }
+        DrawingRailControlKind::ClearAll => Message::Drawing(DrawingMessage::ClearAllDrawings),
+    }
+}
+
+fn category_chevron_color(
+    theme: &Theme,
+    is_hovered: bool,
+    is_active: bool,
+    is_menu_open: bool,
+) -> Color {
+    let tokens = crate::style::UiTokens::from_theme(theme);
+    if is_menu_open || is_active {
+        tokens.accent
+    } else if is_hovered {
+        tokens.text_primary
+    } else {
+        tokens.text_secondary
+    }
+}
+
+fn rail_category_button(
+    icon: &'static [u8],
+    is_active: bool,
+    is_menu_open: bool,
+    message: Message,
+) -> Element<'static, Message> {
+    let icon = svg(svg::Handle::from_memory(icon))
+        .width(15)
+        .height(15)
+        .style(move |theme: &Theme, status| rail_icon_style(theme, status, is_active));
+
+    let chevron = crate::style::icons::ui_icon_styled_with_status(
+        crate::style::icons::UiIcon::ChevronRight,
+        7,
+        move |theme, status| {
+            category_chevron_color(
+                theme,
+                matches!(status, svg::Status::Hovered),
+                is_active,
+                is_menu_open,
+            )
+        },
+    );
+
+    let icon_layer = container(icon)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .padding(iced::padding::right(2.0));
+    let chevron_layer = container(chevron)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::End)
+        .align_y(Alignment::End)
+        .padding(iced::padding::right(1.5).bottom(1.5));
+
+    button(
+        container(iced::widget::stack![icon_layer, chevron_layer])
+            .width(Length::Fill)
+            .height(Length::Fill),
+    )
+    .width(Length::Fixed(28.0))
+    .height(Length::Fixed(28.0))
+    .padding(0)
+    .on_press(message)
+    .style(move |theme, status| rail_button_style(theme, status, is_active || is_menu_open))
+    .into()
+}
+
+fn rail_control_button(
+    kind: DrawingRailControlKind,
     icon: &'static [u8],
     label: &'static str,
     is_active: bool,
-    message: Message,
+    is_menu_open: bool,
+    suppressed: bool,
 ) -> Element<'static, Message> {
-    crate::widget::tooltip_with_delay(
-        rail_icon_button(icon, is_active, message),
+    let message = rail_control_message(kind);
+    let button = if kind.shows_disclosure_arrow() {
+        rail_category_button(icon, is_active, is_menu_open, message)
+    } else {
+        rail_icon_button(icon, is_active, message)
+    };
+
+    crate::widget::tooltip_suppressed(
+        button,
         Some(label),
         iced::widget::tooltip::Position::Right,
         crate::widget::DEFAULT_TOOLTIP_DELAY,
+        suppressed,
     )
 }
 
@@ -2764,6 +2905,7 @@ mod tests {
 
     #[test]
     fn drawing_toolbar_width_stays_compact() {
+        assert_eq!(DRAWING_TOOLBAR_WIDTH, 36.0);
         assert!((32.0..=40.0).contains(&DRAWING_TOOLBAR_WIDTH));
     }
 
@@ -2956,5 +3098,142 @@ mod tests {
         assert!(chart.handle_drawing(&DrawingMessage::CancelOrCommit));
         assert_eq!(chart.drawings.open_category_menu, None);
         assert_eq!(chart.drawings.active_tool, DrawingTool::TrendLine);
+    }
+
+    #[test]
+    fn rail_control_disclosure_arrow_only_marks_categories() {
+        for category in DrawingToolCategory::ALL {
+            assert!(
+                DrawingRailControlKind::Category(category).shows_disclosure_arrow(),
+                "{category:?} must show a disclosure arrow"
+            );
+        }
+        for tool in [
+            DrawingTool::Pen,
+            DrawingTool::HorizontalLine,
+            DrawingTool::VerticalLine,
+            DrawingTool::Rectangle,
+            DrawingTool::Fibonacci,
+            DrawingTool::TrendLine,
+            DrawingTool::Text,
+            DrawingTool::FixedRangeVolumeProfile,
+        ] {
+            assert!(!DrawingRailControlKind::PinnedFavorite(tool).shows_disclosure_arrow());
+        }
+        assert!(!DrawingRailControlKind::Select.shows_disclosure_arrow());
+        assert!(!DrawingRailControlKind::DrawingsList.shows_disclosure_arrow());
+        assert!(!DrawingRailControlKind::ToggleVisibility.shows_disclosure_arrow());
+        assert!(!DrawingRailControlKind::ClearAll.shows_disclosure_arrow());
+    }
+
+    #[test]
+    fn category_tooltips_distinguish_categories_from_tool_actions() {
+        for category in DrawingToolCategory::ALL {
+            assert_eq!(
+                category_tooltip_label(category),
+                format!("{} — tools", category.label())
+            );
+            assert_ne!(category_tooltip_label(category), category.label());
+            for tool in category.tools() {
+                assert_ne!(category_tooltip_label(category), tool_tooltip_label(*tool));
+            }
+        }
+        assert_eq!(
+            category_tooltip_label(DrawingToolCategory::LinesAndLevels),
+            "Lines & Levels — tools"
+        );
+        assert_eq!(tool_tooltip_label(DrawingTool::Select), "Select (Esc)");
+        assert_eq!(
+            tool_tooltip_label(DrawingTool::HorizontalLine),
+            "Horizontal Line"
+        );
+    }
+
+    #[test]
+    fn rail_tooltip_suppression_tracks_any_open_category_menu() {
+        assert!(!rail_tooltips_suppressed(None));
+        for category in DrawingToolCategory::ALL {
+            assert!(rail_tooltips_suppressed(Some(category)));
+        }
+    }
+
+    #[test]
+    fn category_disclosure_chevron_follows_theme_tokens() {
+        let mut themes = data::config::theme::predefined_themes();
+        themes.push(Theme::Custom(data::config::theme::default_theme().into()));
+        themes.push(Theme::Custom(
+            data::config::theme::legacy_flowsurface_theme().into(),
+        ));
+        themes.push(Theme::Light);
+        themes.push(Theme::Dark);
+        themes.push(Theme::TokyoNight);
+
+        for theme in &themes {
+            let tokens = crate::style::UiTokens::from_theme(theme);
+            assert_eq!(
+                category_chevron_color(theme, false, false, false),
+                tokens.text_secondary
+            );
+            assert_eq!(
+                category_chevron_color(theme, true, false, false),
+                tokens.text_primary
+            );
+            assert_eq!(
+                category_chevron_color(theme, false, false, true),
+                tokens.accent
+            );
+            assert_eq!(
+                category_chevron_color(theme, false, true, false),
+                tokens.accent
+            );
+        }
+    }
+
+    #[test]
+    fn category_menu_switching_escape_and_favorites_stay_chevron_free() {
+        let mut chart = test_chart(data::chart::KlineChartKind::Candles);
+        assert!(chart.handle_drawing(&DrawingMessage::ToolSelected(DrawingTool::Fibonacci)));
+        assert_eq!(chart.drawings.active_tool, DrawingTool::Fibonacci);
+
+        assert!(chart.handle_drawing(&DrawingMessage::ToggleCategoryMenu(
+            DrawingToolCategory::LinesAndLevels
+        )));
+        assert_eq!(
+            chart.drawings.open_category_menu,
+            Some(DrawingToolCategory::LinesAndLevels)
+        );
+        assert!(chart.handle_drawing(&DrawingMessage::ToggleCategoryMenu(
+            DrawingToolCategory::ShapesAndRetracements
+        )));
+        assert_eq!(
+            chart.drawings.open_category_menu,
+            Some(DrawingToolCategory::ShapesAndRetracements)
+        );
+        assert_eq!(chart.drawings.active_tool, DrawingTool::Fibonacci);
+
+        assert!(chart.handle_drawing(&DrawingMessage::CancelOrCommit));
+        assert_eq!(chart.drawings.open_category_menu, None);
+        assert_eq!(chart.drawings.active_tool, DrawingTool::Fibonacci);
+
+        chart.set_favorite_drawing_tools(&[
+            DrawingTool::Text,
+            DrawingTool::Text,
+            DrawingTool::Select,
+            DrawingTool::Pen,
+        ]);
+        assert_eq!(
+            chart.favorite_drawing_tools().to_vec(),
+            vec![DrawingTool::Text, DrawingTool::Pen]
+        );
+        for tool in chart.favorite_drawing_tools() {
+            assert!(!DrawingRailControlKind::PinnedFavorite(*tool).shows_disclosure_arrow());
+        }
+        assert!(chart.handle_drawing(&DrawingMessage::ToggleFavoriteTool(DrawingTool::Text)));
+        assert_eq!(
+            chart.favorite_drawing_tools().to_vec(),
+            vec![DrawingTool::Pen]
+        );
+        assert!(chart.handle_drawing(&DrawingMessage::ToggleFavoriteTool(DrawingTool::Pen)));
+        assert!(chart.favorite_drawing_tools().is_empty());
     }
 }

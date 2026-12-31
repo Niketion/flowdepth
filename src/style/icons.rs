@@ -254,11 +254,20 @@ pub fn ui_icon_styled(
     size: u16,
     color: impl Fn(&Theme) -> Color + 'static,
 ) -> svg::Svg<'static> {
+    ui_icon_styled_with_status(icon, size, move |theme, _| color(theme))
+}
+
+/// Chrome icon with a theme- and interaction-aware color callback.
+pub fn ui_icon_styled_with_status(
+    icon: UiIcon,
+    size: u16,
+    color: impl Fn(&Theme, svg::Status) -> Color + 'static,
+) -> svg::Svg<'static> {
     svg(handle(icon))
         .width(f32::from(size))
         .height(f32::from(size))
-        .style(move |theme: &Theme, _| svg::Style {
-            color: Some(color(theme)),
+        .style(move |theme: &Theme, status| svg::Style {
+            color: Some(color(theme, status)),
         })
 }
 
