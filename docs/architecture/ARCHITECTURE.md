@@ -1,13 +1,17 @@
 # Flowdepth Architecture
 
-Status: Phase II M9–M14.3 implemented on Windows x64 (branch
-`refactor/enterprise-reengineering`, latest verified code commit `e3a5e85`,
-M14.3 code complete: 11 atomic commits `4bcfecb`..`e3a5e85` on top of
-M14.2L–N documentation HEAD `689c232`; branch local, not pushed/merged/released;
-remote `Refactor CI` pending push). M14.3 is Done & Verified (local 14-command
-quality gate and AGY 11-render real-GPU wgpu headless visual verification;
-interactive manual GUI smoke testing and live GitHub/exchange API runtime
-verification pending human execution). Previous M14.2L–N verified code commit
+Status: Phase II M9–M14.4 implemented on Windows x64 (branch
+`refactor/enterprise-reengineering`, latest verified code commit `03cbd8c`,
+M14.4 code complete: 10 atomic commits `cef23df`..`03cbd8c` on top of M14.3
+documentation HEAD `b7286ff`; branch local, not pushed/merged/released; remote
+`Refactor CI` pending push). M14.4 is Done & Verified (complete 14-command local
+quality gate, AGY 20-render real-GPU wgpu headless visual verification, and
+isolated release desktop capture at default and `1280x720` dimensions; live
+interactive exchange WebSocket/REST session pending human execution). Previous
+M14.3 verified code commit `e3a5e85` (11 atomic commits `4bcfecb`..`e3a5e85` on
+top of M14.2L–N documentation HEAD `689c232`) is Done & Verified (local
+14-command quality gate and AGY 11-render real-GPU visual verification).
+Previous M14.2L–N verified code commit
 `86f77ae` (3 atomic commits `d8fa09d`, `5a964fd`, `86f77ae`). Previous M14
 code commit `a16675f` (16 atomic commits `c3bbcd7`..`a16675f`) is Done &
 Verified (automated cross-platform qualification; manual GUI smoke test
@@ -276,7 +280,7 @@ directory under `flowsurface/`.
 
 | Artifact | Format | Contract |
 | --- | --- | --- |
-| `saved-state.json` | JSON `data::State`, `saved_state_version = 1` | Atomic write (temp file + sync + rename), rolling `saved-state.backup.json`, timestamped backups, retention 5, migration and sanitization on load; M14.3 adds backward-compatible `favorite_drawing_tools`, `automatic_update_checks` (default `true`), and `dismissed_update_version` |
+| `saved-state.json` | JSON `data::State`, `saved_state_version = 1` | Atomic write (temp file + sync + rename), rolling `saved-state.backup.json`, timestamped backups, retention 5, migration and sanitization on load; M14.3 adds backward-compatible `favorite_drawing_tools`, `automatic_update_checks` (default `true`), and `dismissed_update_version`; M14.4 adds backward-compatible workspace `market`/`template_source`, pane `market_source`, omitted-when-empty `drawings_by_ticker`, and `auto_save_workspaces`/`restore_last_workspace` (default `true`) with no schema version bump |
 | `*.flowsurface-template.json` | JSON, format `flowsurface-dashboard-template`, version 1 | Limits: 5 MiB, 128 panes, depth 32 |
 | `market_data/cache/market.redb` | redb, schema 3, magic `FSCACHE1` | `TickerStore`-backed cache for bucketed klines/trades/OI/bubbles/GEX history/Derive trades with bincode + CRC32 and semantic validation; corrupt database is quarantined and recreated; single authoritative owner is `flowsurface-cache` |
 | `gex_option_chain_v1.json` | JSON snapshot cache, schema 1 | Debounced background atomic replacement with `(owner_id, epoch)` ownership, epoch-tagged fetches and non-blocking UI invalidation; interrupted replacement preserves the prior valid file; corrupt file is ignored and reported; single authoritative owner is `flowsurface-gex` |
@@ -309,6 +313,14 @@ Cross-crate contracts:
   with `#[serde(default)] = false` and ignored at runtime, and legacy
   `iceberg_detector.enabled: true` migrates to
   `HeatmapIndicator::IcebergDetection` with parameters retained.
+- M14.4 workspace persistence stays backward-compatible at saved-state v1:
+  persisted `Layout` records carry `market` (`exchange::SerTicker`),
+  `template_source` (`WorkspaceTemplateId`), pane `MarketSource`
+  (`Workspace` / `Independent`), and market-scoped Candlestick
+  `drawings_by_ticker` (omitted when empty); `auto_save_workspaces` and
+  `restore_last_workspace` default to `true`; `migrate_legacy_workspace_market_context`
+  infers the workspace market from the most common pane ticker on legacy state
+  and marks mismatched panes `Independent`; no schema version bump is required.
 - `flowsurface-cache` is the single authoritative owner of the `market.redb`
   cache (schema 3 / `FSCACHE1`), `CACHE`, `CACHE_EPOCH` and `CACHE_WORKER`;
   `connector::persistent_cache` is a pure compatibility re-export facade.
@@ -338,6 +350,17 @@ Cross-crate contracts:
 | `Chart::left_rail` drawing rail | `src/chart.rs`, `src/chart/kline/drawing.rs`, `data/src/chart/kline.rs` | Fixed `36px` Obsidian drawing rail for Candlestick charts integrated outside the canvas (`DRAWING_TOOLBAR_WIDTH = 36.0`): non-draggable, non-collapsible, dedicated `3px` scrollbar gutter never covering icons, `DrawingToolCategory` popovers (`Lines & Levels`, `Shapes & Retracements`, `Volume & Range`, `Annotations`), persistent deduplicated `favorite_drawing_tools` (excluding `Select`), and permanently accessible `Select (Esc)`. |
 | Heatmap iceberg indicator | `data/src/chart/indicator.rs`, `src/chart/heatmap.rs`, `src/screen/dashboard.rs`, `src/connector/iceberg.rs` | `HeatmapIndicator::IcebergDetection` is the single source of truth in the Heatmap Indicator Manager and drives `iceberg_detector.enabled` for the existing `IcebergDetectorRegistry` pipeline; legacy `iceberg_detector.enabled: true` migrates retaining parameters, and disabled detection keeps zero detector overhead. |
 | Independent pane switching | `src/screen/dashboard/pane/{view,gex,setup,update}.rs`, `src/screen/dashboard.rs`, `data/src/layout/pane.rs`, `data/src/persistence/migration.rs` | Runtime Linked Pane cross-pane switching, link-group badges, and chain-link controls are removed; the global market selector acts on the focused compatible pane. `StreamIndex`, `TickerStore`, stream deduplication, `PaneKey`, subscription ownership, and workspace persistence are preserved; legacy `LinkGroup`/`link_group` deserializes cleanly and sanitizes to `None`. |
+
+### 1.6 M14.4 workspace components (`03cbd8c`)
+
+| Component | Location | Responsibility |
+| --- | --- | --- |
+| Workspace domain model | `data/src/layout.rs`, `data/src/layout/pane.rs`, `data/src/config/state.rs` | Persisted workspace record (`id`, `name`, `market: Option<SerTicker>`, `template_source: Option<WorkspaceTemplateId>`, `dashboard`) and per-pane `MarketSource::{Workspace, Independent}`; canonical `exchange::Ticker`/`SerTicker` identity preserves exchange, symbol, and Spot/Perp; `WorkspaceTemplateId` keeps template provenance. |
+| Coordinated market switching | `src/screen/dashboard.rs`, `src/app/state.rs` | `Dashboard::switch_workspace_market` and `apply_workspace_market_to_pane` retarget only `MarketSource::Workspace` panes; independent panes stay untouched. GEX panes enter an `unsupported` state without an options source; News derives relevance from the workspace asset only when manual assets are empty; Comparison swaps a target that was already a secondary and deduplicates tickers; Candlestick drawings are stored per ticker in `drawings_by_ticker`; stale kline fetches are rejected by generation/request ID; shared streams stay deduplicated through `StreamIndex`. |
+| Workspace previews | `src/widget/workspace_preview.rs` | `PreviewNode::{Split, Leaf}` projections from persisted panes, presets, live pane grids, or blank starter trees; native canvas rendering only, with no charts, subscriptions, streams, or network access. |
+| Workspace switcher and market switcher | `src/modal/layout_manager.rs`, `src/modal/market_switcher.rs` | Redesigned workspace dropdown (`DROPDOWN_WIDTH = 374.0`) with native previews, search, drag reorder, context menu, and duplicate-with-market picker; global workspace market selector (`DROPDOWN_WIDTH = 420.0`) with ranked search, `All`/`Favorites`/`Perpetuals`/`Spot` filters, venue filter, and keyboard navigation. |
+| Workspace manager and template gallery | `src/screen/settings_page.rs`, `src/screen/dashboard/sidebar.rs` | `WorkspacesTab::Saved` manager with drag reorder, duplicate, duplicate with market, provenance-gated Reset to template, export/delete, and Workspace Preferences (auto-save, startup restore, `Ctrl+1–9`); `WorkspacesTab::Templates` gallery from `WORKSPACE_TEMPLATE_CATALOG`; left-rail `Workspaces` entry opens the manager. |
+| Pane frame and drawing rail polish | `src/screen/dashboard/pane/{view,gex}.rs`, `src/style.rs`, `src/chart/kline/drawing.rs` | `should_paint_pane_selection_outline` limits the selection outline to the focused pane in multi-pane normal mode; one outer `pane_background` frame with transparent `pane_title_bar` and 1px inset `pane_header_shell`/body across pane types; `DrawingRailControlKind` shows a `7 px` lower-right chevron on category controls only on the fixed `36 px` rail (pinned favorites stay chevron-free). |
 
 ## 2. Upstream isolation boundary
 
@@ -435,6 +458,8 @@ paths and scope-adjusted deviations:
 | M14 UI/UX redesign | Hard-coded colors, duplicated local contrast helpers, ad-hoc pane chrome, single heatmap color ramp, classic-only GEX overlay | `src/style/tokens.rs` (`UiTokens`, shared `readable_text_on`), `data/src/config/theme.rs` (FlowDepth Obsidian default theme with `Flowsurface Classic` selectable), `src/layout/presets.rs` (`WorkspacePreset`), `src/screen/shell.rs` (global header and data-health status bar), `src/screen/dashboard/sidebar.rs` (navigation rail), `src/modal/command_palette.rs` (`Ctrl+K` `CommandPalette`), `data/src/chart/heatmap.rs` (`HeatmapColorScheme`) with `widget/chart/heatmap/scene/uniform.rs`/`shaders/heatmap_tex.wgsl` (`params.depth.w`), `data/src/chart/gex/{config,types,zones}.rs` (`GexVisualizationMode`/`GexHeatmapPalette`/`GexHeatmapCellRun`/`build_gex_heatmap_runs`), `src/chart/kline/overlay/gex.rs` (layered GEX Exposure Heatmap renderer, `GexRenderCache`, tooltips), `src/indicators/editors/gex.rs`, `src/ui_verification.rs` (4 headless UI tests); zero new external dependencies, zero `Cargo.lock` / `indicator-engine/` M14 drift, preserved saved-state v1 and internal `flowsurface` identifiers |
 | M14.3 UI hardening and update surfaces | Floating drawing toolbar, linked-pane switching, always-expanded pane headers, per-pane iceberg toggle | `SmartTooltip` + overflow lifecycle; width-measured all-or-nothing pane headers; fixed `36px` Candlestick drawing rail (`Chart::left_rail`) with `DrawingToolCategory` popovers and persistent `favorite_drawing_tools`; `HeatmapIndicator::IcebergDetection` single heatmap toggle; independent pane switching; native GitHub release/tag update checker (`src/update.rs`), Settings → About → Updates, and dismissible update banner; zero new external dependencies |
 
+| M14.4 Workspace domain and UI | Unscoped workspace market, no layout previews, modal workspace switcher, inconsistent pane frames, no drawing category chevrons | `data/src/layout.rs` workspace market/template provenance, pane `MarketSource`, `migrate_legacy_workspace_market_context`; `Dashboard::{switch_workspace_market, apply_workspace_market_to_pane}`; `src/widget/workspace_preview.rs`; `src/modal/{layout_manager,market_switcher}.rs`; `WorkspacesTab::{Saved, Templates}` in `src/screen/settings_page.rs`; pane frame/outline fix and drawing category disclosure chevrons; zero new external dependencies and preserved saved-state v1 |
+
 ### 3.1 Before-and-after LOC (`6ca3a05`)
 
 "Before M12" is the M11.1 (`3d63d7c`) state unless marked as baseline (`931e6bd`).
@@ -463,10 +488,31 @@ M12 lines are at `8932952`; M13 facade lines are at `6ca3a05`.
 | Compatibility | Saved-state v1 tests, `market.redb` schema 3 / `FSCACHE1` validation, template v1 limits, GEX snapshot schema 1, indicator catalog v1 and `.ind` CLI validation; at `a16675f`, `git diff c7fa474..a16675f -- Cargo.lock` is empty (zero M14 drift) and `Cargo.lock` vs `origin/develop` (`af06eb9`) adds only the two local workspace packages with zero external dependency additions, upgrades, or removals; `indicator-engine/`, `data/indicators/sources` and `indicators/sources` are unchanged at `a16675f` with empty M14 diffs vs `c7fa474`; all persistence contracts (including backward-compatible M14 defaults) and compatibility facade import paths are preserved; at M14.3 `e3a5e85`, `git diff 689c232..e3a5e85 -- Cargo.lock indicator-engine/ data/indicators/sources indicators/sources` is empty (0 lines; zero new external dependencies vs `86f77ae`), and the six M14.3 compatibility decisions preserve saved-state v1, `market.redb` schema 3 / `FSCACHE1`, `gex_option_chain_v1.json` schema 1, template v1, and indicator catalog v1; upstream compatibility in [UPSTREAM.md](UPSTREAM.md) |
 | Maintainability | Six-package workspace with compiler-enforced boundaries; cohesive M12 modules (facades plus adjacent submodules for ws, persistent_cache, dashboard, pane, GEX coordinator, fetcher, kline and heatmap), explicit state ownership, shared render contexts and `oi_request_limit`, `KlineIndicator::ALL` catalog contract, M14 tokenized UI modules (`UiTokens`, `readable_text_on`, shell, command palette, workspace presets, GEX Exposure Heatmap); M14.3 `SmartTooltip`, fixed Candlestick drawing rail with categories/favorites, native update checker, `HeatmapIndicator::IcebergDetection` as the single heatmap toggle, and independent pane switching; ADRs 01–18, upstream seam inventory, and `tests/workspace_architecture.rs` invariants |
 | Operability | Logger levels, debug terminal, connectivity state machine, bounded cache worker (`flowsurface-cache`), event-aware WebSocket backpressure, canonical backfill watermarks, native GitHub release/tag update checks (Settings → About → Updates, dismissible banner, browser-only open/download, no automatic install), and independent pane controls |
-| CI | [develop-ci.yml](../../.github/workflows/develop-ci.yml) quality job: fmt, default-features check, all-features check, default-features and all-features clippy/tests/doctests, core and catalog indicator validation; [.github/workflows/refactor-ci.yml](../../.github/workflows/refactor-ci.yml) quality-only cross-platform workflow (Ubuntu, Windows, macOS) configured for `refactor/**`; M14 `Refactor CI` run `52429886641` on `a16675f` passed Linux `ubuntu-latest` (job `162186415149`, 12m03s), Windows `windows-latest` (job `162186415314`, 12m46s), and macOS `macos-15-intel` (job `162186415429`, 18m04s); M13 `Refactor CI` run `52382916696` on `6ca3a05` passed Linux `ubuntu-latest` (job `162037061709`, 8m12s), Windows `windows-latest` (job `162037060907`, 15m03s), and macOS `macos-15-intel` (job `162037059193`, 16m18s; rerun after initial queued job `162027771508` was cancelled before starting); final M12 run `52361919885` passed Linux, macOS, and Windows on `8932952`; M14.3 `e3a5e85` is verified by the local 14-command quality gate and AGY 11-render real-GPU wgpu headless visual verification only, with the branch local and remote `Refactor CI` pending push; release procedure in [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) |
+| CI | [develop-ci.yml](../../.github/workflows/develop-ci.yml) quality job: fmt, default-features check, all-features check, default-features and all-features clippy/tests/doctests, core and catalog indicator validation; [.github/workflows/refactor-ci.yml](../../.github/workflows/refactor-ci.yml) quality-only cross-platform workflow (Ubuntu, Windows, macOS) configured for `refactor/**`; M14 `Refactor CI` run `52429886641` on `a16675f` passed Linux `ubuntu-latest` (job `162186415149`, 12m03s), Windows `windows-latest` (job `162186415314`, 12m46s), and macOS `macos-15-intel` (job `162186415429`, 18m04s); M13 `Refactor CI` run `52382916696` on `6ca3a05` passed Linux `ubuntu-latest` (job `162037061709`, 8m12s), Windows `windows-latest` (job `162037060907`, 15m03s), and macOS `macos-15-intel` (job `162037059193`, 16m18s; rerun after initial queued job `162027771508` was cancelled before starting); final M12 run `52361919885` passed Linux, macOS, and Windows on `8932952`; M14.4 `03cbd8c` is verified by the local 14-command quality gate, AGY 20-render real-GPU wgpu headless visual verification, and isolated release desktop capture, with the branch local and remote `Refactor CI` pending push; M14.3 `e3a5e85` is verified by the local 14-command quality gate and AGY 11-render real-GPU wgpu headless visual verification only, with the branch local and remote `Refactor CI` pending push; release procedure in [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) |
 
 ### 3.3 Known limitations
 
+- M14.4 is complete and verified on Windows x64 at `03cbd8c` (10 commits
+  `cef23df`..`03cbd8c`): workspace domain model with canonical market context
+  and per-pane `MarketSource`, coordinated workspace market switching, native
+  workspace previews, redesigned workspace switcher and global market switcher,
+  dedicated template gallery and workspace manager, pane frame/outline fix,
+  drawing category disclosure chevrons, legacy market-context migration, and the
+  opt-in `render_m14_4_visual_snapshots` suite (20 real-GPU snapshots). The
+  complete 14-command local quality gate passed (Windows x64, `rustc 1.95.0`,
+  `RUSTFLAGS="-D warnings"`, `--locked`: fmt/check/clippy default and
+  `--all-features` zero warnings; 915 passed, 0 failed, 17 ignored default;
+  894 passed, 0 failed, 16 ignored `--all-features`; 6 doctests; 9/9 core +
+  27/27 catalog indicators; standalone `flowsurface-cache` 32/32,
+  `flowsurface-gex` 47/47, `workspace_architecture` 3/3). AGY inspected 20
+  real-GPU wgpu headless renders (`1280x720`, `1920x1080`, `2560x1440`; 100%,
+  125%, 150% scaling; Obsidian, Light, TokyoNight themes) and the blocking
+  `column_drag` zero-width defect was fixed in `03cbd8c` with
+  `DROPDOWN_WIDTH = 374.0`. The release desktop executable (`cargo build
+  --release --locked`) launched with isolated `FLOWSURFACE_DATA_PATH` and was
+  captured cleanly at default and `1280x720` window dimensions. Remote
+  `Refactor CI` is pending push; a live interactive exchange WebSocket/REST
+  session remains pending. Saved-state v1 is preserved with no schema bump.
 - Phase II M9–M14.3 is implemented on Windows x64. M14.3 is Done & Verified at
   `e3a5e85` (11 atomic commits `4bcfecb`..`e3a5e85` on top of M14.2L–N
   documentation HEAD `689c232`): complete 14-command local Windows quality gate

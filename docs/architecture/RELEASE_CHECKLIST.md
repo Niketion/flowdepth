@@ -1,34 +1,47 @@
 # Release Qualification Checklist and Operational Runbook
 
-Status: M14.3 Interaction Simplification, Drawing Tools & Update System release
+Status: M14.4 Workspace Domain Model, Coordinated Market Switching, and Workspace Management release
 pack for branch `refactor/enterprise-reengineering` at latest verified code
-commit `e3a5e85` (M14.3: 11 atomic commits `4bcfecb`..`e3a5e85` on top of
-M14.2L–N documentation HEAD `689c232`; branch local, not pushed/merged/released;
-remote `Refactor CI` pending push; previous M14.2L–N verified code commit
+commit `03cbd8c` (M14.4: 10 atomic commits `cef23df`..`03cbd8c` on top of
+M14.3 documentation HEAD `b7286ff`; branch local, not pushed/merged/released;
+remote `Refactor CI` pending push; previous M14.3 verified code commit
+`e3a5e85`; previous M14.2L–N verified code commit
 `86f77ae`; previous M14.2 code commit `34edd05`; previous M14.1 code commit
 `1ef9d40`; M14 baseline code commit `a16675f`).
-M14.3 is Done & Verified (complete local 14-command quality gate and AGY
-11-render real-GPU wgpu headless visual verification; cross-platform
-`Refactor CI` pending push because the branch remains local pending explicit
-push authorization). Interactive manual GUI smoke testing and live
-GitHub/exchange API runtime verification remain pending explicit human execution
-per `AGENTS.md` (the desktop GUI was not launched). Local qualification
-platform: Windows x64, `rustc 1.95.0`; local 14-command gate on `e3a5e85` with
+M14.4 is Done & Verified (complete local 14-command quality gate, AGY
+20-render real-GPU wgpu headless visual verification, and isolated release
+desktop capture; cross-platform `Refactor CI` pending push because the branch
+remains local pending explicit push authorization). A live interactive
+mouse/keyboard session against live exchange WebSocket/REST endpoints remains
+pending explicit human execution. Local qualification platform: Windows x64,
+`rustc 1.95.0`; local 14-command gate on `03cbd8c` with
 `RUSTFLAGS="-D warnings"` and `--locked`: fmt/check/clippy passed default and
-`--all-features` with zero warnings; 851 default passed / 0 failed / 16 ignored
-(+44 vs `86f77ae`'s 807); 830 all-features passed / 0 failed / 15 ignored (+44
-vs `86f77ae`'s 786); 6 doctests; 9/9 core + 27/27 catalog indicator sources;
-standalone `flowsurface-cache` 32/32, `flowsurface-gex` 47/47, and
+`--all-features` with zero warnings; 915 default passed / 0 failed / 17 ignored
+(`448 bin + 3 workspace_architecture + 32 flowsurface-cache + 184+15
+flowsurface-data + 105+11 flowsurface-exchange + 47 flowsurface-gex + 65+5
+flowsurface-indicator-engine`); 894 all-features passed / 0 failed / 16 ignored
+(`448 bin + 3 workspace_architecture + 32 flowsurface-cache + 184+15
+flowsurface-data + 84+11 flowsurface-exchange + 47 flowsurface-gex + 65+5
+flowsurface-indicator-engine`); 6 doctests; 9/9 core + 27/27 catalog indicator
+sources; standalone `flowsurface-cache` 32/32, `flowsurface-gex` 47/47, and
 `workspace_architecture` 3/3 tests.
-`git diff 689c232..e3a5e85 -- Cargo.lock indicator-engine/
-data/indicators/sources indicators/sources` is empty (0 lines; zero new external
-dependencies); saved-state v1, `market.redb` schema 3, and
-`gex_option_chain_v1.json` schema 1 are preserved. AGY automated real-GPU wgpu
-headless visual verification on Windows 11 Pro x64 / NVIDIA GeForce RTX 5070
-passed 11 renders in `render_m14_3_visual_snapshots` using deterministic
-fixtures; these are automated real-GPU wgpu headless renders against
-deterministic fixtures, distinct from interactive manual GUI smoke testing and
-live GitHub/exchange API runtime verification. Previous M14.2L–N was qualified
+`git diff b7286ff..HEAD -- Cargo.lock indicator-engine/ data/indicators/sources/
+indicators/sources/` is empty (unchanged); saved-state v1 is preserved with no
+schema version bump, and `market.redb` schema 3 / `FSCACHE1`,
+`gex_option_chain_v1.json` schema 1, template v1, and indicator catalog v1 are
+preserved. AGY inspected 20 real-GPU wgpu headless renders in
+`render_m14_4_visual_snapshots` (`1280x720`, `1920x1080`, `2560x1440`; 100%,
+125%, 150% scaling; Obsidian, Light, TokyoNight themes) and caught the blocking
+`column_drag` zero-width defect, resolved in `03cbd8c` with
+`DROPDOWN_WIDTH = 374.0`. The release desktop executable (`cargo build
+--release --locked`) launched with an isolated `FLOWSURFACE_DATA_PATH` and was
+captured cleanly at default and `1280x720` window dimensions. Previous M14.3
+was qualified at `e3a5e85` (11 atomic commits `4bcfecb`..`e3a5e85`; local
+14-command gate 851 default / 830 all-features, 0 failed; 6 doctests; 9/9 core
++ 27/27 catalog indicators; standalone `flowsurface-cache` 32/32,
+`flowsurface-gex` 47/47, `workspace_architecture` 3/3; 11 renders in
+`render_m14_3_visual_snapshots`; saved-state v1, `market.redb` schema 3, and
+`gex_option_chain_v1.json` schema 1 preserved). Previous M14.2L–N was qualified
 at `86f77ae` (3 atomic commits `d8fa09d`..`86f77ae` on top of M14.2 documentation
 HEAD `2b99716`; local gate 807 default / 786 all-features / 6 doctests / 9+27
 indicators; 31 renders; remote CI pending push); previous M14.2 was qualified at
@@ -38,6 +51,22 @@ qualified at `1ef9d40` (771 default / 750 all-features); M14 was qualified at
 M13 was qualified at `6ca3a05` (`Refactor CI` run `52382916696` passed Linux,
 Windows, and macOS); M12 was qualified at `8932952` (final `Refactor CI` run
 `52361919885` passed Linux, macOS, and Windows).
+
+M14.4 workspace domain model, coordinated market switching, workspace previews,
+switcher, template gallery, workspace manager, pane frame fix, and drawing
+category chevrons are complete and verified on branch
+`refactor/enterprise-reengineering` at `03cbd8c` (10 commits
+`cef23df`..`03cbd8c`; branch local, not pushed/merged/released). The complete
+14-command local quality gate (fmt/check/clippy default and `--all-features`
+zero warnings; 915 default / 894 all-features passed, 0 failed; 6 doctests;
+9/9 core + 27/27 catalog indicators; standalone `flowsurface-cache` 32/32,
+`flowsurface-gex` 47/47, `workspace_architecture` 3/3), AGY 20-render real-GPU
+wgpu headless visual inspection in `render_m14_4_visual_snapshots`, and the
+isolated release desktop capture (`cargo build --release --locked` with
+isolated `FLOWSURFACE_DATA_PATH` at default and `1280x720` dimensions) passed
+on `03cbd8c`. Remote `Refactor CI` is pending push; a live interactive
+mouse/keyboard session against live exchange WebSocket/REST endpoints remains
+pending.
 
 Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md),
 [UI_DESIGN_SYSTEM.md](UI_DESIGN_SYSTEM.md), [UPSTREAM.md](UPSTREAM.md),
@@ -55,50 +84,51 @@ Related documents: [ARCHITECTURE.md](ARCHITECTURE.md), [ADR.md](ADR.md),
 - [x] Zero warnings on the M14.3 local quality gate at `e3a5e85`; prior `#[allow(...)]` cleanup history: zero targeted `#[allow(...)]` regressions in `86f77ae`; M12J1 audited and cleaned stale allows, M13D narrowed cache/GEX public APIs and removed dead `quantwheel_expiry_filter`, M14I-2 resolved workspace Clippy lints with zero new `#[allow(...)]`, M14.1 fixed `clippy::unnecessary_find_map` in `src/ui_verification.rs`, M14.2H removed 5 dead legacy `style::button` helpers instead of adding `#[allow(dead_code)]`, M14.2L fixed `clippy::clone_on_copy` on `Seed`, and M14.2L–N introduced zero new `#[allow(...)]`.
 - [x] `.github/workflows/develop-ci.yml` `quality` job hardened in `4ce0429` with default-features Clippy, tests, and doctests alongside the existing all-features steps, so PRs targeting `develop` run all bounded WebSocket tests.
 
+- [x] M14.4 complete 14-command local quality gate on `03cbd8c`: fmt/check/clippy default and `--all-features` with `RUSTFLAGS="-D warnings"` and `--locked` passed with zero warnings; 915 passed, 0 failed, 17 ignored default; 894 passed, 0 failed, 16 ignored all-features; 6 doctests; 9/9 core + 27/27 catalog indicator sources; standalone `flowsurface-cache` 32/32, `flowsurface-gex` 47/47, `workspace_architecture` 3/3 (Windows x64; details in section 1.2).
+
 ### 1.2 Complete 14-command workspace quality gate
 
-Verified locally on `e3a5e85` (Windows x64, `rustc 1.95.0`) with
+Verified locally at M14.4 `03cbd8c` (Windows x64, `rustc 1.95.0`) with
 `RUSTFLAGS="-D warnings"` and `--locked` as used by CI:
 
 | # | Command | Result |
 | ---: | --- | --- |
-| 1 | `cargo fmt --all -- --check` | Passed |
-| 2 | `cargo check --workspace --all-targets --locked` | Passed |
-| 3 | `cargo check --workspace --all-targets --all-features --locked` | Passed |
-| 4 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Passed |
-| 5 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | Passed |
-| 6 | `cargo test --workspace --all-targets --locked` | 851 passed, 0 failed, 16 ignored (+44 vs `86f77ae`'s 807: 391 bin + 3 `workspace_architecture` + 32 `flowsurface-cache` + 177+15 `flowsurface-data` + 105+11 `flowsurface-exchange` + 47 `flowsurface-gex` + 65+5 `flowsurface-indicator-engine`) |
-| 7 | `cargo test --workspace --all-targets --all-features --locked` | 830 passed, 0 failed, 15 ignored (+44 vs `86f77ae`'s 786: 391 bin + 3 `workspace_architecture` + 32 `flowsurface-cache` + 177+15 `flowsurface-data` + 84+11 `flowsurface-exchange` + 47 `flowsurface-gex` + 65+5 `flowsurface-indicator-engine`) |
-| 8 | `cargo test --workspace --doc --locked` | 6 passed, 0 failed |
-| 9 | `cargo test --workspace --doc --all-features --locked` | 6 passed, 0 failed |
-| 10 | `cargo run --locked -p flowsurface-indicator-engine --bin flowsurface-indicator -- test data/indicators/sources --namespace core` | 9/9 passed |
-| 11 | `cargo run --locked -p flowsurface-indicator-engine --bin flowsurface-indicator -- test indicators/sources --namespace catalog` | 27/27 passed |
-| 12 | `cargo check/clippy/test -p flowsurface-cache --locked` | 32 passed, 0 failed, 0 ignored |
-| 13 | `cargo check/clippy/test -p flowsurface-gex --locked` | 47 passed, 0 failed, 0 ignored |
-| 14 | `cargo test --test workspace_architecture --locked` | 3/3 passed |
+| 1 | `cargo fmt --all -- --check` | PASS |
+| 2 | `cargo check --workspace --all-targets --locked` | PASS |
+| 3 | `cargo check --workspace --all-targets --all-features --locked` | PASS |
+| 4 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | PASS |
+| 5 | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` | PASS |
+| 6 | `cargo test --workspace --all-targets --locked` | 915 passed, 0 failed, 17 ignored (`448 bin + 3 workspace_architecture + 32 flowsurface-cache + 184+15 flowsurface-data + 105+11 flowsurface-exchange + 47 flowsurface-gex + 65+5 flowsurface-indicator-engine`) |
+| 7 | `cargo test --workspace --all-targets --all-features --locked` | 894 passed, 0 failed, 16 ignored (`448 bin + 3 workspace_architecture + 32 flowsurface-cache + 184+15 flowsurface-data + 84+11 flowsurface-exchange + 47 flowsurface-gex + 65+5 flowsurface-indicator-engine`) |
+| 8 | `cargo test --workspace --doc --locked` | 6 passed, 0 failed, 0 ignored |
+| 9 | `cargo test --test workspace_architecture --locked` | 3 passed, 0 failed |
+| 10 | `cargo test -p flowsurface-cache --all-targets --locked` | 32 passed, 0 failed |
+| 11 | `cargo test -p flowsurface-gex --all-targets --locked` | 47 passed, 0 failed |
+| 12 | `flowsurface-indicator test data/indicators/sources --namespace core` | 9/9 passed |
+| 13 | `flowsurface-indicator test indicators/sources --namespace catalog` | 27/27 passed |
+| 14 | `git diff b7286ff..HEAD -- Cargo.lock indicator-engine/ data/indicators/sources/ indicators/sources/` | Empty (unchanged) |
 
 #### Test breakdown
 
 | Configuration | Result |
 | --- | --- |
-| Default features (`--all-targets --locked`) | **851 passed, 0 failed, 16 ignored** (+44 vs `86f77ae`'s 807) |
-| All features (`--all-targets --all-features --locked`) | **830 passed, 0 failed, 15 ignored** (+44 vs `86f77ae`'s 786) |
-| Doctests (default and `--all-features`) | **6 passed, 0 failed** each |
+| Default features (`--all-targets --locked`) | **915 passed, 0 failed, 17 ignored** |
+| All features (`--all-targets --all-features --locked`) | **894 passed, 0 failed, 16 ignored** |
+| Doctests (`--workspace --doc --locked`) | **6 passed, 0 failed, 0 ignored** |
 | Indicator engine sources | **9/9 core + 27/27 catalog passed** |
-| Standalone `flowsurface-cache` (`cargo check/clippy/test -p flowsurface-cache --locked`) | **32 passed, 0 failed, 0 ignored** |
-| Standalone `flowsurface-gex` (`cargo check/clippy/test -p flowsurface-gex --locked`) | **47 passed, 0 failed, 0 ignored** |
-| Root architecture tests (`cargo test --test workspace_architecture --locked`; clippy default and `--all-features`) | **3/3 passed** |
+| Standalone `flowsurface-cache` (`--all-targets --locked`) | **32 passed, 0 failed** |
+| Standalone `flowsurface-gex` (`--all-targets --locked`) | **47 passed, 0 failed** |
+| Root architecture tests (`--test workspace_architecture --locked`) | **3 passed, 0 failed** |
 
-Default breakdown: 391 bin + 3 `workspace_architecture` + 32 `flowsurface-cache` +
-177+15 `flowsurface-data` + 105+11 `flowsurface-exchange` + 47 `flowsurface-gex` +
-65+5 `flowsurface-indicator-engine`. All-features breakdown: 391 bin + 3
-`workspace_architecture` + 32 `flowsurface-cache` + 177+15 `flowsurface-data` +
+Default breakdown: 448 bin + 3 `workspace_architecture` + 32 `flowsurface-cache` +
+184+15 `flowsurface-data` + 105+11 `flowsurface-exchange` + 47 `flowsurface-gex` +
+65+5 `flowsurface-indicator-engine`. All-features breakdown: 448 bin + 3
+`workspace_architecture` + 32 `flowsurface-cache` + 184+15 `flowsurface-data` +
 84+11 `flowsurface-exchange` + 47 `flowsurface-gex` + 65+5
 `flowsurface-indicator-engine`.
 
-Doctests: 6 passed, 0 failed under both default features and `--all-features`.
-
-Indicator engine sources: 9/9 core and 27/27 catalog passed.
+Doctests: 6 passed, 0 failed, 0 ignored. Indicator engine sources: 9/9 core
+and 27/27 catalog passed.
 
 #### Ignored and opt-in tests
 
@@ -106,8 +136,8 @@ These tests are excluded from the default 14-command gate and were not counted
 in the pass totals above (the standalone `flowsurface-cache` and
 `flowsurface-gex` runs report 0 ignored tests):
 
-- GPU/live/opt-in tests in `flowsurface` (12 ignored in both runs: 9 pre-existing
-  plus the M14.1, M14.2, and M14.3 opt-in GPU headless snapshot tests):
+- GPU/live/opt-in tests in `flowsurface` (13 ignored in both runs: 9 pre-existing
+  plus the M14.1, M14.2, M14.3, and M14.4 opt-in GPU headless snapshot tests):
   - `chart::news::live_news_sources`
   - `chart::news::reaction::live_market_reaction`
   - `chart::news::preview::render_news_tracker_preview`
@@ -120,6 +150,7 @@ in the pass totals above (the standalone `flowsurface-cache` and
   - `ui_verification::render_m14_1_visual_qualification_snapshots` (opt-in GPU headless visual qualification; requires GPU rendering and `FLOWSURFACE_VISUAL_OUT`)
   - `ui_verification::render_m14_2_visual_snapshots` (opt-in GPU headless visual verification for M14.2; requires GPU rendering and `FLOWSURFACE_VISUAL_OUT`)
   - `ui_verification::render_m14_3_visual_snapshots` (opt-in GPU headless visual verification for M14.3; requires GPU rendering and `FLOWSURFACE_VISUAL_OUT`; the 12th ignored test in the `flowsurface` bin)
+  - `ui_verification::render_m14_4_visual_snapshots` (opt-in GPU headless visual verification for M14.4; requires GPU rendering and `FLOWSURFACE_VISUAL_OUT`; 20 deterministic snapshots)
 - `flowsurface-exchange` (2 ignored with default features / 1 ignored with
   `--all-features`):
   - `options::deribit::sol_live_chain_contains_only_sol_options` (live Deribit API)
@@ -136,6 +167,7 @@ cargo test --release -p flowsurface-exchange --locked ws_backpressure_replay_ben
 cargo test --bin flowsurface --locked render_m14_1_visual_qualification_snapshots -- --ignored
 cargo test --bin flowsurface --locked render_m14_2_visual_snapshots -- --ignored
 cargo test --bin flowsurface --locked render_m14_3_visual_snapshots -- --ignored
+cargo test --bin flowsurface --locked render_m14_4_visual_snapshots -- --ignored
 ```
 
 #### Not yet executed
@@ -144,8 +176,9 @@ cargo test --bin flowsurface --locked render_m14_3_visual_snapshots -- --ignored
   (job `162186415149`, 12m03s) passed; Windows `windows-latest` (job
   `162186415314`, 12m46s) passed; macOS `macos-15-intel` (job `162186415429`,
   18m04s) passed.
-- [ ] M14.3 remote `Refactor CI` has not yet been pushed; the branch remains
-  local pending explicit push authorization (M14.2L–N commits `d8fa09d`..`86f77ae`,
+- [ ] M14.4 remote `Refactor CI` has not yet been pushed; the branch remains
+  local pending explicit push authorization (M14.4 commits `cef23df`..`03cbd8c`,
+  M14.3 commits `4bcfecb`..`e3a5e85`, M14.2L–N commits `d8fa09d`..`86f77ae`,
   M14.2 commits `bafffdf`..`34edd05`, and M14.1 commits also remain local).
 - [ ] Interactive manual GUI smoke tests and live GitHub/exchange API runtime verification still require human execution (not launched per `AGENTS.md`; automated real-GPU wgpu headless visual verification is recorded in section 1.3):
   - M14.3: responsive pane headers and `...` overflow menu, fixed `36px` Candlestick drawing rail with category popovers and persistent favorites, Settings → Workspaces & Layouts action rows, Heatmap Indicator Manager with Iceberg Detection, Settings → About → Updates, and downloadable/source-tag-only update banners.
@@ -164,7 +197,7 @@ cargo test --bin flowsurface --locked render_m14_3_visual_snapshots -- --ignored
   verified by Linux `ubuntu-latest` and macOS `macos-15-intel` on `a16675f`
   (`Refactor CI` run `52429886641`) and by previous Linux/macOS runs.
 
-### 1.3 Visual qualification evidence (M14.1, M14.2, and M14.3)
+### 1.3 Visual qualification evidence (M14.1, M14.2, M14.3, and M14.4)
 
 Real GPU rendering evidence was collected on Windows 11 Pro x64 with an NVIDIA
 GeForce RTX 5070 and isolated `FLOWSURFACE_DATA_PATH`:
@@ -212,19 +245,20 @@ GeForce RTX 5070 and isolated `FLOWSURFACE_DATA_PATH`:
   `m14_3_settings_about_updates_1280x720.png`,
   `m14_3_update_banner_downloadable_1280x720.png`, and
   `m14_3_update_banner_source_tag_1280x720.png`.
-- **Honesty statement (automated rendering vs manual testing):** The M14.3
-  11 renders (and the M14.2L–N 31 renders) are automated real-GPU wgpu headless
-  visual verification against deterministic fixtures. They are not interactive
-  manual GUI smoke testing and not live GitHub/exchange API runtime
-  verification. Interactive manual GUI smoke testing and live GitHub/exchange
-  API runtime verification remain pending explicit human execution; the desktop
-  GUI was not launched per `AGENTS.md`.
+- **M14.4 automated snapshot suite and isolated release desktop verification (`03cbd8c`):** AGY inspected **20 real-GPU wgpu headless renders** in `render_m14_4_visual_snapshots` (`cargo test --bin flowsurface --locked render_m14_4_visual_snapshots -- --ignored`) at `1280x720`, `1920x1080`, and `2560x1440`, 100%/125%/150% scaling, and Obsidian/Light/TokyoNight themes, covering the workspace switcher (multi previews, context menu, duplicate-with-market), template gallery, workspace manager, market switcher dropdown/filtered/`125%` DPI, selected workspace panes (BTC candlestick, ETH with independent BTC), pane market source settings, unsupported GEX market state, selected non-chart pane frame, fullscreen candlestick, drawing toolbar category menu/favorites, and `2560×1440` Full Workspace. Visual inspection caught the blocking `column_drag` zero-width defect, resolved in `03cbd8c` along with `DROPDOWN_WIDTH = 374.0`. The release desktop executable (`cargo build --release --locked`) was launched with an isolated `FLOWSURFACE_DATA_PATH` and captured cleanly at default and `1280x720` window dimensions. Automated wgpu headless renders and the isolated desktop capture remain distinct from a live interactive mouse/keyboard session and live exchange API checks.
+- **Honesty statement (automated rendering vs manual testing):** The M14.4
+  20 renders, M14.3 11 renders, and M14.2L–N 31 renders are automated real-GPU
+  wgpu headless visual verification against deterministic fixtures. The M14.4
+  release desktop capture used an isolated `FLOWSURFACE_DATA_PATH` and did not
+  exercise live exchange endpoints. These checks are not a live interactive
+  mouse/keyboard session and not live GitHub/exchange API runtime verification,
+  which remain pending explicit human execution.
 - **Limits:** M14.1 live desktop captures were taken on 1920×1080 physical
   displays (`1920×1032` work area and `1280×720` resized); `2560×1440`,
   `3840×2160`, `125%`, and `150%` DPI were verified through real `wgpu` headless
-  GPU rendering. Cross-platform remote `Refactor CI` for M14.3 at `e3a5e85`
-  (and M14.2L–N at `86f77ae`) is pending push; the branch remains local (not
-  pushed/merged/released).
+  GPU rendering. Cross-platform remote `Refactor CI` for M14.4 at `03cbd8c`,
+  M14.3 at `e3a5e85` (and M14.2L–N at `86f77ae`) is pending push; the branch
+  remains local (not pushed/merged/released).
 
 ### 1.4 Compatibility and invariants
 
@@ -232,11 +266,12 @@ GeForce RTX 5070 and isolated `FLOWSURFACE_DATA_PATH`:
 | --- | --- |
 | M14.3 invariants at `e3a5e85` | `git diff 689c232..e3a5e85 -- Cargo.lock indicator-engine/ data/indicators/sources indicators/sources` is empty (0 lines; zero new external dependencies); saved-state v1, `market.redb` schema 3, and `gex_option_chain_v1.json` schema 1 preserved |
 | M14.3 compatibility decisions | (1) Legacy linked-pane metadata: `LinkGroup`/`link_group` deserializes cleanly and sanitizes to `None`; GEX `liquidity_reference_follow_link_group` is retained with `#[serde(default)] = false` and ignored at runtime. (2) Iceberg configuration migration: legacy `iceberg_detector.enabled: true` migrates to `HeatmapIndicator::IcebergDetection` retaining parameters; single source of truth. (3) Drawing-toolbar state migration: floating/collapsible toolbar state is removed cleanly; existing drawings serialization is 100% preserved. (4) Persistent drawing favorites: `favorite_drawing_tools` uses `#[serde(default)]`, is deduplicated, and excludes `Select`. (5) Default-enabled update checking: `automatic_update_checks` defaults to `true` for new and legacy saved states; `dismissed_update_version` is persisted; never auto-downloads/installs. (6) Release and tag version-comparison rules: SemVer 2.0 + `develop-<7-char-sha>` channel rules, draft filtering, `SourceTagOnly` fallback never claiming a binary download, and `CannotCompare` for untagged/feature builds |
+| M14.4 invariants at `03cbd8c` | Saved-state v1 preserved with **no schema version bump** (`CURRENT_SAVED_STATE_VERSION = 1`); new fields are backward-compatible: workspace `market` (`exchange::SerTicker`) and `template_source` (`WorkspaceTemplateId`) omitted when absent, pane `MarketSource` defaults to `Workspace`, Candlestick `drawings_by_ticker` omitted when empty, `auto_save_workspaces` and `restore_last_workspace` default `true`; `migrate_legacy_workspace_market_context` infers the workspace market from the most common pane ticker and marks mismatched panes `Independent`; linked panes stay removed; `market.redb` schema 3 / `FSCACHE1`, `gex_option_chain_v1.json` schema 1, template v1, and indicator catalog v1 preserved; `Cargo.lock`, `indicator-engine/`, and indicator sources unchanged (`git diff b7286ff..HEAD -- Cargo.lock indicator-engine/ data/indicators/sources/ indicators/sources/` is empty) |
 | M14.2L–N invariants at `86f77ae` | `git diff 2b99716..86f77ae -- Cargo.lock indicator-engine/ data/indicators/sources indicators/sources` is empty (0 bytes); saved-state v1, `market.redb` schema 3, and `gex_option_chain_v1.json` schema 1 preserved; Settings Page state (including `focused_theme_index`) is never serialized into `saved-state.json` |
 | `Cargo.lock` vs `origin/develop` (`af06eb9`) | At `86f77ae`, `git diff origin/develop..86f77ae -- Cargo.lock` adds only the two new local workspace packages (`flowsurface-cache`, `flowsurface-gex`) and updates the `flowsurface` dependency list; zero external dependencies were added, upgraded, or removed; `git diff 2b99716..86f77ae -- Cargo.lock` is empty (zero M14.2L–N drift) |
 | `indicator-engine/` vs `origin/develop` (`af06eb9`) | `git diff origin/develop..86f77ae -- indicator-engine/` is empty; `git diff 2b99716..86f77ae -- indicator-engine/` is empty (zero M14.2L–N drift) |
 | `data/indicators/sources` and `indicators/sources` vs `origin/develop` (`af06eb9`) | Both paths are unchanged at `86f77ae` and their M14.2L–N diffs vs `2b99716` are empty |
-| Workspace dependency boundaries | `cargo test --test workspace_architecture --locked` 3/3 passed on `e3a5e85` (and previously on `86f77ae`); `flowsurface-cache` and `flowsurface-gex` have no direct GUI/rendering dependencies, do not depend on `flowsurface`, and inherit a transitive `iced_core` dependency through `flowsurface-data`; compatibility facades are pure re-exports; internal crate modules/singletons are private; cache `default` features exclude `test-support` |
+| Workspace dependency boundaries | `cargo test --test workspace_architecture --locked` 3/3 passed on `03cbd8c` (and previously on `e3a5e85` and `86f77ae`); `flowsurface-cache` and `flowsurface-gex` have no direct GUI/rendering dependencies, do not depend on `flowsurface`, and inherit a transitive `iced_core` dependency through `flowsurface-data`; compatibility facades are pure re-exports; internal crate modules/singletons are private; cache `default` features exclude `test-support` |
 | Saved state | `saved-state.json` v1 preserved; M14 additions are backward-compatible (legacy GEX configs default to `GexVisualizationMode::Classic`, heatmap configs default to `HeatmapColorScheme::ThemeSemantic`, legacy `"flowsurface"` theme deserializes to `FlowDepth Obsidian` with `"Flowsurface Classic"` preserved as a selectable preset, and `VisualConfig::Kline(Box<kline::Config>)` is JSON-identical); legacy `"custom_theme"` and/or `"selected_theme"` payloads (`"custom"`, `{"name": "custom"}`, or `{"name": "custom", "palette": ...}` including partial/unknown palette fields) deserialize cleanly via `StateLoadOutcome::Loaded` to `FlowDepth Obsidian` while preserving unrelated settings and saved layouts; M14.2 Settings Page state (`SettingsPageState`, including `focused_theme_index`) is never serialized into `saved-state.json`; M14.3 saved-state additions are backward-compatible: `favorite_drawing_tools` (`#[serde(default)]`, deduplicated, `Select` excluded), `automatic_update_checks` (default `true` for new and legacy saved states), and `dismissed_update_version`; legacy linked-pane/iceberg/toolbar state migrates cleanly per the M14.3 compatibility decisions row |
 | Market cache | `market.redb` schema 3 / `FSCACHE1` preserved |
 | GEX snapshot cache | `gex_option_chain_v1.json` schema 1 preserved |
@@ -274,11 +309,28 @@ GeForce RTX 5070 and isolated `FLOWSURFACE_DATA_PATH`:
 - [ ] Decide whether to remove or archive the root `TODO.md` before the final PR.
 - [x] Local 14-command workspace quality gate, compatibility invariants, visual
   verification evidence, and release checklist/runbook are complete for
+  `03cbd8c`; M14.4 is Done & Verified (local quality gate and real GPU visual
+  verification complete; remote CI pending push).
+- [x] Local 14-command workspace quality gate, compatibility invariants, visual
+  verification evidence, and release checklist/runbook are complete for
   `e3a5e85`; M14.3 is Done & Verified (local quality gate and real GPU visual
   verification complete; remote CI pending push).
 - [x] Previous M14.2L–N local 14-command gate, compatibility invariants, visual
   verification evidence, and release checklist/runbook were complete for
   `86f77ae` (remote CI pending push).
+
+- [x] M14.4 complete 14-command local quality gate, 20-render real-GPU wgpu
+  headless visual qualification, and isolated release desktop capture passed
+  on `03cbd8c`.
+- [ ] M14.4 commits `cef23df`..`03cbd8c` are local and unpushed; remote
+  `Refactor CI` is pending explicit push authorization.
+- [ ] M14.4 manual checks remain pending human execution as a live interactive
+  mouse/keyboard session against live exchange WebSocket/REST endpoints:
+  workspace switcher and market switcher keyboard behavior, drag reorder in the
+  switcher and Workspace Manager, duplicate-with-market, reset-to-template
+  provenance gating, `Ctrl+1–9` workspace switching, workspace auto-save/startup
+  restore, and live market switching across workspace-following and independent
+  panes.
 
 ## 2. Operational Runbook
 
@@ -583,3 +635,24 @@ Baseline: M14.2L–N documentation HEAD `689c232`; verified code `e3a5e85` with 
 | M14.3 local qualification | Verified code `e3a5e85` | — | Verified | Complete 14-command Windows gate (Windows x64, `rustc 1.95.0`, `RUSTFLAGS="-D warnings"`, `--locked`): fmt/check/clippy passed default and `--all-features` (zero warnings); **851 passed / 0 failed / 16 ignored** default (+44 vs `86f77ae`'s 807; `391 bin + 3 workspace_architecture + 32 flowsurface-cache + 177+15 flowsurface-data + 105+11 flowsurface-exchange + 47 flowsurface-gex + 65+5 flowsurface-indicator-engine`); **830 passed / 0 failed / 15 ignored** all-features (+44 vs `86f77ae`'s 786; `391 bin + 3 workspace_architecture + 32 flowsurface-cache + 177+15 flowsurface-data + 84+11 flowsurface-exchange + 47 flowsurface-gex + 65+5 flowsurface-indicator-engine`); doctests 6 passed / 0 failed each (`3 flowsurface_data + 3 flowsurface_exchange`); 9/9 core + 27/27 catalog indicator sources; standalone `flowsurface-cache` 32/32, `flowsurface-gex` 47/47, `workspace_architecture` 3/3 |
 | M14.3 compatibility invariants | `e3a5e85` vs `689c232` | — | Verified | `git diff 689c232..e3a5e85 -- Cargo.lock indicator-engine/ data/indicators/sources indicators/sources` empty (0 lines; zero new external dependencies); saved-state v1, `market.redb` schema 3 / `FSCACHE1`, `gex_option_chain_v1.json` schema 1 preserved; all 6 M14.3 compatibility decisions recorded in Section 1.4 (legacy linked-pane metadata -> `None` with GEX `liquidity_reference_follow_link_group` default `false` and ignored; iceberg enabled migration to `HeatmapIndicator::IcebergDetection`; floating toolbar state removal with drawings preserved; `favorite_drawing_tools` deduplicated and excluding `Select`; `automatic_update_checks` default `true` and `dismissed_update_version` persisted; SemVer + `develop-<7-char-sha>` release/tag rules with `SourceTagOnly` fallback and `CannotCompare`) |
 | M14.3J-2 docs | Verified code `e3a5e85`; M14.3J-2 documentation synchronization | — | Done & Verified (documentation synchronized) | Synchronized `docs/architecture/{ROADMAP,ARCHITECTURE,UI_DESIGN_SYSTEM,RELEASE_CHECKLIST}.md`, `docs/binance-iceberg-detector.md`, `docs/indicators.md`, and `TODO.md` for `e3a5e85`; `git diff --check` clean; branch local, remote `Refactor CI` pending push |
+
+### M14.4 — Workspace Domain Model, Coordinated Market Switching, and Workspace Management
+
+Baseline: M14.3 documentation HEAD `b7286ff` (verified code `e3a5e85`); M14.4 implementation at `03cbd8c` with 10 commits `cef23df`..`03cbd8c` on branch `refactor/enterprise-reengineering` (branch local, not pushed/merged/released; remote `Refactor CI` pending push). AGY visual qualification approved the `column_drag` sizing fix and M14.4 snapshots and requested one polish (`DROPDOWN_WIDTH` 356 -> 374), applied in `03cbd8c` before commit. Complete 14-command local qualification, AGY 20-render real-GPU visual inspection, and isolated release desktop capture passed at `03cbd8c`.
+
+| Task | Commit(s) and subject | Scope and evidence |
+| --- | --- | --- |
+| M14.4-1 | `cef23df` `feat(workspace): introduce workspace market context` | Workspace `market` (`exchange::SerTicker`), `WorkspaceTemplateId` provenance, pane `MarketSource::{Workspace, Independent}`, Candlestick `drawings_by_ticker`, `migrate_legacy_workspace_market_context`, backward-compatible defaults; regression tests in `data/src/persistence/tests.rs` covered by the local quality gate on `03cbd8c` |
+| M14.4-2 | `abe1ccb` `feat(market): coordinate workspace market switching` | `Dashboard::switch_workspace_market` / `apply_workspace_market_to_pane`: workspace-only pane targeting, GEX unsupported state and recovery, News relevance with manual filter preservation, deterministic Comparison primary-secondary swap, market-scoped drawings, stale-fetch rejection, shared stream deduplication; dashboard tests covered by the local quality gate on `03cbd8c` |
+| M14.4-3 | `ad9e92d` `feat(workspace): add dynamic layout previews` | `src/widget/workspace_preview.rs` (`PreviewNode::{Split, Leaf}`) native previews with zero chart subscriptions, streams, or network access |
+| M14.4-4 | `a1ecde6` `feat(workspace): redesign workspace switcher` | Redesigned workspace switcher in `src/modal/layout_manager.rs`: native row previews, subtitle, search, drag reorder, row context menu, duplicate-with-market picker, `Browse templates` / `Manage workspaces` footer |
+| M14.4-5 | `8450245` `feat(ui): redesign workspace market selector` | Global Workspace Market Switcher in `src/modal/market_switcher.rs` (`DROPDOWN_WIDTH = 420.0`): ranked search, `All`/`Favorites`/`Perpetuals`/`Spot` filters, venue filter, favorite toggle, keyboard navigation |
+| M14.4-6 | `5d3e983` `feat(workspace): separate templates from saved workspaces` | Dedicated Workspace Template Gallery (`WorkspacesTab::Templates`, `WORKSPACE_TEMPLATE_CATALOG`) with five templates, previews, and name/market creation area |
+| M14.4-7 | `cdeb28e` `feat(settings): improve workspace management and duplication` | Workspace Manager (`WorkspacesTab::Saved`, left-rail `Workspaces` entry, drag-reorder, Duplicate with market, provenance-gated Reset to template, Workspace Preferences: auto-save, startup restore, `Ctrl+1–9`) |
+| M14.4-8 | `18a1cac` `fix(ui): correct pane selection frame and fullscreen styling` | `should_paint_pane_selection_outline` (focused pane in multi-pane normal mode only); outer `pane_background` frame, transparent `pane_title_bar`, and 1px inset `pane_header_shell`/body across pane types |
+| M14.4-9 | `d5fade4` `fix(drawing): expose toolbar category disclosure indicators` | `DrawingRailControlKind` 7px lower-right `ChevronRight` on category controls only; fixed 36px rail preserved; pinned favorites chevron-free |
+| M14.4-10 | `03cbd8c` `fix(workspace): size draggable workspace lists and add M14.4 visual suite` | Full-width `column_drag` workspace rows, `DROPDOWN_WIDTH = 374.0`, and opt-in `render_m14_4_visual_snapshots` suite (20 deterministic snapshots) |
+| M14.4 local qualification | Verified code `03cbd8c` | Complete 14-command Windows gate (Windows x64, `rustc 1.95.0`, `RUSTFLAGS="-D warnings"`, `--locked`): fmt/check/clippy passed default and `--all-features` (zero warnings); **915 passed / 0 failed / 17 ignored** default (`448 bin + 3 workspace_architecture + 32 flowsurface-cache + 184+15 flowsurface-data + 105+11 flowsurface-exchange + 47 flowsurface-gex + 65+5 flowsurface-indicator-engine`); **894 passed / 0 failed / 16 ignored** all-features (`448 bin + 3 workspace_architecture + 32 flowsurface-cache + 184+15 flowsurface-data + 84+11 flowsurface-exchange + 47 flowsurface-gex + 65+5 flowsurface-indicator-engine`); 6 doctests passed; 9/9 core + 27/27 catalog indicator sources; standalone `flowsurface-cache` 32/32, `flowsurface-gex` 47/47, `workspace_architecture` 3/3; invariant diff empty |
+| M14.4 visual and release desktop qualification | Verified code `03cbd8c`; AGY visual qualification | **20 real-GPU wgpu headless renders inspected** in `render_m14_4_visual_snapshots` (`1280x720`, `1920x1080`, `2560x1440`; 100%, 125%, 150% scaling; Obsidian, Light, TokyoNight themes); blocking `column_drag` zero-width defect caught and resolved in `03cbd8c` with `DROPDOWN_WIDTH = 374.0`; release desktop executable (`cargo build --release --locked`) launched with isolated `FLOWSURFACE_DATA_PATH` and captured cleanly at default and `1280x720` dimensions; distinct from a live interactive mouse/keyboard session against live exchange WebSocket/REST endpoints (pending) |
+| M14.4 compatibility invariants | `03cbd8c` vs `b7286ff` | Saved-state v1 with no schema version bump; workspace `market`/`template_source`, pane `MarketSource`, `drawings_by_ticker`, and `auto_save_workspaces`/`restore_last_workspace` default `true` are backward-compatible; `git diff b7286ff..HEAD -- Cargo.lock indicator-engine/ data/indicators/sources/ indicators/sources/` is empty; `market.redb` schema 3 / `FSCACHE1`, `gex_option_chain_v1.json` schema 1, template v1, and indicator catalog v1 preserved |
+| M14.4 docs | Verified code `03cbd8c`; documentation synchronization | `docs/architecture/{ROADMAP,ARCHITECTURE,UI_DESIGN_SYSTEM,RELEASE_CHECKLIST}.md` synchronized with the local 14-command quality gate, 20-render visual qualification, and isolated release desktop verification results; `git diff --check` clean; branch local, remote `Refactor CI` pending push |
