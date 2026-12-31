@@ -46,6 +46,28 @@ use iced::{
 
 use super::{Content, Event, LoadingSource, Message, State, Status};
 
+/// Selection outline is shown only for the active pane in multi-pane normal mode.
+pub(crate) fn should_paint_pane_selection_outline(
+    is_focused: bool,
+    maximized: bool,
+    panes: usize,
+) -> bool {
+    is_focused && !maximized && panes > 1
+}
+
+/// Single unified header wrapper inset by the outer 1px frame.
+pub(super) fn pane_header_shell<'a>(header: Element<'a, Message>) -> Element<'a, Message> {
+    container(
+        container(header)
+            .width(Length::Fill)
+            .height(Length::Fixed(style::sizing::PANE_HEADER_HEIGHT))
+            .style(style::pane_header_surface),
+    )
+    .width(Length::Fill)
+    .padding(padding::top(1.0).left(1.0).right(1.0).bottom(0.0))
+    .into()
+}
+
 impl State {
     pub fn view<'a>(
         &'a self,
@@ -73,8 +95,17 @@ impl State {
             workspace_market,
         );
 
+        let body: Element<'a, Message> = container(body)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(padding::left(1.0).right(1.0).bottom(1.0))
+            .clip(true)
+            .into();
+
+        let paint_selected = should_paint_pane_selection_outline(is_focused, maximized, panes);
+
         let content = pane_grid::Content::new(body)
-            .style(move |theme| style::pane_background(theme, is_focused));
+            .style(move |theme| style::pane_background(theme, paint_selected));
 
         self.view_title_bar(
             content,
@@ -1130,7 +1161,7 @@ impl State {
         .height(Length::Fixed(style::sizing::PANE_HEADER_HEIGHT))
         .into();
 
-        let title_bar = pane_grid::TitleBar::new(header)
+        let title_bar = pane_grid::TitleBar::new(pane_header_shell(header))
             .padding([0.0, 0.0])
             .style(style::pane_title_bar);
 

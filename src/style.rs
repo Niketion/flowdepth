@@ -425,12 +425,13 @@ pub fn pane_grid(theme: &Theme) -> widget::pane_grid::Style {
     }
 }
 
+/// Transparent title bar shell so the outer `pane_background` frame stays authoritative.
 pub fn pane_title_bar(theme: &Theme) -> Style {
     let tokens = UiTokens::from_theme(theme);
 
     Style {
         text_color: Some(tokens.text_secondary),
-        background: Some(tokens.header_bg.into()),
+        background: None,
         border: Border {
             width: 0.0,
             color: Color::TRANSPARENT,
@@ -440,7 +441,29 @@ pub fn pane_title_bar(theme: &Theme) -> Style {
     }
 }
 
-pub fn pane_background(theme: &Theme, is_focused: bool) -> Style {
+/// Inner header surface inset by the outer 1px frame with concentric top corners.
+pub fn pane_header_surface(theme: &Theme) -> Style {
+    let tokens = UiTokens::from_theme(theme);
+    let inner_radius = (radius::MD - 1.0).max(0.0);
+
+    Style {
+        text_color: Some(tokens.text_secondary),
+        background: Some(tokens.header_bg.into()),
+        border: Border {
+            width: 0.0,
+            color: Color::TRANSPARENT,
+            radius: iced::border::Radius {
+                top_left: inner_radius,
+                top_right: inner_radius,
+                bottom_left: 0.0,
+                bottom_right: 0.0,
+            },
+        },
+        ..Default::default()
+    }
+}
+
+pub fn pane_background(theme: &Theme, is_selected: bool) -> Style {
     let tokens = UiTokens::from_theme(theme);
 
     Style {
@@ -448,7 +471,7 @@ pub fn pane_background(theme: &Theme, is_focused: bool) -> Style {
         background: Some(tokens.panel_bg.into()),
         border: Border {
             width: 1.0,
-            color: if is_focused {
+            color: if is_selected {
                 tokens.accent.scale_alpha(0.75)
             } else {
                 tokens.border_default

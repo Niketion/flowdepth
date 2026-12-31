@@ -1,7 +1,7 @@
 use super::view::{
     estimate_header_text_width, expanded_controls_width, independent_badge_width,
     maximized_mode_labels, pane_resize_control, should_expand_pane_actions,
-    should_show_popout_button, status_badge_label,
+    should_paint_pane_selection_outline, should_show_popout_button, status_badge_label,
 };
 use super::*;
 use crate::{
@@ -1212,4 +1212,121 @@ fn controls_modal_toggles_and_closes_on_escape_or_outside_click() {
     dashboard.focus = None;
     assert!(dashboard.go_back(main_window.id));
     assert_eq!(dashboard.panes.iter().next().expect("pane").1.modal, None);
+}
+
+#[test]
+fn pane_selection_outline_only_paints_in_multi_pane_normal_mode() {
+    assert!(should_paint_pane_selection_outline(true, false, 3));
+    assert!(!should_paint_pane_selection_outline(false, false, 3));
+    assert!(!should_paint_pane_selection_outline(true, true, 3));
+    assert!(!should_paint_pane_selection_outline(true, false, 1));
+    assert!(should_paint_pane_selection_outline(true, false, 3));
+}
+
+#[test]
+fn pane_frame_styles_keep_constant_geometry_across_builtin_themes() {
+    use crate::style::{self, UiTokens, radius};
+
+    let mut themes = data::config::theme::predefined_themes();
+    themes.push(Theme::Custom(data::config::theme::default_theme().into()));
+    themes.push(Theme::Custom(
+        data::config::theme::legacy_flowsurface_theme().into(),
+    ));
+    themes.push(Theme::Light);
+    themes.push(Theme::Dark);
+    themes.push(Theme::TokyoNight);
+
+    let inner_radius = (radius::MD - 1.0).max(0.0);
+    assert_eq!(inner_radius, 3.0);
+
+    for theme in &themes {
+        let tokens = UiTokens::from_theme(theme);
+
+        let selected = style::pane_background(theme, true);
+        let unselected = style::pane_background(theme, false);
+        assert_eq!(selected.border.width, 1.0);
+        assert_eq!(unselected.border.width, 1.0);
+        assert_eq!(selected.border.radius.top_left, radius::MD);
+        assert_eq!(selected.border.radius.top_right, radius::MD);
+        assert_eq!(selected.border.radius.bottom_left, radius::MD);
+        assert_eq!(selected.border.radius.bottom_right, radius::MD);
+        assert_eq!(unselected.border.radius.top_left, radius::MD);
+        assert_eq!(unselected.border.radius.bottom_right, radius::MD);
+        assert_eq!(selected.border.color, tokens.accent.scale_alpha(0.75));
+        assert_eq!(unselected.border.color, tokens.border_default);
+        assert!(matches!(
+            selected.background,
+            Some(iced::Background::Color(color)) if color == tokens.panel_bg
+        ));
+        assert!(matches!(
+            unselected.background,
+            Some(iced::Background::Color(color)) if color == tokens.panel_bg
+        ));
+
+        let title_bar = style::pane_title_bar(theme);
+        assert!(title_bar.background.is_none());
+        assert_eq!(title_bar.border.width, 0.0);
+
+        let header = style::pane_header_surface(theme);
+        assert!(matches!(
+            header.background,
+            Some(iced::Background::Color(color)) if color == tokens.header_bg
+        ));
+        assert_eq!(header.border.width, 0.0);
+        assert_eq!(header.border.radius.top_left, inner_radius);
+        assert_eq!(header.border.radius.top_right, inner_radius);
+        assert_eq!(header.border.radius.bottom_left, 0.0);
+        assert_eq!(header.border.radius.bottom_right, 0.0);
+    }
+}
+
+#[test]
+fn maximize_and_restore_preserve_focused_pane() {
+    use crate::connector::client::DataSources;
+    use crate::windowing::WindowingMode;
+    use exchange::adapter::{AdapterHandles, Venue};
+    use iced::widget::pane_grid::Configuration;
+
+    let main_window = Window::new(window::Id::unique());
+    let layout_id = uuid::Uuid::new_v4();
+    let configuration = Configuration::Split {
+        axis: pane_grid::Axis::Vertical,
+        ratio: 0.5,
+        a: Box::new(Configuration::Pane(State::default())),
+        b: Box::new(Configuration::Pane(State::default())),
+    };
+    let mut dashboard =
+        crate::screen::dashboard::Dashboard::from_config(configuration, Vec::new(), layout_id);
+    assert_eq!(dashboard.panes.len(), 2);
+    let focused = *dashboard.panes.iter().next().expect("pane").0;
+    dashboard.focus = Some((main_window.id, focused));
+
+    let client = reqwest::Client::new();
+    let exchange = AdapterHandles::spawn_venues(&client, std::iter::empty::<Venue>(), None);
+    let data_sources = DataSources {
+        exchange,
+        server: None,
+    };
+
+    let _ = dashboard.update_pane_message(
+        main_window.id,
+        Message::MaximizePane(focused),
+        &main_window,
+        &layout_id,
+        &data_sources,
+        WindowingMode::SingleWindowEmbedded,
+    );
+    assert_eq!(dashboard.panes.maximized(), Some(focused));
+    assert_eq!(dashboard.focus, Some((main_window.id, focused)));
+
+    let _ = dashboard.update_pane_message(
+        main_window.id,
+        Message::Restore,
+        &main_window,
+        &layout_id,
+        &data_sources,
+        WindowingMode::SingleWindowEmbedded,
+    );
+    assert_eq!(dashboard.panes.maximized(), None);
+    assert_eq!(dashboard.focus, Some((main_window.id, focused)));
 }

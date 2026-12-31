@@ -13,7 +13,7 @@ use iced::{
 
 use super::view::{
     estimate_header_text_width, independent_badge, independent_badge_width, pane_header_hairline,
-    should_expand_pane_actions,
+    pane_header_shell, should_expand_pane_actions,
 };
 use super::{Content, Event, Message, State};
 
@@ -204,7 +204,7 @@ impl State {
         is_popout: bool,
         allow_native_popout: bool,
     ) -> Element<'_, Message> {
-        container(responsive(move |size| -> Element<'_, Message> {
+        let inner = container(responsive(move |size| -> Element<'_, Message> {
             let left_width = self.gex_header_left_width(size.width);
             let action_count = self.pane_action_count(panes, is_popout, allow_native_popout);
             let controls_modal_open = self.modal == Some(Modal::Controls);
@@ -241,7 +241,9 @@ impl State {
         }))
         .height(style::sizing::PANE_HEADER_HEIGHT)
         .width(Length::Fill)
-        .into()
+        .into();
+
+        pane_header_shell(inner)
     }
 
     fn view_gex_header(&self, id: pane_grid::Pane, width: f32) -> Element<'_, Message> {
