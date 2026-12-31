@@ -865,9 +865,16 @@ impl Flowsurface {
                 let active_market = self
                     .workspace
                     .active_workspace_market(self.window.main_window.id);
-                self.modals
+                let action = self
+                    .modals
                     .settings_page
-                    .update_with_market(message, active_market);
+                    .update_with_market_action(message, active_market);
+                if let Some(screen::settings_page::Action::ToggleFavorite(ticker)) = action {
+                    self.workspace
+                        .sidebar
+                        .tickers_table
+                        .update(dashboard::tickers_table::Message::FavoriteTicker(ticker));
+                }
                 Task::none()
             }
             Message::CommandPalette(message) => {

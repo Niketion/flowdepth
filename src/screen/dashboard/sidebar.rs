@@ -244,7 +244,8 @@ impl Sidebar {
                 .tickers_table
                 .view(size)
                 .map(Message::TickersTable))]
-            .width(200)
+            .width(320.0)
+            .height(Length::Fill)
         } else {
             column![]
         };
@@ -366,17 +367,11 @@ impl Sidebar {
     pub fn close_overlays(&mut self) {
         self.set_menu(None);
         self.tickers_table.is_shown = false;
-        self.tickers_table.expand_ticker_card = None;
     }
 
     pub fn hide_tickers_table(&mut self) -> bool {
-        let table = &mut self.tickers_table;
-
-        if table.expand_ticker_card.is_some() {
-            table.expand_ticker_card = None;
-            return true;
-        } else if table.is_shown {
-            table.is_shown = false;
+        if self.tickers_table.is_shown {
+            self.tickers_table.is_shown = false;
             return true;
         }
 

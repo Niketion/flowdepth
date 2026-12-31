@@ -537,6 +537,10 @@ impl TemplateGalleryState {
     }
 }
 
+pub enum Action {
+    ToggleFavorite(exchange::Ticker),
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SettingsPageState {
     pub open: bool,
@@ -549,10 +553,20 @@ pub struct SettingsPageState {
 
 impl SettingsPageState {
     pub fn update(&mut self, message: Message) {
-        self.update_with_market(message, None);
+        let _ = self.update_with_market_action(message, None);
     }
 
+    #[cfg(test)]
     pub fn update_with_market(&mut self, message: Message, active_market: Option<TickerInfo>) {
+        let _ = self.update_with_market_action(message, active_market);
+    }
+
+    pub fn update_with_market_action(
+        &mut self,
+        message: Message,
+        active_market: Option<TickerInfo>,
+    ) -> Option<Action> {
+        let mut action = None;
         match message {
             Message::Open(category) => {
                 self.open = true;
@@ -609,12 +623,17 @@ impl SettingsPageState {
                     !self.template_gallery.market_picker_open;
             }
             Message::TemplateMarketPicker(message) => {
-                if let Some(mini_tickers_list::Action::RowSelected(RowSelection::Switch(
-                    ticker_info,
-                ))) = self.template_gallery.market_panel.update(message)
-                {
-                    self.template_gallery.market = Some(ticker_info);
-                    self.template_gallery.market_picker_open = false;
+                match self.template_gallery.market_panel.update(message) {
+                    Some(mini_tickers_list::Action::RowSelected(RowSelection::Switch(
+                        ticker_info,
+                    ))) => {
+                        self.template_gallery.market = Some(ticker_info);
+                        self.template_gallery.market_picker_open = false;
+                    }
+                    Some(mini_tickers_list::Action::ToggleFavorite(ticker)) => {
+                        action = Some(Action::ToggleFavorite(ticker));
+                    }
+                    _ => {}
                 }
             }
             Message::SearchChanged(query) => self.search_query = query,
@@ -635,6 +654,7 @@ impl SettingsPageState {
             Message::ClearThemeFocus => self.focused_theme_index = None,
         }
         self.template_gallery.refresh_name(active_market);
+        action
     }
 
     pub fn filtered_categories(&self) -> Vec<SettingsCategory> {

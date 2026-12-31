@@ -362,43 +362,6 @@ pub mod button {
             ..Default::default()
         }
     }
-
-    pub fn ticker_card(theme: &Theme, status: Status) -> Style {
-        let tokens = UiTokens::from_theme(theme);
-
-        match status {
-            Status::Hovered => Style {
-                text_color: tokens.text_primary,
-                background: Some(tokens.accent_subtle.into()),
-                border: Border {
-                    width: 1.0,
-                    radius: radius::XS.into(),
-                    color: tokens.accent_hover,
-                },
-                ..Default::default()
-            },
-            Status::Disabled => Style {
-                text_color: tokens.text_disabled,
-                background: Some(tokens.panel_bg.into()),
-                border: Border {
-                    width: 1.0,
-                    radius: radius::XS.into(),
-                    color: tokens.border_subtle,
-                },
-                ..Default::default()
-            },
-            _ => Style {
-                background: Some(tokens.panel_bg.into()),
-                text_color: tokens.text_primary,
-                border: Border {
-                    width: 1.0,
-                    radius: radius::XS.into(),
-                    color: tokens.border_default,
-                },
-                ..Default::default()
-            },
-        }
-    }
 }
 
 // Panes
@@ -597,26 +560,6 @@ pub fn colored_circle_container(theme: &Theme, color: iced::Color) -> Style {
     }
 }
 
-pub fn dragger_row_container(theme: &Theme) -> Style {
-    let tokens = UiTokens::from_theme(theme);
-
-    Style {
-        text_color: Some(tokens.text_primary),
-        background: Some(tokens.elevated_bg.into()),
-        border: Border {
-            width: 1.0,
-            color: tokens.border_strong,
-            radius: radius::MD.into(),
-        },
-        shadow: Shadow {
-            offset: iced::Vector { x: 0.0, y: 0.0 },
-            blur_radius: 4.0,
-            color: Color::BLACK.scale_alpha(if tokens.is_dark { 0.8 } else { 0.2 }),
-        },
-        snap: true,
-    }
-}
-
 // Tickers Table
 pub fn validated_text_input(
     theme: &Theme,
@@ -654,45 +597,6 @@ pub fn validated_text_input(
         placeholder,
         value: tokens.text_primary,
         selection: tokens.selection_bg,
-    }
-}
-
-pub fn ticker_card(theme: &Theme) -> Style {
-    let tokens = UiTokens::from_theme(theme);
-
-    Style {
-        text_color: Some(tokens.text_primary),
-        background: Some(tokens.panel_bg.into()),
-        border: Border {
-            radius: radius::MD.into(),
-            width: 1.0,
-            color: tokens.border_default,
-        },
-        ..Default::default()
-    }
-}
-
-// the bar that lights up depending on the price change
-pub fn ticker_card_bar(theme: &Theme, color_alpha: f32) -> Style {
-    let tokens = UiTokens::from_theme(theme);
-
-    let (base, alpha) = if color_alpha > 0.0 {
-        (tokens.positive, color_alpha)
-    } else if color_alpha < 0.0 {
-        (tokens.negative, -color_alpha)
-    } else {
-        (tokens.neutral, 0.0)
-    };
-    let color = base.scale_alpha(alpha.clamp(0.0, 1.0));
-
-    Style {
-        background: Some(color.into()),
-        border: Border {
-            radius: radius::MD.into(),
-            width: 1.0,
-            color,
-        },
-        ..Default::default()
     }
 }
 

@@ -585,28 +585,35 @@ impl State {
         &mut self,
         action: crate::modal::pane::mini_tickers_list::Action,
     ) -> Option<Effect> {
-        let crate::modal::pane::mini_tickers_list::Action::RowSelected(sel) = action;
-        if let crate::modal::pane::mini_tickers_list::RowSelection::Switch(ticker) = sel {
-            let compatible = self
-                .gex_liquidity_resolution()
-                .is_some_and(|(underlying, ..)| {
-                    exchange::options::resolve_gex_source(ticker.ticker)
-                        .is_some_and(|source| source.source_underlying() == underlying)
-                });
-            if compatible {
-                self.modal = None;
-                self.set_gex_liquidity_reference(
-                    Some(ticker),
-                    Some(GexLiquidityReferenceSource::Manual),
-                );
-                let (symbol, _) = ticker.ticker.display_symbol_and_type();
-                log::info!(
-                    "GEX LiquidityReferenceResolved ticker={} exchange={} source=manual",
-                    symbol,
-                    ticker.exchange()
-                );
-                return Some(Effect::RefreshStreams);
+        match action {
+            crate::modal::pane::mini_tickers_list::Action::ToggleFavorite(ticker) => {
+                return Some(Effect::ToggleFavoriteTicker(ticker));
             }
+            crate::modal::pane::mini_tickers_list::Action::RowSelected(
+                crate::modal::pane::mini_tickers_list::RowSelection::Switch(ticker),
+            ) => {
+                let compatible = self
+                    .gex_liquidity_resolution()
+                    .is_some_and(|(underlying, ..)| {
+                        exchange::options::resolve_gex_source(ticker.ticker)
+                            .is_some_and(|source| source.source_underlying() == underlying)
+                    });
+                if compatible {
+                    self.modal = None;
+                    self.set_gex_liquidity_reference(
+                        Some(ticker),
+                        Some(GexLiquidityReferenceSource::Manual),
+                    );
+                    let (symbol, _) = ticker.ticker.display_symbol_and_type();
+                    log::info!(
+                        "GEX LiquidityReferenceResolved ticker={} exchange={} source=manual",
+                        symbol,
+                        ticker.exchange()
+                    );
+                    return Some(Effect::RefreshStreams);
+                }
+            }
+            _ => {}
         }
         None
     }
@@ -624,7 +631,12 @@ impl State {
         let (action, mini_panel) = updated?;
         self.modal = Some(Modal::MiniTickersList(mini_panel));
 
-        let crate::modal::pane::mini_tickers_list::Action::RowSelected(sel) = action;
+        let sel = match action {
+            crate::modal::pane::mini_tickers_list::Action::ToggleFavorite(ticker) => {
+                return Some(Effect::ToggleFavoriteTicker(ticker));
+            }
+            crate::modal::pane::mini_tickers_list::Action::RowSelected(sel) => sel,
+        };
         match sel {
             crate::modal::pane::mini_tickers_list::RowSelection::Add(ti) => {
                 if matches!(self.content, Content::TimeAndSales(Some(_))) {
@@ -809,9 +821,7 @@ impl State {
                 self.indicator_menu.open();
                 Some(self.indicator_menu.search_id.clone())
             }
-            Modal::MiniTickersList(m) | Modal::GexLiquidityReference(m) => {
-                Some(m.search_box_id.clone())
-            }
+            Modal::MiniTickersList(m) | Modal::GexLiquidityReference(m) => Some(m.search_box_id()),
             _ => None,
         };
 

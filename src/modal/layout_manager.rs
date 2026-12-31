@@ -77,6 +77,7 @@ pub enum Action {
         next_active: Option<Uuid>,
     },
     ResetToTemplate(Uuid),
+    ToggleFavorite(exchange::Ticker),
     Dismiss,
     BrowseTemplates,
     ManageWorkspaces,
@@ -498,13 +499,17 @@ impl LayoutManager {
             Message::MarketPicker(message) => {
                 let source = self.market_picker.as_ref()?.source;
                 let action = self.market_picker.as_mut()?.panel.update(message);
-                if let Some(mini_tickers_list::Action::RowSelected(RowSelection::Switch(ticker))) =
-                    action
-                {
-                    self.market_picker = None;
-                    self.open_menu = None;
-                    self.rename = None;
-                    return Some(Action::CloneForMarket { source, ticker });
+                match action {
+                    Some(mini_tickers_list::Action::RowSelected(RowSelection::Switch(ticker))) => {
+                        self.market_picker = None;
+                        self.open_menu = None;
+                        self.rename = None;
+                        return Some(Action::CloneForMarket { source, ticker });
+                    }
+                    Some(mini_tickers_list::Action::ToggleFavorite(ticker)) => {
+                        return Some(Action::ToggleFavorite(ticker));
+                    }
+                    _ => {}
                 }
             }
             Message::ExportLayout(id) => {
@@ -737,7 +742,7 @@ impl LayoutManager {
             .get(picker.source)
             .map(|layout| layout.id.name.as_str())
             .unwrap_or("workspace");
-        let picker_height = (available.height - 190.0).clamp(140.0, 320.0);
+        let picker_height = (available.height - 190.0).clamp(220.0, 320.0);
 
         column![
             row![
@@ -1487,5 +1492,24 @@ mod tests {
         ));
         assert!(!manager.is_selecting_market());
         assert!(manager.open_menu.is_none());
+    }
+
+    #[test]
+    fn market_picker_toggle_favorite_returns_toggle_action() {
+        let mut manager = LayoutManager::new();
+        let source = add_layout(
+            &mut manager,
+            "Swing Desk",
+            Some(Ticker::new("BTCUSDT", Exchange::BinanceLinear)),
+        );
+        let favorite = Ticker::new("ETHUSDT", Exchange::BybitLinear);
+
+        manager.update(Message::ToggleRowMenu(source));
+        manager.update(Message::ToggleMarketPicker(source));
+        let action = manager.update(Message::MarketPicker(
+            mini_tickers_list::Message::ToggleFavorite(favorite),
+        ));
+        assert!(matches!(action, Some(Action::ToggleFavorite(ticker)) if ticker == favorite));
+        assert!(manager.is_selecting_market());
     }
 }

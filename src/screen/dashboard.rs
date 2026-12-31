@@ -128,6 +128,7 @@ pub enum Event {
     },
     RequestPalette,
     ToggleFavoriteDrawingTool(data::chart::kline::drawing::DrawingTool),
+    ToggleFavoriteTicker(exchange::Ticker),
 }
 
 impl Dashboard {
@@ -716,6 +717,10 @@ impl Dashboard {
                 Some(pane::Effect::FocusWidget(id)) => iced::widget::operation::focus(id),
                 Some(pane::Effect::ToggleFavoriteDrawingTool(tool)) => {
                     pending_event = Some(Event::ToggleFavoriteDrawingTool(tool));
+                    Task::none()
+                }
+                Some(pane::Effect::ToggleFavoriteTicker(ticker)) => {
+                    pending_event = Some(Event::ToggleFavoriteTicker(ticker));
                     Task::none()
                 }
             };

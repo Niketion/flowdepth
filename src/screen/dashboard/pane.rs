@@ -38,6 +38,7 @@ pub enum Effect {
     FocusWidget(iced::widget::Id),
     ScrollNews(iced::widget::Id),
     ToggleFavoriteDrawingTool(data::chart::kline::drawing::DrawingTool),
+    ToggleFavoriteTicker(exchange::Ticker),
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]

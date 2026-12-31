@@ -1,14 +1,13 @@
-use crate::{
-    modal::pane::mini_tickers_list::RowSelection,
-    style::{self, Icon, icon_text},
-    widget::tooltip_with_delay,
+use crate::style::{self, Icon, icon_text};
+use crate::widget::market_picker::{
+    self, MarketFilter, MarketPicker, MarketPickerCallbacks, MarketPickerContext, PickerCallback,
 };
 use data::{
     InternalError, MarketMetadata, MetadataSource,
     layout::pane::ContentKind,
     tickers_table::{
-        PriceChange, Settings, SortOptions, TickerDisplayData, TickerRowData, calc_search_rank,
-        compare_ticker_rows_by_sort, compute_display_data, market_suffix,
+        Settings, SortOptions, TickerRowData, compare_ticker_rows_by_sort, known_asset_names,
+        venue_label, venue_lower,
     },
 };
 use exchange::{
@@ -16,18 +15,13 @@ use exchange::{
     adapter::{AdapterHandles, Exchange, MarketKind, Venue},
 };
 use iced::{
-    Alignment, Element, Length, Renderer, Size, Subscription, Task, Theme,
-    alignment::{self, Horizontal, Vertical},
-    padding,
-    widget::{
-        Button, Space, button, column, container, row, rule,
-        scrollable::{self, AbsoluteOffset},
-        space, text, text_input,
-    },
+    Alignment, Element, Length, Subscription, Task,
+    widget::{button, column, container, row, scrollable, space, text},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::{
     collections::HashMap,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -43,31 +37,7 @@ const EXCHANGE_TOGGLE_DEBOUNCE_MS: u64 = 1_000;
 /// Internal tick for debounce checks and loading-dot animation updates (milliseconds).
 const EXCHANGE_TOGGLE_DEBOUNCE_TICK_MS: u64 = 200;
 
-/// Number of extra cards to render for visibility during scrolling
-const OVERSCAN_BUFFER: isize = 3;
-const TICKER_CARD_HEIGHT: f32 = 64.0;
-
-const FAVORITES_SEPARATOR_HEIGHT: f32 = 12.0;
-const FAVORITES_EMPTY_HINT_HEIGHT: f32 = 32.0;
-
-const TOP_BAR_HEIGHT: f32 = 40.0;
-const SORT_AND_FILTER_HEIGHT: f32 = 200.0;
-
-const COMPACT_ROW_HEIGHT: f32 = 28.0;
-
-const EXCHANGE_UNAVAILABLE_TOOLTIP: &str = "Metadata unavailable.\nCheck logs for details.";
-
-fn matches_options_filter(
-    ticker: Ticker,
-    underlying_filter: Option<exchange::options::OptionsUnderlying>,
-    supported_options_only: bool,
-) -> bool {
-    let resolved = exchange::options::resolve_gex_source(ticker);
-    underlying_filter.map_or_else(
-        || !supported_options_only || resolved.is_some(),
-        |underlying| resolved.is_some_and(|source| source.source_underlying() == underlying),
-    )
-}
+const DRAWER_CHROME_HEIGHT: f32 = 190.0;
 
 fn available_markets(venue: Venue) -> &'static [MarketKind] {
     match venue {
@@ -90,17 +60,15 @@ pub enum Action {
 #[derive(Debug, Clone)]
 pub enum Message {
     UpdateSearchQuery(String),
-    ChangeSortOption(SortOptions),
-    ShowSortingOptions,
+    ClearSearch,
+    ClearFilters,
+    SetMarketFilter(MarketFilter),
+    SetVenueFilter(Option<Venue>),
     TickerSelected(Ticker, Option<ContentKind>),
-    ExpandTickerCard(Option<Ticker>),
     FavoriteTicker(Ticker),
     Scrolled(scrollable::Viewport),
-    ToggleMarketFilter(MarketKind),
-    ToggleExchangeFilter(Venue),
     DebounceExchangeFetchTick,
     ToggleTable,
-    ToggleFavorites,
     FetchStats,
     /// Metadata for a venue, tagged with its origin. A fresh network result
     /// is always applied; a cache seed carries the venue's on-disk freshness
@@ -109,36 +77,45 @@ pub enum Message {
     /// lands.
     UpdateMetadata(Venue, HashMap<Ticker, Option<TickerInfo>>, MetadataSource),
     UpdateStats(Venue, HashMap<Ticker, TickerStats>),
-    RetryMetadataFetch(Venue),
     MetadataFetchFailed(Venue, data::InternalError),
     StatsFetchFailed(Venue, data::InternalError),
 }
 
-/// Read-only view of one loaded market row for the global market switcher.
-#[derive(Debug, Clone, Copy)]
-pub struct MarketCatalogEntry {
+/// Pre-indexed market row used by every market picker surface.
+#[derive(Debug, Clone)]
+pub struct IndexedMarketEntry {
     pub ticker_info: TickerInfo,
     pub stats: Option<TickerStats>,
     pub is_favorited: bool,
+    pub display_symbol: String,
+    pub symbol_lower: String,
+    pub symbol_upper: String,
+    pub raw_upper: String,
+    pub asset_name: Option<&'static str>,
+    pub asset_lower: &'static str,
+    pub venue: Venue,
+    pub venue_label: &'static str,
+    pub venue_lower: &'static str,
+    pub exchange_lower: String,
+    pub exchange_order: usize,
+    pub is_spot: bool,
+    pub gex_underlying: Option<exchange::options::OptionsUnderlying>,
 }
 
 pub struct TickersTable {
     pub metadata: MarketMetadata,
     ticker_rows: Vec<TickerRowData>,
     pub favorited_tickers: FxHashSet<Ticker>,
-    display_cache: FxHashMap<Ticker, TickerDisplayData>,
-    pub expand_ticker_card: Option<Ticker>,
-    scroll_offset: AbsoluteOffset,
+    indexed_catalog: Vec<IndexedMarketEntry>,
+    catalog_revision: u64,
+    picker: MarketPicker,
     pub is_shown: bool,
     unavailable_exchanges: FxHashSet<Venue>,
     selected_exchanges: FxHashSet<Venue>,
     selected_markets: FxHashSet<MarketKind>,
-    search_query: String,
     selected_sort_option: SortOptions,
     show_favorites: bool,
-    show_sort_options: bool,
     row_index: FxHashMap<Ticker, usize>,
-    metadata_fetch_state: MetadataFetchState,
     stats_fetch_state: StatsFetchState,
     handles: AdapterHandles,
 }
@@ -154,6 +131,10 @@ impl TickersTable {
         mut metadata: MarketMetadata,
     ) -> (Self, Task<Message>) {
         let selected_exchanges = settings.selected_exchanges.to_vec();
+        let selected_exchanges_set: FxHashSet<Venue> =
+            settings.selected_exchanges.iter().cloned().collect();
+        let selected_markets_set: FxHashSet<MarketKind> =
+            settings.selected_markets.iter().cloned().collect();
 
         let fetch_metadata = selected_exchanges
             .iter()
@@ -163,24 +144,38 @@ impl TickersTable {
             })
             .collect::<Vec<_>>();
 
+        let mut picker =
+            MarketPicker::new().with_search_id(iced::widget::Id::new("full_ticker_search_box"));
+        if settings.show_favorites {
+            picker.set_filter(MarketFilter::Favorites);
+        } else if selected_markets_set.len() == 1
+            && selected_markets_set.contains(&MarketKind::Spot)
+        {
+            picker.set_filter(MarketFilter::Spot);
+        } else if !selected_markets_set.contains(&MarketKind::Spot) {
+            picker.set_filter(MarketFilter::Perpetuals);
+        }
+        if selected_exchanges_set.len() == 1
+            && let Some(venue) = selected_exchanges_set.iter().next().copied()
+        {
+            picker.set_venue(Some(venue));
+        }
+
         (
             Self {
                 metadata,
                 ticker_rows: Vec::new(),
-                display_cache: FxHashMap::default(),
                 favorited_tickers: settings.favorited_tickers.iter().cloned().collect(),
-                search_query: String::new(),
-                show_sort_options: false,
+                indexed_catalog: Vec::new(),
+                catalog_revision: 0,
+                picker,
                 selected_sort_option: settings.selected_sort_option,
-                expand_ticker_card: None,
-                scroll_offset: AbsoluteOffset::default(),
                 is_shown: false,
                 unavailable_exchanges: FxHashSet::default(),
-                selected_exchanges: settings.selected_exchanges.iter().cloned().collect(),
-                selected_markets: settings.selected_markets.iter().cloned().collect(),
+                selected_exchanges: selected_exchanges_set,
+                selected_markets: selected_markets_set,
                 show_favorites: settings.show_favorites,
                 row_index: FxHashMap::default(),
-                metadata_fetch_state: MetadataFetchState::default(),
                 stats_fetch_state: StatsFetchState::default(),
                 handles,
             },
@@ -211,84 +206,105 @@ impl TickersTable {
             .map(|row| row.stats)
     }
 
-    /// Snapshot of the loaded catalog for the global market switcher.
-    /// Reads directly from the authoritative metadata and stats caches.
-    pub fn market_catalog(&self) -> Vec<MarketCatalogEntry> {
-        self.metadata
-            .tickers()
-            .iter()
-            .filter_map(|(ticker, info)| {
-                let ticker_info = (*info)?;
-                Some(MarketCatalogEntry {
-                    ticker_info,
-                    stats: self.ticker_stats(ticker),
-                    is_favorited: self.favorited_tickers.contains(ticker),
-                })
-            })
-            .collect()
+    pub fn catalog_revision(&self) -> u64 {
+        self.catalog_revision
+    }
+
+    pub fn indexed_catalog(&self) -> &[IndexedMarketEntry] {
+        &self.indexed_catalog
+    }
+
+    pub fn view(&self, available: iced::Size) -> Element<'_, Message> {
+        let header = row![
+            text("Markets")
+                .font(style::UI_FONT_SEMIBOLD)
+                .size(style::text_size::SECTION)
+                .style(style::title_text),
+            space::horizontal(),
+            button(icon_text(Icon::Close, style::sizing::ICON_XS))
+                .width(Length::Fixed(28.0))
+                .height(Length::Fixed(28.0))
+                .padding(0)
+                .style(|theme, status| style::controls::icon_button(theme, status, false))
+                .on_press(Message::ToggleTable),
+        ]
+        .align_y(Alignment::Center)
+        .width(Length::Fill);
+
+        let on_search: PickerCallback<'_, String, Message> = Rc::new(Message::UpdateSearchQuery);
+        let on_set_filter: PickerCallback<'_, MarketFilter, Message> =
+            Rc::new(Message::SetMarketFilter);
+        let on_set_venue: PickerCallback<'_, Option<Venue>, Message> =
+            Rc::new(Message::SetVenueFilter);
+        let on_scroll: PickerCallback<'_, scrollable::Viewport, Message> =
+            Rc::new(Message::Scrolled);
+        let on_toggle_favorite: PickerCallback<'_, Ticker, Message> =
+            Rc::new(Message::FavoriteTicker);
+        let on_select: PickerCallback<'_, TickerInfo, Message> =
+            Rc::new(|info| Message::TickerSelected(info.ticker, None));
+        let callbacks = MarketPickerCallbacks {
+            on_search,
+            on_clear_search: Message::ClearSearch,
+            on_clear_filters: Message::ClearFilters,
+            on_set_filter,
+            on_set_venue,
+            on_scroll,
+            on_toggle_favorite,
+            on_select,
+            on_add: None,
+            on_remove: None,
+        };
+        let max_list_height = (available.height - DRAWER_CHROME_HEIGHT).clamp(
+            market_picker::MIN_LIST_HEIGHT,
+            market_picker::MAX_LIST_HEIGHT,
+        );
+        let picker_view = self.picker.view(
+            self,
+            callbacks,
+            MarketPickerContext {
+                active_market: None,
+                selected_tickers: None,
+                base_ticker: None,
+                highlighted: None,
+                max_list_height,
+            },
+        );
+
+        container(column![header, picker_view].spacing(8).width(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(10)
+            .into()
     }
 
     pub fn update(&mut self, message: Message) -> Option<Action> {
         match message {
             Message::UpdateSearchQuery(query) => {
-                self.search_query = query.to_uppercase();
+                self.picker.set_search_query(query);
             }
-            Message::ChangeSortOption(option) => {
-                self.change_sort_option(option);
+            Message::ClearSearch => {
+                self.picker.clear_search();
             }
-            Message::ShowSortingOptions => {
-                self.show_sort_options = !self.show_sort_options;
+            Message::ClearFilters => {
+                self.picker.clear_filters();
+                self.show_favorites = false;
+                self.selected_markets = MarketKind::ALL.into_iter().collect();
+                return self.apply_venue_filter(None);
             }
-            Message::ExpandTickerCard(is_ticker) => {
-                self.expand_ticker_card = is_ticker;
+            Message::SetMarketFilter(filter) => {
+                self.apply_market_filter(filter);
+            }
+            Message::SetVenueFilter(venue) => {
+                return self.apply_venue_filter(venue);
             }
             Message::FavoriteTicker(ticker) => {
                 self.favorite_ticker(ticker);
+                self.rebuild_indexed_catalog();
             }
             Message::Scrolled(viewport) => {
-                self.scroll_offset = viewport.absolute_offset();
-            }
-            Message::ToggleMarketFilter(market) => {
-                if self.selected_markets.contains(&market) {
-                    self.selected_markets.remove(&market);
-                } else {
-                    self.selected_markets.insert(market);
-                }
-            }
-            Message::ToggleExchangeFilter(exch) => {
-                if self.unavailable_exchanges.contains(&exch) {
-                    return None;
-                }
-
-                let was_selected = self.selected_exchanges.contains(&exch);
-
-                if was_selected {
-                    self.selected_exchanges.remove(&exch);
-                    self.stats_fetch_state.on_exchange_disabled(exch);
-                } else {
-                    self.selected_exchanges.insert(exch);
-
-                    if self.metadata.needs_fetch(exch) {
-                        if self.metadata.begin_fetch(exch) {
-                            return Some(Action::Fetch(fetch_metadata_task_with_cache(
-                                &self.handles,
-                                &self.metadata,
-                                exch,
-                            )));
-                        }
-
-                        return None;
-                    }
-
-                    self.stats_fetch_state
-                        .on_exchange_enabled(exch, Instant::now());
-                }
+                self.picker.handle_scroll(viewport);
             }
             Message::DebounceExchangeFetchTick => {
-                self.metadata_fetch_state
-                    .tick_loading_phase(self.metadata.any_in_flight());
-                self.stats_fetch_state.tick_loading_phase();
-
                 if !self.stats_fetch_state.debounce_is_ready(Instant::now()) {
                     return None;
                 }
@@ -298,9 +314,6 @@ impl TickersTable {
                 if let Some(task) = self.selected_stats_fetch_task() {
                     return Some(Action::Fetch(task));
                 }
-            }
-            Message::ToggleFavorites => {
-                self.show_favorites = !self.show_favorites;
             }
             Message::TickerSelected(ticker, content) => {
                 let ticker_info = self.metadata.tickers().get(&ticker).cloned().flatten();
@@ -318,32 +331,12 @@ impl TickersTable {
                 self.is_shown = !self.is_shown;
 
                 if self.is_shown {
-                    self.display_cache.clear();
-                    for row in self.ticker_rows.iter_mut() {
-                        row.previous_stats = None;
-                        let precision = self
-                            .metadata
-                            .tickers()
-                            .get(&row.ticker)
-                            .and_then(|info| info.as_ref().map(|ti| ti.min_ticksize));
-                        self.display_cache.insert(
-                            row.ticker,
-                            compute_display_data(&row.ticker, &row.stats, None, precision),
-                        );
-                    }
-
                     return Some(Action::FocusWidget("full_ticker_search_box".into()));
                 }
             }
             Message::FetchStats => {
                 if let Some(task) = self.selected_stats_fetch_task() {
                     return Some(Action::Fetch(task));
-                }
-            }
-            Message::RetryMetadataFetch(venue) => {
-                if self.unavailable_exchanges.contains(&venue) && self.metadata.begin_fetch(venue) {
-                    self.selected_exchanges.insert(venue);
-                    return Some(Action::Fetch(fetch_metadata_task(&self.handles, venue)));
                 }
             }
             Message::UpdateStats(venue, stats) => {
@@ -353,6 +346,7 @@ impl TickersTable {
                 if can_sort {
                     self.sort_ticker_rows();
                 }
+                self.rebuild_indexed_catalog();
             }
             Message::StatsFetchFailed(venue, err) => {
                 let can_sort = self.stats_fetch_state.complete_venue(venue);
@@ -370,12 +364,9 @@ impl TickersTable {
                         row.exchange.venue() != venue
                             || self.metadata.tickers().contains_key(&row.ticker)
                     });
-                    self.display_cache.retain(|ticker, _| {
-                        ticker.exchange.venue() != venue
-                            || self.metadata.tickers().contains_key(ticker)
-                    });
                     self.rebuild_index();
                 }
+                self.rebuild_indexed_catalog();
 
                 if !matches!(
                     source,
@@ -505,19 +496,122 @@ impl TickersTable {
         Some(Task::batch(fetch_tasks))
     }
 
-    fn change_sort_option(&mut self, option: SortOptions) {
-        if self.selected_sort_option == option {
-            self.selected_sort_option = match self.selected_sort_option {
-                SortOptions::VolumeDesc => SortOptions::VolumeAsc,
-                SortOptions::VolumeAsc => SortOptions::VolumeDesc,
-                SortOptions::ChangeDesc => SortOptions::ChangeAsc,
-                SortOptions::ChangeAsc => SortOptions::ChangeDesc,
-            };
-        } else {
-            self.selected_sort_option = option;
+    fn apply_market_filter(&mut self, filter: MarketFilter) {
+        self.picker.set_filter(filter);
+        match filter {
+            MarketFilter::All => {
+                self.show_favorites = false;
+                self.selected_markets = MarketKind::ALL.into_iter().collect();
+            }
+            MarketFilter::Favorites => {
+                self.show_favorites = true;
+                self.selected_markets = MarketKind::ALL.into_iter().collect();
+            }
+            MarketFilter::Perpetuals => {
+                self.show_favorites = false;
+                self.selected_markets = [MarketKind::LinearPerps, MarketKind::InversePerps]
+                    .into_iter()
+                    .collect();
+            }
+            MarketFilter::Spot => {
+                self.show_favorites = false;
+                self.selected_markets = std::iter::once(MarketKind::Spot).collect();
+            }
+        }
+    }
+
+    fn apply_venue_filter(&mut self, venue: Option<Venue>) -> Option<Action> {
+        self.picker.set_venue(venue);
+        let new_exchanges: FxHashSet<Venue> = match venue {
+            Some(venue) => std::iter::once(venue).collect(),
+            None => Venue::ALL.iter().copied().collect(),
+        };
+        let removed: Vec<Venue> = self
+            .selected_exchanges
+            .iter()
+            .copied()
+            .filter(|old| !new_exchanges.contains(old))
+            .collect();
+        for venue in removed {
+            self.stats_fetch_state.on_exchange_disabled(venue);
         }
 
-        self.sort_ticker_rows();
+        let mut tasks = Vec::new();
+        for venue in new_exchanges.iter().copied() {
+            if self.selected_exchanges.contains(&venue) {
+                continue;
+            }
+            if self.metadata.needs_fetch(venue) && !self.unavailable_exchanges.contains(&venue) {
+                if self.metadata.begin_fetch(venue) {
+                    tasks.push(fetch_metadata_task_with_cache(
+                        &self.handles,
+                        &self.metadata,
+                        venue,
+                    ));
+                }
+            } else {
+                self.stats_fetch_state
+                    .on_exchange_enabled(venue, Instant::now());
+            }
+        }
+        self.selected_exchanges = new_exchanges;
+
+        (!tasks.is_empty()).then(|| Action::Fetch(Task::batch(tasks)))
+    }
+
+    fn rebuild_indexed_catalog(&mut self) {
+        let entries = self.metadata.tickers();
+        let mut catalog = Vec::with_capacity(entries.len());
+        for (ticker, info) in entries {
+            let Some(ticker_info) = info else {
+                continue;
+            };
+            let ticker = *ticker;
+            let ticker_info = *ticker_info;
+            let stats = self.ticker_stats(&ticker);
+            let is_favorited = self.favorited_tickers.contains(&ticker);
+            let (display_symbol, _) = ticker.display_symbol_and_type();
+            let (raw_symbol, _) = ticker.to_full_symbol_and_type();
+            let symbol_lower = display_symbol.to_ascii_lowercase();
+            let symbol_upper = display_symbol.to_ascii_uppercase();
+            let raw_upper = raw_symbol.to_ascii_uppercase();
+            let (asset_name, asset_lower) = match known_asset_names(&ticker) {
+                Some((name, lower)) => (Some(name), lower),
+                None => (None, ""),
+            };
+            let venue = ticker.exchange.venue();
+            let venue_label_text = venue_label(venue);
+            let venue_lower_text = venue_lower(venue);
+            let exchange_lower = ticker.exchange.to_string().to_ascii_lowercase();
+            let exchange_order = Venue::ALL
+                .iter()
+                .position(|candidate| *candidate == venue)
+                .unwrap_or(usize::MAX);
+            let is_spot = matches!(ticker.market_type(), MarketKind::Spot);
+            let gex_underlying = exchange::options::resolve_gex_source(ticker)
+                .map(|source| source.source_underlying());
+
+            catalog.push(IndexedMarketEntry {
+                ticker_info,
+                stats,
+                is_favorited,
+                display_symbol,
+                symbol_lower,
+                symbol_upper,
+                raw_upper,
+                asset_name,
+                asset_lower,
+                venue,
+                venue_label: venue_label_text,
+                venue_lower: venue_lower_text,
+                exchange_lower,
+                exchange_order,
+                is_spot,
+                gex_underlying,
+            });
+        }
+        self.indexed_catalog = catalog;
+        self.catalog_revision = self.catalog_revision.saturating_add(1);
     }
 
     fn favorite_ticker(&mut self, ticker: Ticker) {
@@ -552,22 +646,10 @@ impl TickersTable {
         });
 
         for (ticker, new_stats) in iter {
-            let precision = self
-                .metadata
-                .tickers()
-                .get(&ticker)
-                .and_then(|info| info.as_ref().map(|ti| ti.min_ticksize));
-
             if let Some(&idx) = self.row_index.get(&ticker) {
                 let row = &mut self.ticker_rows[idx];
-                let previous_price = Some(row.stats.mark_price);
                 row.previous_stats = Some(row.stats);
                 row.stats = new_stats;
-
-                self.display_cache.insert(
-                    ticker,
-                    compute_display_data(&ticker, &row.stats, previous_price, precision),
-                );
             } else {
                 let new_row = TickerRowData {
                     exchange: ticker.exchange,
@@ -579,11 +661,6 @@ impl TickersTable {
                 self.ticker_rows.push(new_row);
                 let idx = self.ticker_rows.len() - 1;
                 self.row_index.insert(ticker, idx);
-
-                self.display_cache.insert(
-                    ticker,
-                    compute_display_data(&ticker, &self.ticker_rows[idx].stats, None, precision),
-                );
             }
         }
     }
@@ -602,1125 +679,6 @@ impl TickersTable {
     }
 }
 
-impl TickersTable {
-    /// Full table view with search, sorting, and filtering options.
-    pub fn view(&self, bounds: Size) -> Element<'_, Message> {
-        let (fav_rows, rest_rows) = self.filtered_rows(&self.search_query, None);
-        let fav_n = fav_rows.len();
-        let rest_n = rest_rows.len();
-        let has_any_favorites = !self.favorited_tickers.is_empty();
-
-        let top_bar = self.top_bar();
-        let sort_and_filter = self.sort_and_filter_col(fav_n, rest_n);
-
-        let sep_block_height = self.separator_height(fav_n);
-        let header_offset = self.header_offset();
-
-        let virtual_list_cfg = VirtualListConfig {
-            row_height: TICKER_CARD_HEIGHT,
-            header_offset,
-            overscan: OVERSCAN_BUFFER as usize,
-            gap: if self.show_favorites {
-                Some((fav_n, sep_block_height))
-            } else {
-                None
-            },
-        };
-        let total_rows = fav_n + rest_n;
-        let win = virtual_list_cfg.window(self.scroll_offset.y, bounds.height, total_rows);
-
-        let list = self.virtual_list(
-            &virtual_list_cfg,
-            win,
-            &fav_rows,
-            &rest_rows,
-            sep_block_height,
-            has_any_favorites,
-        );
-
-        let mut content = column![top_bar]
-            .spacing(8)
-            .padding(padding::right(8))
-            .width(Length::Fill);
-
-        if self.show_sort_options {
-            content = content.push(sort_and_filter);
-        }
-        content = content.push(list);
-
-        scrollable::Scrollable::with_direction(
-            content,
-            scrollable::Direction::Vertical(
-                scrollable::Scrollbar::new().width(8).scroller_width(6),
-            ),
-        )
-        .on_scroll(Message::Scrolled)
-        .style(style::scroll_bar)
-        .into()
-    }
-
-    fn virtual_list<'a>(
-        &'a self,
-        vcfg: &VirtualListConfig,
-        win: VirtualWindow,
-        fav_rows: &[&'a TickerRowData],
-        rest_rows: &[&'a TickerRowData],
-        sep_block_height: f32,
-        has_any_favorites: bool,
-    ) -> Element<'a, Message> {
-        let fav_n = fav_rows.len();
-
-        let top_space = Space::new()
-            .width(Length::Shrink)
-            .height(Length::Fixed(win.top_space));
-        let bottom_space = Space::new()
-            .width(Length::Shrink)
-            .height(Length::Fixed(win.bottom_space));
-
-        let mut cards = column![top_space].spacing(4);
-
-        for idx in win.first..win.last {
-            match vcfg.virtual_to_item(idx) {
-                VirtualItemIndex::Gap => {
-                    cards = cards.push(Self::favorites_block_separator(
-                        fav_n,
-                        sep_block_height,
-                        has_any_favorites,
-                    ));
-                }
-                VirtualItemIndex::Row(data_idx) => {
-                    let row_ref = if data_idx < fav_n {
-                        fav_rows[data_idx]
-                    } else {
-                        rest_rows[data_idx - fav_n]
-                    };
-                    if let Some(display_data) = self.display_cache.get(&row_ref.ticker) {
-                        cards = cards.push(self.ticker_card_container(
-                            row_ref.exchange,
-                            &row_ref.ticker,
-                            display_data,
-                            row_ref.is_favorited,
-                        ));
-                    }
-                }
-            }
-        }
-
-        cards = cards.push(bottom_space);
-        cards.into()
-    }
-
-    fn market_filter_btn<'a>(&'a self, label: &'a str, market: MarketKind) -> Button<'a, Message> {
-        let selected = self.selected_markets.contains(&market);
-
-        button(text(label).align_x(Alignment::Center))
-            .on_press(Message::ToggleMarketFilter(market))
-            .style(move |theme, status| style::controls::ghost_button(theme, status, selected))
-    }
-
-    fn exchange_filter_btn<'a>(&'a self, venue: Venue) -> Element<'a, Message> {
-        let unavailable = self.unavailable_exchanges.contains(&venue);
-        let selected = self.selected_exchanges.contains(&venue);
-        let stats_loading = self.stats_fetch_state.is_in_flight(venue);
-        let metadata_loading = self.metadata.is_in_flight(venue);
-
-        let mut content = row![
-            icon_text(style::venue_icon(venue), 12).align_x(Alignment::Center),
-            text(venue.to_string()),
-        ]
-        .spacing(4)
-        .width(Length::Fill)
-        .align_y(Vertical::Center);
-
-        if metadata_loading {
-            content = content.push(text(self.metadata_fetch_state.loading_dots()));
-        } else if stats_loading {
-            content = content.push(text(self.stats_fetch_state.loading_dots()));
-        } else if unavailable {
-            let unavailable_mark = text("!").style(move |theme: &Theme| {
-                let palette = theme.palette();
-                iced::widget::text::Style {
-                    color: Some(palette.danger.base.color),
-                }
-            });
-            content = content.push(unavailable_mark);
-        }
-
-        if selected && !unavailable {
-            content = content
-                .push(space::horizontal())
-                .push(container(icon_text(Icon::Checkmark, 12)));
-        }
-
-        let btn = button(content)
-            .style(move |theme, status| style::controls::ghost_button(theme, status, selected))
-            .width(Length::Fill);
-
-        let btn = if unavailable {
-            btn
-        } else {
-            btn.on_press(Message::ToggleExchangeFilter(venue))
-        };
-
-        let btn_with_tooltip = tooltip_with_delay(
-            btn,
-            if unavailable {
-                Some(EXCHANGE_UNAVAILABLE_TOOLTIP)
-            } else {
-                None
-            },
-            iced::widget::tooltip::Position::Top,
-            Duration::from_millis(250),
-        );
-
-        let row_content: Element<'a, Message> = if unavailable {
-            let retry_btn = button(text("Retry")).style(style::controls::standard_button);
-
-            let retry_btn = if metadata_loading {
-                retry_btn
-            } else {
-                retry_btn.on_press(Message::RetryMetadataFetch(venue))
-            };
-
-            let controls = row![retry_btn]
-                .spacing(2)
-                .align_y(Vertical::Center)
-                .width(Length::Shrink);
-
-            row![container(btn_with_tooltip).width(Length::Fill), controls]
-                .spacing(4)
-                .align_y(Vertical::Center)
-                .into()
-        } else {
-            btn_with_tooltip
-        };
-
-        container(row_content)
-            .padding(2)
-            .style(style::dragger_row_container)
-            .into()
-    }
-
-    fn separator_height(&self, fav_n: usize) -> f32 {
-        if self.show_favorites {
-            FAVORITES_SEPARATOR_HEIGHT
-                + if fav_n == 0 {
-                    FAVORITES_EMPTY_HINT_HEIGHT
-                } else {
-                    0.0
-                }
-        } else {
-            0.0
-        }
-    }
-
-    fn favorites_block_separator<'a>(
-        fav_n: usize,
-        sep_block_height: f32,
-        has_any_favorites: bool,
-    ) -> Element<'a, Message> {
-        let col = if fav_n == 0 {
-            let hint = if has_any_favorites {
-                "No favorited tickers match filters"
-            } else {
-                "Favorited tickers will appear here"
-            };
-            column![
-                text(hint).size(crate::style::text_size::SMALL),
-                rule::horizontal(2.0).style(style::split_ruler),
-            ]
-            .spacing(8)
-            .align_x(Horizontal::Center)
-            .width(Length::Fill)
-        } else {
-            column![rule::horizontal(2.0).style(style::split_ruler),]
-                .align_x(Horizontal::Center)
-                .spacing(16)
-                .width(Length::Fill)
-        };
-
-        container(col)
-            .width(Length::Fill)
-            .height(Length::Fixed(sep_block_height))
-            .padding(padding::top(if fav_n == 0 { 12 } else { 4 }))
-            .into()
-    }
-
-    fn sort_and_filter_col(&self, fav_n: usize, rest_n: usize) -> Element<'_, Message> {
-        let volume_sort_button = self.sort_btn("Volume", SortOptions::VolumeAsc);
-        let volume_sort = volume_sort_button.style(move |theme, status| {
-            style::controls::ghost_button(
-                theme,
-                status,
-                matches!(
-                    self.selected_sort_option,
-                    SortOptions::VolumeAsc | SortOptions::VolumeDesc
-                ),
-            )
-        });
-
-        let change_sort_button = self.sort_btn("Change", SortOptions::ChangeAsc);
-        let daily_change = change_sort_button.style(move |theme, status| {
-            style::controls::ghost_button(
-                theme,
-                status,
-                matches!(
-                    self.selected_sort_option,
-                    SortOptions::ChangeAsc | SortOptions::ChangeDesc
-                ),
-            )
-        });
-
-        let spot_market_button = self.market_filter_btn("Spot", MarketKind::Spot);
-        let linear_markets_btn = self.market_filter_btn("Linear", MarketKind::LinearPerps);
-        let inverse_markets_btn = self.market_filter_btn("Inverse", MarketKind::InversePerps);
-
-        let exchange_filters = {
-            let mut col = column![];
-            for venue in Venue::ALL {
-                col = col.push(self.exchange_filter_btn(venue));
-            }
-            col.spacing(4)
-        };
-
-        let total = rest_n + fav_n;
-
-        column![
-            rule::horizontal(2.0).style(style::split_ruler),
-            row![
-                Space::new()
-                    .width(Length::FillPortion(2))
-                    .height(Length::Shrink),
-                volume_sort,
-                Space::new()
-                    .width(Length::FillPortion(1))
-                    .height(Length::Shrink),
-                daily_change,
-                Space::new()
-                    .width(Length::FillPortion(2))
-                    .height(Length::Shrink),
-            ]
-            .spacing(4),
-            rule::horizontal(1.0).style(style::split_ruler),
-            row![
-                spot_market_button.width(Length::Fill),
-                linear_markets_btn.width(Length::Fill),
-                inverse_markets_btn.width(Length::Fill),
-            ]
-            .spacing(4),
-            rule::horizontal(1.0).style(style::split_ruler),
-            exchange_filters,
-            rule::horizontal(1.0).style(style::split_ruler),
-            text(if total == 0 {
-                "No tickers match filters".to_string()
-            } else {
-                let ticker_str = if total == 1 { "ticker" } else { "tickers" };
-                let exchanges = self.selected_exchanges.len();
-                let exchange_str = if exchanges == 1 {
-                    "exchange"
-                } else {
-                    "exchanges"
-                };
-                format!(
-                    "Showing {} {} from {} {}",
-                    total, ticker_str, exchanges, exchange_str
-                )
-            })
-            .align_x(Alignment::Center),
-            rule::horizontal(2.0).style(style::split_ruler),
-        ]
-        .align_x(Alignment::Center)
-        .spacing(8)
-        .into()
-    }
-
-    fn sort_btn<'a>(
-        &'a self,
-        label: &'a str,
-        sort_option: SortOptions,
-    ) -> Button<'a, Message, Theme, Renderer> {
-        let (asc_variant, desc_variant) = match sort_option {
-            SortOptions::VolumeAsc => (SortOptions::VolumeAsc, SortOptions::VolumeDesc),
-            SortOptions::ChangeAsc => (SortOptions::ChangeAsc, SortOptions::ChangeDesc),
-            _ => (sort_option, sort_option), // fallback
-        };
-
-        button(
-            row![
-                text(label),
-                icon_text(
-                    if self.selected_sort_option == desc_variant {
-                        Icon::SortDesc
-                    } else {
-                        Icon::SortAsc
-                    },
-                    14
-                )
-            ]
-            .spacing(4)
-            .align_y(Vertical::Center),
-        )
-        .style(style::controls::standard_button)
-        .on_press(Message::ChangeSortOption(asc_variant))
-    }
-
-    fn header_offset(&self) -> f32 {
-        TOP_BAR_HEIGHT
-            + if self.show_sort_options {
-                SORT_AND_FILTER_HEIGHT
-            } else {
-                0.0
-            }
-    }
-
-    fn top_bar(&self) -> Element<'_, Message> {
-        row![
-            text_input("Search for a ticker...", &self.search_query)
-                .style(style::controls::search_input)
-                .on_input(Message::UpdateSearchQuery)
-                .id("full_ticker_search_box")
-                .align_x(Horizontal::Left)
-                .padding(6),
-            button(
-                icon_text(Icon::Sort, 14)
-                    .align_x(Horizontal::Center)
-                    .align_y(Vertical::Center)
-            )
-            .height(28)
-            .width(28)
-            .on_press(Message::ShowSortingOptions)
-            .style(move |theme, status| {
-                style::controls::icon_button(theme, status, self.show_sort_options)
-            }),
-            button(
-                icon_text(Icon::StarFilled, 12)
-                    .align_x(Horizontal::Center)
-                    .align_y(Vertical::Center)
-            )
-            .width(28)
-            .height(28)
-            .on_press(Message::ToggleFavorites)
-            .style(move |theme, status| {
-                style::controls::icon_button(theme, status, self.show_favorites)
-            })
-        ]
-        .align_y(Vertical::Center)
-        .spacing(4)
-        .into()
-    }
-
-    fn filtered_rows<'a>(
-        &'a self,
-        search_upper: &str,
-        excluded: Option<&FxHashSet<Ticker>>,
-    ) -> (Vec<&'a TickerRowData>, Vec<&'a TickerRowData>) {
-        let matches_market =
-            |row: &TickerRowData| self.selected_markets.contains(&row.ticker.market_type());
-        let matches_exchange =
-            |row: &TickerRowData| self.selected_exchanges.contains(&row.exchange.venue());
-
-        // Collect fav_rows with search ranks
-        let mut fav_rows: Vec<_> = if self.show_favorites {
-            self.ticker_rows
-                .iter()
-                .filter(|row| {
-                    row.is_favorited
-                        && !excluded.is_some_and(|ex| ex.contains(&row.ticker))
-                        && matches_market(row)
-                        && matches_exchange(row)
-                })
-                .filter_map(|row| {
-                    calc_search_rank(&row.ticker, search_upper).map(|rank| (row, rank))
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-        // Sort by (match bucket/pos), then selected sort, then length as last resort
-        fav_rows.sort_by(|(a, ra), (b, rb)| {
-            (ra.bucket, ra.pos)
-                .cmp(&(rb.bucket, rb.pos))
-                .then_with(|| compare_ticker_rows_by_sort(a, b, self.selected_sort_option))
-                .then_with(|| ra.len.cmp(&rb.len))
-        });
-        let fav_rows: Vec<&TickerRowData> = fav_rows.into_iter().map(|(row, _)| row).collect();
-
-        // Collect rest_rows with search ranks
-        let mut rest_rows: Vec<_> = self
-            .ticker_rows
-            .iter()
-            .filter(|row| {
-                (!self.show_favorites || !row.is_favorited)
-                    && !excluded.is_some_and(|ex| ex.contains(&row.ticker))
-                    && matches_market(row)
-                    && matches_exchange(row)
-            })
-            .filter_map(|row| calc_search_rank(&row.ticker, search_upper).map(|rank| (row, rank)))
-            .collect();
-
-        // Sort by (match bucket/pos), then selected sort, then length as last resort
-        rest_rows.sort_by(|(a, ra), (b, rb)| {
-            (ra.bucket, ra.pos)
-                .cmp(&(rb.bucket, rb.pos))
-                .then_with(|| compare_ticker_rows_by_sort(a, b, self.selected_sort_option))
-                .then_with(|| ra.len.cmp(&rb.len))
-        });
-        let rest_rows: Vec<&TickerRowData> = rest_rows.into_iter().map(|(row, _)| row).collect();
-
-        (fav_rows, rest_rows)
-    }
-
-    fn ticker_card_container<'a>(
-        &self,
-        exchange: Exchange,
-        ticker: &'a Ticker,
-        display_data: &'a TickerDisplayData,
-        is_fav: bool,
-    ) -> Element<'a, Message> {
-        if let Some(selected_ticker) = &self.expand_ticker_card {
-            let selected_exchange = selected_ticker.exchange;
-            if ticker == selected_ticker && exchange == selected_exchange {
-                container(Self::expanded_ticker_card(ticker, display_data, is_fav))
-                    .style(style::ticker_card)
-                    .into()
-            } else {
-                Self::ticker_card(ticker, display_data)
-            }
-        } else {
-            Self::ticker_card(ticker, display_data)
-        }
-    }
-
-    fn ticker_card<'a>(
-        ticker: &Ticker,
-        display_data: &'a TickerDisplayData,
-    ) -> Element<'a, Message> {
-        let color_column = container(column![])
-            .height(Length::Fill)
-            .width(Length::Fixed(2.0))
-            .style(move |theme| style::ticker_card_bar(theme, display_data.card_color_alpha));
-
-        let price_display =
-            if let Some(unchanged_part) = display_data.price_unchanged_part.as_deref() {
-                let changed_part = display_data
-                    .price_changed_part
-                    .as_deref()
-                    .unwrap_or_default();
-                if changed_part.is_empty() {
-                    row![text(unchanged_part)]
-                } else {
-                    row![
-                        text(unchanged_part),
-                        text(changed_part).style(move |theme: &Theme| {
-                            let palette = theme.palette();
-                            iced::widget::text::Style {
-                                color: Some(match display_data.price_change.as_ref() {
-                                    Some(PriceChange::Increased) => palette.success.base.color,
-                                    Some(PriceChange::Decreased) => palette.danger.base.color,
-                                    _ => palette.background.base.text,
-                                }),
-                            }
-                        })
-                    ]
-                }
-            } else {
-                row![text("-")]
-            };
-
-        let icon = icon_text(style::venue_icon(ticker.exchange.venue()), 12);
-        let display_ticker = {
-            if display_data.display_ticker.chars().count() >= 11 {
-                let truncated: String = display_data.display_ticker.chars().take(9).collect();
-                format!("{}...", truncated)
-            } else {
-                format!(
-                    "{}{}",
-                    display_data.display_ticker,
-                    market_suffix(ticker.market_type())
-                )
-            }
-        };
-
-        container(
-            button(
-                row![
-                    color_column,
-                    column![
-                        row![
-                            row![icon, text(display_ticker),]
-                                .spacing(2)
-                                .align_y(alignment::Vertical::Center),
-                            Space::new().width(Length::Fill).height(Length::Shrink),
-                            text(&display_data.daily_change_pct),
-                        ]
-                        .spacing(4)
-                        .align_y(alignment::Vertical::Center),
-                        row![
-                            price_display,
-                            Space::new().width(Length::Fill).height(Length::Shrink),
-                            text(&display_data.volume_display),
-                        ]
-                        .spacing(4),
-                    ]
-                    .padding(padding::left(8).right(8).bottom(4).top(4))
-                    .spacing(4),
-                ]
-                .align_y(Alignment::Center),
-            )
-            .style(style::button::ticker_card)
-            .on_press(Message::ExpandTickerCard(Some(*ticker))),
-        )
-        .height(Length::Fixed(56.0))
-        .into()
-    }
-
-    fn expanded_ticker_card<'a>(
-        ticker: &Ticker,
-        display_data: &'a TickerDisplayData,
-        is_fav: bool,
-    ) -> Element<'a, Message> {
-        let (ticker_str, market) = ticker.display_symbol_and_type();
-        let exchange_icon = style::venue_icon(ticker.exchange.venue());
-
-        let init_content_btn = |content: ContentKind, ticker: Ticker, width: f32| {
-            let label = content.to_string();
-            button(text(label).align_x(Horizontal::Center))
-                .style(style::controls::standard_button)
-                .on_press(Message::TickerSelected(ticker, Some(content)))
-                .width(Length::Fixed(width))
-        };
-
-        column![
-            row![
-                button(icon_text(Icon::Return, 11))
-                    .on_press(Message::ExpandTickerCard(None))
-                    .style(move |theme, status| style::controls::icon_button(theme, status, false)),
-                button(if is_fav {
-                    icon_text(Icon::StarFilled, 11)
-                } else {
-                    icon_text(Icon::Star, 11)
-                })
-                .on_press(Message::FavoriteTicker(*ticker))
-                .style(move |theme, status| style::controls::icon_button(theme, status, false)),
-            ]
-            .spacing(2),
-            row![
-                icon_text(exchange_icon, 12),
-                text(
-                    ticker_str
-                        + " "
-                        + &market.to_string()
-                        + match market {
-                            MarketKind::Spot => "",
-                            MarketKind::LinearPerps | MarketKind::InversePerps => " Perp",
-                        }
-                ),
-            ]
-            .spacing(2),
-            container(
-                column![
-                    row![
-                        text("Last Updated Price: ").size(crate::style::text_size::SMALL),
-                        Space::new().width(Length::Fill).height(Length::Shrink),
-                        text(display_data.mark_price_display.as_deref().unwrap_or("-"))
-                    ],
-                    row![
-                        text("Daily Change: ").size(crate::style::text_size::SMALL),
-                        Space::new().width(Length::Fill).height(Length::Shrink),
-                        text(&display_data.daily_change_pct),
-                    ],
-                    row![
-                        text("Daily Volume: ").size(crate::style::text_size::SMALL),
-                        Space::new().width(Length::Fill).height(Length::Shrink),
-                        text(&display_data.volume_display),
-                    ],
-                ]
-                .spacing(2)
-            )
-            .style(|theme: &Theme| {
-                let palette = theme.palette();
-                iced::widget::container::Style {
-                    text_color: Some(palette.background.base.text.scale_alpha(0.9)),
-                    ..Default::default()
-                }
-            }),
-            column![
-                init_content_btn(ContentKind::HeatmapChart, *ticker, 180.0),
-                init_content_btn(ContentKind::ShaderHeatmap, *ticker, 180.0),
-                init_content_btn(ContentKind::FootprintChart, *ticker, 180.0),
-                init_content_btn(ContentKind::CandlestickChart, *ticker, 180.0),
-                init_content_btn(ContentKind::ComparisonChart, *ticker, 180.0),
-                init_content_btn(ContentKind::GexChart, *ticker, 180.0),
-                init_content_btn(ContentKind::TimeAndSales, *ticker, 160.0),
-                init_content_btn(ContentKind::Ladder, *ticker, 160.0),
-            ]
-            .width(Length::Fill)
-            .spacing(2)
-        ]
-        .padding(padding::top(8).right(16).left(16).bottom(16))
-        .spacing(12)
-        .into()
-    }
-}
-
-impl TickersTable {
-    /// Compact table view with a denser layout and no sorting/filtering options.
-    ///
-    /// Sorting and filtering is still applied based on the main table's settings.
-    /// Includes a separate section at the top for tickers used in the pane.
-    pub fn view_compact_with<'a, M, FSelect, FSearch, FScroll>(
-        &'a self,
-        bounds: Size,
-        search_query: &'a str,
-        search_box_id: &'a iced::widget::Id,
-        scroll_offset: AbsoluteOffset,
-        on_select: FSelect,
-        on_search: FSearch,
-        on_scroll: FScroll,
-        selected_tickers: Option<&[TickerInfo]>,
-        base_ticker: Option<TickerInfo>,
-        underlying_filter: Option<exchange::options::OptionsUnderlying>,
-        supported_options_only: bool,
-    ) -> Element<'a, M>
-    where
-        M: 'a + Clone,
-        FSelect: 'static + Copy + Fn(RowSelection) -> M,
-        FSearch: 'static + Copy + Fn(String) -> M,
-        FScroll: 'static + Copy + Fn(scrollable::Viewport) -> M,
-    {
-        let injected_q = search_query.to_uppercase();
-
-        let selection_enabled = selected_tickers.is_some();
-
-        let mut selected_set: FxHashSet<Ticker> = selected_tickers
-            .map(|slice| slice.iter().map(|ti| ti.ticker).collect())
-            .unwrap_or_default();
-        if let Some(bt) = base_ticker {
-            selected_set.insert(bt.ticker);
-        }
-
-        let (mut fav_rows, mut rest_rows) = self.filtered_rows_compact(&injected_q, &selected_set);
-        let compatible = |row: &&TickerRowData| {
-            matches_options_filter(row.ticker, underlying_filter, supported_options_only)
-        };
-        fav_rows.retain(compatible);
-        rest_rows.retain(compatible);
-
-        let base_ticker_id = base_ticker.map(|bt| bt.ticker);
-        let selected_list: Vec<TickerInfo> = selected_tickers
-            .map(|slice| {
-                slice
-                    .iter()
-                    .copied()
-                    .filter(|ti| Some(ti.ticker) != base_ticker_id)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let selected_count = selected_list.len() + if base_ticker_id.is_some() { 1 } else { 0 };
-
-        let virtual_list = VirtualListConfig {
-            row_height: COMPACT_ROW_HEIGHT,
-            header_offset: self.header_offset_compact(selected_count),
-            overscan: OVERSCAN_BUFFER as usize,
-            gap: None,
-        };
-        let total_n = fav_rows.len() + rest_rows.len();
-        let win = virtual_list.window(scroll_offset.y, bounds.height, total_n);
-
-        let top_bar = self.compact_top_bar(search_query, search_box_id, on_search);
-        let selected_section =
-            self.compact_selected_section(base_ticker, selected_list, on_select, selection_enabled);
-
-        let list = self.compact_virtual_list(
-            &virtual_list,
-            win,
-            &fav_rows,
-            &rest_rows,
-            on_select,
-            selection_enabled,
-        );
-
-        let mut content = column![top_bar]
-            .spacing(8)
-            .padding(padding::right(8))
-            .width(Length::Fill);
-        if let Some(sel) = selected_section {
-            content = content
-                .push(sel)
-                .push(rule::horizontal(1.0).style(style::split_ruler));
-        }
-        content = content.push(list);
-
-        scrollable::Scrollable::with_direction(
-            content,
-            scrollable::Direction::Vertical(
-                scrollable::Scrollbar::new().width(8).scroller_width(6),
-            ),
-        )
-        .on_scroll(on_scroll)
-        .style(style::scroll_bar)
-        .into()
-    }
-
-    fn compact_virtual_list<'a, M, FSelect>(
-        &'a self,
-        vcfg: &VirtualListConfig,
-        win: VirtualWindow,
-        fav_rows: &[&'a TickerRowData],
-        rest_rows: &[&'a TickerRowData],
-        on_select: FSelect,
-        selection_enabled: bool,
-    ) -> Element<'a, M>
-    where
-        M: 'a + Clone,
-        FSelect: 'static + Copy + Fn(RowSelection) -> M,
-    {
-        let top_space = Space::new()
-            .width(Length::Shrink)
-            .height(Length::Fixed(win.top_space));
-        let bottom_space = Space::new()
-            .width(Length::Shrink)
-            .height(Length::Fixed(win.bottom_space));
-
-        let mut list = column![top_space].spacing(2);
-        for idx in win.first..win.last {
-            let VirtualItemIndex::Row(data_idx) = vcfg.virtual_to_item(idx) else {
-                continue;
-            };
-            let row_ref = if data_idx < fav_rows.len() {
-                fav_rows[data_idx]
-            } else {
-                rest_rows[data_idx - fav_rows.len()]
-            };
-
-            let label = self.label_with_suffix(row_ref.ticker);
-            let info_opt: Option<TickerInfo> = self
-                .metadata
-                .tickers()
-                .get(&row_ref.ticker)
-                .cloned()
-                .flatten();
-
-            let (left_action, right_action) = if selection_enabled {
-                (
-                    info_opt.map(RowSelection::Switch),
-                    Some(("Add", info_opt.map(RowSelection::Add))),
-                )
-            } else {
-                (info_opt.map(RowSelection::Switch), None)
-            };
-
-            let row_el = Self::mini_ticker_card(
-                row_ref.exchange,
-                label,
-                left_action,
-                right_action,
-                None,
-                on_select,
-            );
-
-            list = list.push(row_el);
-        }
-        list = list.push(bottom_space);
-
-        list.into()
-    }
-
-    fn compact_top_bar<'a, M, FSearch>(
-        &'a self,
-        search_query: &'a str,
-        search_box_id: &'a iced::widget::Id,
-        on_search: FSearch,
-    ) -> Element<'a, M>
-    where
-        M: 'a + Clone,
-        FSearch: 'static + Copy + Fn(String) -> M,
-    {
-        row![
-            text_input("Search for a ticker...", search_query)
-                .style(style::controls::search_input)
-                .on_input(on_search)
-                .id(search_box_id.clone())
-                .align_x(Alignment::Start)
-                .padding(6),
-        ]
-        .align_y(Alignment::Center)
-        .spacing(4)
-        .into()
-    }
-
-    fn compact_selected_section<'a, M, FSelect>(
-        &'a self,
-        base_ticker: Option<TickerInfo>,
-        selected_list: Vec<TickerInfo>,
-        on_select: FSelect,
-        selection_enabled: bool,
-    ) -> Option<Element<'a, M>>
-    where
-        M: 'a + Clone,
-        FSelect: 'static + Copy + Fn(RowSelection) -> M,
-    {
-        if base_ticker.is_none() && selected_list.is_empty() {
-            return None;
-        }
-
-        let mut col = column![].spacing(2);
-
-        if let Some(bt) = base_ticker {
-            let label = self.label_with_suffix(bt.ticker);
-            col = col.push(Self::mini_ticker_card(
-                bt.ticker.exchange,
-                label,
-                None,
-                None,
-                None,
-                on_select,
-            ));
-        }
-
-        for info in selected_list {
-            let label = self.label_with_suffix(info.ticker);
-
-            let (left_action, right) = if selection_enabled {
-                (
-                    Some(RowSelection::Switch(info)),
-                    Some(("Remove", Some(RowSelection::Remove(info)))),
-                )
-            } else {
-                (Some(RowSelection::Switch(info)), None)
-            };
-
-            col = col.push(Self::mini_ticker_card(
-                info.ticker.exchange,
-                label,
-                left_action,
-                right,
-                None,
-                on_select,
-            ));
-        }
-
-        Some(col.into())
-    }
-
-    fn label_with_suffix(&self, ticker: Ticker) -> String {
-        let mut s = if let Some(dd) = self.display_cache.get(&ticker) {
-            dd.display_ticker.clone()
-        } else {
-            let (s, _) = ticker.display_symbol_and_type();
-            s
-        };
-
-        s.push_str(market_suffix(ticker.market_type()));
-        s
-    }
-
-    fn filtered_rows_compact<'a>(
-        &'a self,
-        injected_q: &str,
-        excluded: &FxHashSet<Ticker>,
-    ) -> (Vec<&'a TickerRowData>, Vec<&'a TickerRowData>) {
-        self.filtered_rows(injected_q, Some(excluded))
-    }
-
-    fn header_offset_compact(&self, selected_count: usize) -> f32 {
-        const GAP: f32 = 8.0;
-        const RULE_H: f32 = 1.0;
-
-        let selected_block_height = if selected_count > 0 {
-            let rows_h = (selected_count as f32) * COMPACT_ROW_HEIGHT;
-            let gaps_h = ((selected_count.saturating_sub(1)) as f32) * 2.0;
-            rows_h + gaps_h
-        } else {
-            0.0
-        };
-
-        TOP_BAR_HEIGHT
-            + GAP
-            + if selected_count > 0 {
-                selected_block_height + RULE_H + (2.0 * GAP)
-            } else {
-                0.0
-            }
-    }
-
-    fn mini_ticker_card<'a, M, FSelect>(
-        exchange: Exchange,
-        label: String,
-        left_action: Option<RowSelection>,
-        right_label_and_action: Option<(&'static str, Option<RowSelection>)>,
-        chip_label: Option<&'static str>,
-        on_select: FSelect,
-    ) -> Element<'a, M>
-    where
-        M: 'a + Clone,
-        FSelect: 'static + Copy + Fn(RowSelection) -> M,
-    {
-        let icon = icon_text(style::venue_icon(exchange.venue()), 12);
-
-        let left_btn_base = button(
-            row![icon, text(label)]
-                .spacing(6)
-                .align_y(alignment::Vertical::Center)
-                .height(Length::Fill),
-        )
-        .style(|theme, status| style::controls::ghost_button(theme, status, false))
-        .width(Length::Fill)
-        .height(Length::Fill);
-
-        let left_btn = if let Some(sel) = left_action {
-            left_btn_base.on_press(on_select(sel))
-        } else {
-            left_btn_base
-        };
-
-        let right_el: Option<Element<'a, M>> = right_label_and_action.map(|(lbl, action)| {
-            let btn_base = button(
-                row![text(lbl).size(crate::style::text_size::SMALL)]
-                    .align_y(alignment::Vertical::Center)
-                    .height(Length::Fill),
-            )
-            .style(|theme, status| style::controls::ghost_button(theme, status, false))
-            .height(Length::Fill);
-
-            let btn = if let Some(act) = action {
-                btn_base.on_press(on_select(act))
-            } else {
-                btn_base
-            };
-
-            btn.into()
-        });
-
-        let chip_el: Option<Element<'a, M>> = chip_label.map(|lbl| {
-            container(text(lbl).size(crate::style::text_size::SMALL))
-                .padding([2, 6])
-                .style(style::dragger_row_container)
-                .into()
-        });
-
-        let mut row_content = row![left_btn].align_y(alignment::Vertical::Center);
-
-        if let Some(chip) = chip_el {
-            row_content = row_content.push(chip);
-        }
-        if let Some(right) = right_el {
-            row_content = row_content.push(iced::widget::rule::vertical(1.0));
-            row_content = row_content.push(right);
-        }
-
-        container(row_content)
-            .style(style::ticker_card)
-            .height(Length::Fixed(COMPACT_ROW_HEIGHT))
-            .width(Length::Fill)
-            .into()
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct VirtualListConfig {
-    row_height: f32,
-    header_offset: f32,
-    overscan: usize,
-    /// Optional gap inserted at a specific virtual index (`usize`=idx), with a fixed height(`f32`).
-    /// Used for the “favorites” separator in the full view. None for compact view.
-    gap: Option<(usize, f32)>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum VirtualItemIndex {
-    Row(usize),
-    Gap,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct VirtualWindow {
-    first: usize,
-    last: usize,
-    top_space: f32,
-    bottom_space: f32,
-}
-
-impl VirtualListConfig {
-    fn virtual_count(&self, total_rows: usize) -> usize {
-        total_rows + self.gap.map(|_| 1).unwrap_or(0)
-    }
-
-    fn total_height(&self, total_rows: usize) -> f32 {
-        (total_rows as f32) * self.row_height + self.gap.map(|(_, h)| h).unwrap_or(0.0)
-    }
-
-    fn index_start_y(&self, idx: usize) -> f32 {
-        match self.gap {
-            None => (idx as f32) * self.row_height,
-            Some((gap_idx, gap_h)) => {
-                let pre_gap_h = (gap_idx as f32) * self.row_height;
-                if idx <= gap_idx {
-                    (idx as f32) * self.row_height
-                } else {
-                    pre_gap_h + gap_h + ((idx - gap_idx - 1) as f32) * self.row_height
-                }
-            }
-        }
-    }
-
-    fn pos_to_index(&self, y_abs: f32) -> usize {
-        let y = (y_abs - self.header_offset).max(0.0);
-        match self.gap {
-            None => (y / self.row_height).floor().max(0.0) as usize,
-            Some((gap_idx, gap_h)) => {
-                let pre_gap_h = (gap_idx as f32) * self.row_height;
-                if y < pre_gap_h {
-                    (y / self.row_height).floor().max(0.0) as usize
-                } else if y < pre_gap_h + gap_h {
-                    gap_idx
-                } else {
-                    let off = y - pre_gap_h - gap_h;
-                    gap_idx + 1 + (off / self.row_height).floor().max(0.0) as usize
-                }
-            }
-        }
-    }
-
-    fn virtual_to_item(&self, idx: usize) -> VirtualItemIndex {
-        if let Some((gap_idx, _)) = self.gap {
-            if idx == gap_idx {
-                VirtualItemIndex::Gap
-            } else if idx < gap_idx {
-                VirtualItemIndex::Row(idx)
-            } else {
-                VirtualItemIndex::Row(idx - 1)
-            }
-        } else {
-            VirtualItemIndex::Row(idx)
-        }
-    }
-
-    fn window(&self, scroll_y: f32, viewport_h: f32, total_rows: usize) -> VirtualWindow {
-        let vcount = self.virtual_count(total_rows);
-        let scroll_y = scroll_y.max(0.0);
-        let scroll_bottom = scroll_y + viewport_h;
-
-        let mut first = self.pos_to_index(scroll_y).saturating_sub(self.overscan);
-        if first > vcount {
-            first = vcount;
-        }
-        let last = (self.pos_to_index(scroll_bottom) + 1 + self.overscan).min(vcount);
-
-        let total_h = self.total_height(total_rows);
-        let top_space = self.index_start_y(first);
-        let bottom_space = (total_h - self.index_start_y(last)).max(0.0);
-
-        VirtualWindow {
-            first,
-            last,
-            top_space,
-            bottom_space,
-        }
-    }
-}
-
 /// Small timer state for exchange-toggle debouncing.
 #[derive(Debug)]
 enum DebounceState {
@@ -1728,32 +686,6 @@ enum DebounceState {
     Idle,
     /// Fetch is delayed until deadline.
     Waiting { deadline: Instant },
-}
-
-/// Tracks only the loading-dot animation; in-flight state lives in
-/// [`MarketMetadata`], so fetch tracking has a single owner.
-#[derive(Debug, Default)]
-struct MetadataFetchState {
-    loading_phase: u8,
-}
-
-impl MetadataFetchState {
-    fn tick_loading_phase(&mut self, any_in_flight: bool) {
-        if !any_in_flight {
-            self.loading_phase = 0;
-            return;
-        }
-
-        self.loading_phase = (self.loading_phase + 1) % 3;
-    }
-
-    fn loading_dots(&self) -> &'static str {
-        match self.loading_phase {
-            0 => ".",
-            1 => "..",
-            _ => "...",
-        }
-    }
 }
 
 fn fetch_ticker_stats_task(
@@ -1854,14 +786,12 @@ fn fetch_metadata_task(handles: &AdapterHandles, venue: Venue) -> Task<Message> 
 /// - `in_flight_venues`: exchanges currently being fetched (avoid duplicates).
 /// - `last_started_at`: last fetch start times (enforce cooldown/rate-limit).
 /// - `force_refresh_venues`: one-time cooldown bypass for first enable.
-/// - `loading_phase`: simple frame counter for `.`, `..`, `...` indicator.
 #[derive(Debug)]
 struct StatsFetchState {
     debounce: DebounceState,
     in_flight_venues: FxHashSet<Venue>,
     last_started_at: FxHashMap<Venue, Instant>,
     force_refresh_venues: FxHashSet<Venue>,
-    loading_phase: u8,
 }
 
 impl Default for StatsFetchState {
@@ -1871,7 +801,6 @@ impl Default for StatsFetchState {
             in_flight_venues: FxHashSet::default(),
             last_started_at: FxHashMap::default(),
             force_refresh_venues: FxHashSet::default(),
-            loading_phase: 0,
         }
     }
 }
@@ -1943,35 +872,7 @@ impl StatsFetchState {
     /// Marks a venue request as completed and returns true when no fetches are in-flight.
     fn complete_venue(&mut self, venue: Venue) -> bool {
         self.in_flight_venues.remove(&venue);
-        let empty = self.in_flight_venues.is_empty();
-        if empty {
-            self.loading_phase = 0;
-        }
-        empty
-    }
-
-    /// Returns true when this venue currently has a running stats fetch.
-    fn is_in_flight(&self, venue: Venue) -> bool {
-        self.in_flight_venues.contains(&venue)
-    }
-
-    /// Advances loading animation while any venue is in-flight.
-    fn tick_loading_phase(&mut self) {
-        if self.in_flight_venues.is_empty() {
-            self.loading_phase = 0;
-            return;
-        }
-
-        self.loading_phase = (self.loading_phase + 1) % 3;
-    }
-
-    /// Returns loading indicator frame: `.`, `..`, `...`.
-    fn loading_dots(&self) -> &'static str {
-        match self.loading_phase {
-            0 => ".",
-            1 => "..",
-            _ => "...",
-        }
+        self.in_flight_venues.is_empty()
     }
 }
 
@@ -1979,48 +880,136 @@ impl StatsFetchState {
 mod options_filter_tests {
     use super::*;
     use exchange::options::OptionsUnderlying;
+    use exchange::unit::{Price, Qty};
 
-    fn ticker(symbol: &str) -> Ticker {
-        Ticker::new(symbol, Exchange::BinanceLinear)
+    fn info(symbol: &str, exchange: Exchange) -> TickerInfo {
+        let ticker = Ticker::new(symbol, exchange);
+        TickerInfo::new(ticker, 0.01, 0.001, None)
+    }
+
+    fn build_table(infos: &[TickerInfo], settings: &Settings) -> TickersTable {
+        let client = reqwest::Client::new();
+        let handles = AdapterHandles::spawn_venues(&client, std::iter::empty::<Venue>(), None);
+        let (mut table, _task) =
+            TickersTable::new_with_settings(settings, handles, MarketMetadata::default());
+        let mut by_venue: HashMap<Venue, HashMap<Ticker, Option<TickerInfo>>> = HashMap::new();
+        for info in infos {
+            by_venue
+                .entry(info.ticker.exchange.venue())
+                .or_default()
+                .insert(info.ticker, Some(*info));
+        }
+        for (venue, entries) in by_venue {
+            table.update(Message::UpdateMetadata(
+                venue,
+                entries,
+                MetadataSource::Fresh,
+            ));
+        }
+        table
+    }
+
+    fn test_settings() -> Settings {
+        Settings {
+            favorited_tickers: vec![],
+            selected_exchanges: vec![],
+            ..Settings::default()
+        }
     }
 
     #[test]
-    fn gex_selector_only_accepts_supported_underlyings() {
-        assert!(matches_options_filter(ticker("BTCUSDT"), None, true));
-        assert!(matches_options_filter(ticker("ETHUSDT"), None, true));
-        assert!(matches_options_filter(ticker("XAUTUSDT"), None, true));
-        assert!(matches_options_filter(ticker("SOLUSDT"), None, true));
-        assert!(!matches_options_filter(ticker("XRPUSDT"), None, true));
-        assert!(matches_options_filter(
-            ticker("SOLUSDT"),
-            Some(OptionsUnderlying::Sol),
-            false
+    fn indexed_catalog_marks_supported_gex_underlyings() {
+        let infos = [
+            info("BTCUSDT", Exchange::BinanceLinear),
+            info("ETHUSDT", Exchange::BinanceLinear),
+            info("XAUTUSDT", Exchange::BybitLinear),
+            info("SOLUSDT", Exchange::BinanceLinear),
+            info("XRPUSDT", Exchange::BinanceLinear),
+        ];
+        let table = build_table(&infos, &test_settings());
+        let underlying = |symbol: &str| {
+            table
+                .indexed_catalog()
+                .iter()
+                .find(|entry| entry.display_symbol == symbol)
+                .expect("catalog entry")
+                .gex_underlying
+        };
+        assert_eq!(underlying("BTCUSDT"), Some(OptionsUnderlying::Btc));
+        assert_eq!(underlying("ETHUSDT"), Some(OptionsUnderlying::Eth));
+        assert_eq!(underlying("XAUTUSDT"), Some(OptionsUnderlying::Gld));
+        assert_eq!(underlying("SOLUSDT"), Some(OptionsUnderlying::Sol));
+        assert_eq!(underlying("XRPUSDT"), None);
+    }
+
+    #[test]
+    fn catalog_revision_changes_only_on_catalog_updates() {
+        let btc = info("BTCUSDT", Exchange::BinanceLinear);
+        let mut table = build_table(&[btc], &test_settings());
+        let revision = table.catalog_revision();
+        assert!(revision > 0);
+
+        let entries = table.indexed_catalog();
+        assert_eq!(entries.len(), 1);
+        let entry = &entries[0];
+        assert_eq!(entry.display_symbol, "BTCUSDT");
+        assert_eq!(entry.symbol_lower, "btcusdt");
+        assert_eq!(entry.symbol_upper, "BTCUSDT");
+        assert_eq!(entry.raw_upper, "BTCUSDT");
+        assert_eq!(entry.asset_name, Some("Bitcoin"));
+        assert_eq!(entry.asset_lower, "bitcoin");
+        assert_eq!(entry.venue, Venue::Binance);
+        assert_eq!(entry.venue_label, "Binance");
+        assert_eq!(entry.venue_lower, "binance");
+        assert!(!entry.exchange_lower.is_empty());
+        assert!(!entry.is_spot);
+
+        table.update(Message::UpdateSearchQuery("eth".into()));
+        table.update(Message::SetMarketFilter(MarketFilter::Perpetuals));
+        table.update(Message::SetVenueFilter(Some(Venue::Binance)));
+        assert_eq!(table.catalog_revision(), revision);
+        assert_eq!(table.indexed_catalog().len(), 1);
+
+        table.update(Message::UpdateStats(
+            Venue::Binance,
+            HashMap::from([(
+                btc.ticker,
+                TickerStats {
+                    mark_price: Price::from_f64(50_000.0),
+                    daily_price_chg: 1.5,
+                    daily_volume: Qty::from_f64(1_000_000.0),
+                },
+            )]),
         ));
-        assert!(!matches_options_filter(
-            ticker("BTCUSDT"),
-            Some(OptionsUnderlying::Sol),
-            false
-        ));
-        assert!(matches_options_filter(
-            ticker("BTCUSDT"),
-            Some(OptionsUnderlying::Btc),
-            false
-        ));
-        assert!(!matches_options_filter(
-            ticker("ETHUSDT"),
-            Some(OptionsUnderlying::Btc),
-            false
-        ));
-        assert!(matches_options_filter(
-            ticker("XAUTUSDT"),
-            Some(OptionsUnderlying::Gld),
-            false
-        ));
-        assert!(!matches_options_filter(
-            ticker("BTCUSDT"),
-            Some(OptionsUnderlying::Gld),
-            false
-        ));
+        let revision_after_stats = table.catalog_revision();
+        assert!(revision_after_stats > revision);
+        let stats_entry = &table.indexed_catalog()[0];
+        assert!(stats_entry.stats.is_some());
+
+        table.update(Message::FavoriteTicker(btc.ticker));
+        assert!(table.catalog_revision() > revision_after_stats);
+        assert!(table.indexed_catalog()[0].is_favorited);
+    }
+
+    #[test]
+    fn picker_filter_changes_persist_in_settings() {
+        let btc = info("BTCUSDT", Exchange::BinanceSpot);
+        let mut table = build_table(&[btc], &test_settings());
+        table.update(Message::SetMarketFilter(MarketFilter::Spot));
+        assert_eq!(table.settings().selected_markets, vec![MarketKind::Spot]);
+        assert!(!table.settings().show_favorites);
+
+        table.update(Message::SetMarketFilter(MarketFilter::Favorites));
+        assert!(table.settings().show_favorites);
+
+        table.update(Message::SetVenueFilter(Some(Venue::Binance)));
+        assert_eq!(table.settings().selected_exchanges, vec![Venue::Binance]);
+
+        table.update(Message::ClearFilters);
+        let settings = table.settings();
+        assert!(!settings.show_favorites);
+        assert_eq!(settings.selected_markets.len(), MarketKind::ALL.len());
+        assert_eq!(settings.selected_exchanges.len(), Venue::ALL.len());
     }
 }
 

@@ -19,6 +19,7 @@ pub mod color_picker;
 pub mod column_drag;
 pub mod decorate;
 pub mod drag_handle;
+pub mod market_picker;
 pub mod multi_split;
 pub mod toast;
 pub mod tooltip;

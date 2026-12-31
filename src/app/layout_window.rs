@@ -671,6 +671,13 @@ pub(crate) fn handle_dashboard_message(
                 }
                 Task::none()
             }
+            Some(dashboard::Event::ToggleFavoriteTicker(ticker)) => {
+                workspace
+                    .sidebar
+                    .tickers_table
+                    .update(dashboard::tickers_table::Message::FavoriteTicker(ticker));
+                Task::none()
+            }
             None => Task::none(),
         };
 
@@ -1166,6 +1173,13 @@ pub(crate) fn handle_layouts(
                 Task::none()
             };
             return reset_task.chain(auto_save_workspace_task(workspace, window_state));
+        }
+        Some(modal::layout_manager::Action::ToggleFavorite(ticker)) => {
+            workspace
+                .sidebar
+                .tickers_table
+                .update(dashboard::tickers_table::Message::FavoriteTicker(ticker));
+            return Task::none();
         }
         Some(modal::layout_manager::Action::Dismiss) => {
             workspace.sidebar.set_menu(None);

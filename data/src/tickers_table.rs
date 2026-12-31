@@ -180,6 +180,90 @@ pub fn market_suffix(market: MarketKind) -> &'static str {
     }
 }
 
+pub fn venue_label(venue: Venue) -> &'static str {
+    match venue {
+        Venue::Bybit => "Bybit",
+        Venue::Binance => "Binance",
+        Venue::Hyperliquid => "Hyperliquid",
+        Venue::Okex => "OKX",
+        Venue::Mexc => "MEXC",
+    }
+}
+
+pub fn venue_lower(venue: Venue) -> &'static str {
+    match venue {
+        Venue::Bybit => "bybit",
+        Venue::Binance => "binance",
+        Venue::Hyperliquid => "hyperliquid",
+        Venue::Okex => "okx",
+        Venue::Mexc => "mexc",
+    }
+}
+
+/// Returns the known display name and its lowercase search key for a ticker
+/// symbol. The lookup runs once when the market catalog is indexed.
+pub fn known_asset_names(ticker: &Ticker) -> Option<(&'static str, &'static str)> {
+    let (display, _) = ticker.display_symbol_and_type();
+    let upper = display.to_ascii_uppercase();
+    let trimmed = upper
+        .trim_end_matches(|character: char| {
+            character.is_ascii_digit() || matches!(character, '.' | '_' | '-' | '/' | ':')
+        })
+        .trim_end_matches("PERP");
+    let mut base = trimmed;
+    for suffix in ["USDT", "USDC", "BUSD", "USD"] {
+        if let Some(stripped) = base.strip_suffix(suffix)
+            && !stripped.is_empty()
+        {
+            base = stripped;
+            break;
+        }
+    }
+    asset_names_for_symbol(base)
+}
+
+pub fn known_asset_name(ticker: &Ticker) -> Option<&'static str> {
+    known_asset_names(ticker).map(|(name, _)| name)
+}
+
+fn asset_names_for_symbol(symbol: &str) -> Option<(&'static str, &'static str)> {
+    Some(match symbol {
+        "BTC" => ("Bitcoin", "bitcoin"),
+        "ETH" => ("Ethereum", "ethereum"),
+        "SOL" => ("Solana", "solana"),
+        "XRP" => ("XRP", "xrp"),
+        "BNB" => ("BNB", "bnb"),
+        "ADA" => ("Cardano", "cardano"),
+        "DOGE" => ("Dogecoin", "dogecoin"),
+        "AVAX" => ("Avalanche", "avalanche"),
+        "LINK" => ("Chainlink", "chainlink"),
+        "SUI" => ("Sui", "sui"),
+        "ARB" => ("Arbitrum", "arbitrum"),
+        "OP" => ("Optimism", "optimism"),
+        "MATIC" => ("Polygon", "polygon"),
+        "DOT" => ("Polkadot", "polkadot"),
+        "LTC" => ("Litecoin", "litecoin"),
+        "TRX" => ("TRON", "tron"),
+        "TON" => ("Toncoin", "toncoin"),
+        "SHIB" => ("Shiba Inu", "shiba inu"),
+        "ATOM" => ("Cosmos", "cosmos"),
+        "NEAR" => ("NEAR", "near"),
+        "APT" => ("Aptos", "aptos"),
+        "FIL" => ("Filecoin", "filecoin"),
+        "UNI" => ("Uniswap", "uniswap"),
+        "AAVE" => ("Aave", "aave"),
+        "INJ" => ("Injective", "injective"),
+        "SEI" => ("Sei", "sei"),
+        "TIA" => ("Celestia", "celestia"),
+        "PEPE" => ("Pepe", "pepe"),
+        "WIF" => ("dogwifhat", "dogwifhat"),
+        "ENA" => ("Ethena", "ethena"),
+        "ONDO" => ("Ondo", "ondo"),
+        "HYPE" => ("Hyperliquid", "hyperliquid"),
+        _ => return None,
+    })
+}
+
 pub fn compute_display_data(
     ticker: &Ticker,
     stats: &TickerStats,
