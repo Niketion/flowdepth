@@ -114,6 +114,14 @@ pub enum Message {
     StatsFetchFailed(Venue, data::InternalError),
 }
 
+/// Read-only view of one loaded market row for the global market switcher.
+#[derive(Debug, Clone, Copy)]
+pub struct MarketCatalogEntry {
+    pub ticker_info: TickerInfo,
+    pub stats: Option<TickerStats>,
+    pub is_favorited: bool,
+}
+
 pub struct TickersTable {
     pub metadata: MarketMetadata,
     ticker_rows: Vec<TickerRowData>,
@@ -201,6 +209,23 @@ impl TickersTable {
         indexed
             .or_else(|| self.ticker_rows.iter().find(|row| row.ticker == *ticker))
             .map(|row| row.stats)
+    }
+
+    /// Snapshot of the loaded catalog for the global market switcher.
+    /// Reads directly from the authoritative metadata and stats caches.
+    pub fn market_catalog(&self) -> Vec<MarketCatalogEntry> {
+        self.metadata
+            .tickers()
+            .iter()
+            .filter_map(|(ticker, info)| {
+                let ticker_info = (*info)?;
+                Some(MarketCatalogEntry {
+                    ticker_info,
+                    stats: self.ticker_stats(ticker),
+                    is_favorited: self.favorited_tickers.contains(ticker),
+                })
+            })
+            .collect()
     }
 
     pub fn update(&mut self, message: Message) -> Option<Action> {
@@ -496,15 +521,16 @@ impl TickersTable {
     }
 
     fn favorite_ticker(&mut self, ticker: Ticker) {
-        if let Some(&idx) = self.row_index.get(&ticker) {
-            let row = &mut self.ticker_rows[idx];
-            row.is_favorited = !row.is_favorited;
+        let is_favorited = if self.favorited_tickers.contains(&ticker) {
+            self.favorited_tickers.remove(&ticker);
+            false
+        } else {
+            self.favorited_tickers.insert(ticker);
+            true
+        };
 
-            if row.is_favorited {
-                self.favorited_tickers.insert(ticker);
-            } else {
-                self.favorited_tickers.remove(&ticker);
-            }
+        if let Some(&idx) = self.row_index.get(&ticker) {
+            self.ticker_rows[idx].is_favorited = is_favorited;
         }
     }
 

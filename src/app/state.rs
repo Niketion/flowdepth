@@ -68,6 +68,7 @@ pub(crate) struct GexServices {
 
 pub(crate) struct ModalState {
     pub(crate) command_palette: modal::command_palette::CommandPalette,
+    pub(crate) market_switcher: modal::market_switcher::MarketSwitcher,
     pub(crate) confirm_dialog: Option<screen::ConfirmDialog<Message>>,
     pub(crate) startup_warning: Option<StartupWarning>,
     pub(crate) network_editor: NetworkEditor,

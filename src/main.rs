@@ -324,6 +324,7 @@ enum Message {
     ToggleDialogModal(Option<screen::ConfirmDialog<Message>>),
     NetworkEditor(modal::network_editor::Message),
     Layouts(modal::layout_manager::Message),
+    MarketSwitcher(modal::market_switcher::Message),
     TemplateImported(Result<Option<Vec<u8>>, String>),
     TemplateExported(Result<Option<String>, String>),
     AudioStream(modal::audio::Message),
@@ -570,6 +571,7 @@ impl Flowsurface {
             },
             modals: app::state::ModalState {
                 command_palette: modal::command_palette::CommandPalette::default(),
+                market_switcher: modal::market_switcher::MarketSwitcher::new(),
                 confirm_dialog: None,
                 startup_warning,
                 network_editor: NetworkEditor::new(&saved_state.network),
@@ -853,6 +855,7 @@ impl Flowsurface {
                     app::layout_window::handle_go_back(
                         &mut self.workspace,
                         &mut self.modals.confirm_dialog,
+                        &mut self.modals.market_switcher,
                         self.window.main_window.id,
                     )
                 }
@@ -860,11 +863,15 @@ impl Flowsurface {
             Message::SettingsPage(message) => {
                 if matches!(&message, screen::settings_page::Message::Open(_)) {
                     self.workspace.sidebar.close_overlays();
+                    self.modals.market_switcher.dismiss();
                 }
                 self.modals.settings_page.update(message);
                 Task::none()
             }
             Message::CommandPalette(message) => {
+                if matches!(&message, modal::command_palette::Message::Toggle) {
+                    self.modals.market_switcher.dismiss();
+                }
                 let (task, action) = {
                     let ctx = command_palette_context(
                         &self.workspace,
@@ -1033,6 +1040,25 @@ impl Flowsurface {
                     message,
                 )
             }
+            Message::MarketSwitcher(message) => {
+                if matches!(&message, modal::market_switcher::Message::Toggle)
+                    && !self.modals.market_switcher.is_open()
+                {
+                    self.workspace.sidebar.set_menu(None);
+                    self.workspace.sidebar.close_overlays();
+                    self.modals
+                        .settings_page
+                        .update(screen::settings_page::Message::Close);
+                    self.workspace.layout_manager.reset_switcher_state();
+                }
+                app::layout_window::handle_market_switcher(
+                    &mut self.modals.market_switcher,
+                    &self.window,
+                    &self.market.data_sources.exchange,
+                    &mut self.workspace,
+                    message,
+                )
+            }
             Message::TemplateImported(result) => app::layout_window::handle_template_imported(
                 &mut self.workspace,
                 &mut self.notifications,
@@ -1062,6 +1088,16 @@ impl Flowsurface {
                 msg,
             ),
             Message::Sidebar(message) => {
+                if matches!(
+                    &message,
+                    dashboard::sidebar::Message::ToggleSidebarMenu(Some(_))
+                        | dashboard::sidebar::Message::ToggleSettingsPage
+                        | dashboard::sidebar::Message::TickersTable(
+                            dashboard::tickers_table::Message::ToggleTable
+                        )
+                ) {
+                    self.modals.market_switcher.dismiss();
+                }
                 let settings_category = match &message {
                     dashboard::sidebar::Message::ToggleSidebarMenu(Some(menu)) => {
                         screen::settings_page::SettingsCategory::from_sidebar_menu(*menu)
@@ -1368,7 +1404,8 @@ impl Flowsurface {
 
             let menu_open = self.workspace.sidebar.active_menu().is_some()
                 || settings_page_open
-                || self.modals.command_palette.is_open();
+                || self.modals.command_palette.is_open()
+                || self.modals.market_switcher.is_open();
             let header = screen::shell::header_view(screen::shell::HeaderContext {
                 layout_name,
                 active_market,
@@ -1457,7 +1494,7 @@ impl Flowsurface {
                     .into()
             };
 
-            if settings_page_open {
+            let content = if settings_page_open {
                 if let Some(dialog) = &self.modals.confirm_dialog {
                     let dialog_content =
                         confirm_dialog_container(dialog.clone(), Message::ToggleDialogModal(None));
@@ -1469,6 +1506,31 @@ impl Flowsurface {
                 self.view_with_modal(base, dashboard, menu)
             } else {
                 base
+            };
+
+            if self.modals.market_switcher.is_open() {
+                let switcher_view = self
+                    .modals
+                    .market_switcher
+                    .view(&self.workspace.sidebar.tickers_table, active_market)
+                    .map(Message::MarketSwitcher);
+                let window_width = self.window.main_window_width;
+                let max_left =
+                    (window_width - modal::market_switcher::DROPDOWN_WIDTH - 8.0).max(8.0);
+                let left = (window_width * 0.16).clamp(8.0, 240.0).min(max_left);
+                dashboard_modal(
+                    content,
+                    switcher_view,
+                    Message::MarketSwitcher(modal::market_switcher::Message::Dismiss),
+                    padding::top(style::TITLE_PADDING_TOP + style::sizing::HEADER_HEIGHT + 6.0)
+                        .bottom(8.0)
+                        .left(left)
+                        .right(8.0),
+                    Alignment::Start,
+                    Alignment::Start,
+                )
+            } else {
+                content
             }
         } else {
             container(
@@ -1696,14 +1758,24 @@ impl Flowsurface {
         let theme_gallery_focus_active =
             theme_gallery_active && self.modals.settings_page.focused_theme_index.is_some();
         let layout_switcher_open = self.workspace.sidebar.is_menu_active(sidebar::Menu::Layout);
+        let market_switcher_open = self.modals.market_switcher.is_open();
         let hotkeys = keyboard::listen()
             .with((
                 palette_open,
                 theme_gallery_focus_active,
                 layout_switcher_open,
+                market_switcher_open,
             ))
             .filter_map(
-                |((palette_open, theme_gallery_focus_active, layout_switcher_open), event)| {
+                |(
+                    (
+                        palette_open,
+                        theme_gallery_focus_active,
+                        layout_switcher_open,
+                        market_switcher_open,
+                    ),
+                    event,
+                )| {
                     let keyboard::Event::KeyPressed { key, modifiers, .. } = event else {
                         return None;
                     };
@@ -1733,6 +1805,29 @@ impl Flowsurface {
                             }
                             _ => None,
                         };
+                    }
+                    if market_switcher_open {
+                        match &key {
+                            keyboard::Key::Named(keyboard::key::Named::ArrowUp) => {
+                                return Some(Message::MarketSwitcher(
+                                    modal::market_switcher::Message::MoveHighlight(-1),
+                                ));
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::ArrowDown) => {
+                                return Some(Message::MarketSwitcher(
+                                    modal::market_switcher::Message::MoveHighlight(1),
+                                ));
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::Enter) => {
+                                return Some(Message::MarketSwitcher(
+                                    modal::market_switcher::Message::ActivateHighlighted,
+                                ));
+                            }
+                            keyboard::Key::Named(keyboard::key::Named::Escape) => {
+                                return Some(Message::GoBack);
+                            }
+                            _ => {}
+                        }
                     }
                     if layout_switcher_open {
                         match &key {

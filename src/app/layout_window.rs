@@ -527,10 +527,13 @@ pub(crate) fn handle_restart_requested(
 pub(crate) fn handle_go_back(
     workspace: &mut WorkspaceState,
     confirm_dialog: &mut Option<screen::ConfirmDialog<Message>>,
+    market_switcher: &mut modal::market_switcher::MarketSwitcher,
     main_window: window::Id,
 ) -> Task<Message> {
     if confirm_dialog.is_some() {
         *confirm_dialog = None;
+    } else if market_switcher.handle_escape() {
+        return Task::none();
     } else if workspace
         .sidebar
         .is_menu_active(data::sidebar::Menu::Layout)
@@ -799,6 +802,37 @@ fn dashboard_has_unsupported_gex(dashboard: &dashboard::Dashboard) -> bool {
             .values()
             .flat_map(|(panes, _)| panes.iter())
             .any(|(_, state)| pane_has_unsupported_gex(state))
+}
+
+pub(crate) fn handle_market_switcher(
+    switcher: &mut modal::market_switcher::MarketSwitcher,
+    window_state: &WindowState,
+    handles: &exchange::adapter::AdapterHandles,
+    workspace: &mut WorkspaceState,
+    message: modal::market_switcher::Message,
+) -> Task<Message> {
+    let action = {
+        let tickers = &workspace.sidebar.tickers_table;
+        switcher.update(message, tickers)
+    };
+
+    match action {
+        Some(modal::market_switcher::Action::Select(ticker_info)) => {
+            let main_window = window_state.main_window.id;
+            let switch_task =
+                workspace.switch_active_workspace_market(handles, main_window, ticker_info);
+            let save_task = auto_save_workspace_task(workspace, window_state);
+            Task::batch([switch_task, save_task])
+        }
+        Some(modal::market_switcher::Action::ToggleFavorite(ticker)) => {
+            workspace
+                .sidebar
+                .tickers_table
+                .update(dashboard::tickers_table::Message::FavoriteTicker(ticker));
+            Task::none()
+        }
+        None => Task::none(),
+    }
 }
 
 fn auto_save_workspace_task(

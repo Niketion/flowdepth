@@ -55,10 +55,8 @@ pub struct StatusBarContext<'a> {
     pub now_utc: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-fn toggle_markets_message() -> Message {
-    Message::Sidebar(dashboard::sidebar::Message::TickersTable(
-        dashboard::tickers_table::Message::ToggleTable,
-    ))
+fn toggle_market_switcher_message() -> Message {
+    Message::MarketSwitcher(crate::modal::market_switcher::Message::Toggle)
 }
 
 fn open_sidebar_menu(menu: data::sidebar::Menu) -> Message {
@@ -385,10 +383,11 @@ pub fn header_view<'a>(ctx: HeaderContext<'a>) -> Element<'a, crate::Message> {
         menu_open,
     );
 
-    let market_group: Option<(
+    let market_tooltip = "Workspace market — switches all workspace-following panes";
+    let (market_button, price_readout): (
         Element<'a, crate::Message>,
         Option<Element<'a, crate::Message>>,
-    )> = active_market.map(|ticker_info| {
+    ) = if let Some(ticker_info) = active_market {
         let (symbol, market_kind) = ticker_info.ticker.display_symbol_and_type();
         let venue = ticker_info.ticker.exchange.venue();
         let market_tag = format_market_tag(market_kind);
@@ -422,9 +421,8 @@ pub fn header_view<'a>(ctx: HeaderContext<'a>) -> Element<'a, crate::Message> {
         .height(Length::Fixed(sizing::CONTROL_MD))
         .padding(padding::left(spacing::SM).right(spacing::SM))
         .style(style::controls::standard_button)
-        .on_press(toggle_markets_message());
+        .on_press(toggle_market_switcher_message());
 
-        let market_tooltip = "Workspace market — switches all workspace-following panes";
         let market_button = crate::widget::tooltip::SmartTooltip::new(
             market_button,
             container(text(market_tooltip))
@@ -456,7 +454,37 @@ pub fn header_view<'a>(ctx: HeaderContext<'a>) -> Element<'a, crate::Message> {
         });
 
         (market_button, price_readout)
-    });
+    } else {
+        let select_button = button(
+            row![
+                style::icons::ui_icon(style::icons::UiIcon::Globe, sizing::ICON_XS),
+                text("Select market")
+                    .font(style::UI_FONT_MEDIUM)
+                    .size(text_size::SMALL)
+                    .style(style::title_text),
+                style::icons::ui_icon(style::icons::UiIcon::ChevronDown, sizing::ICON_XS),
+            ]
+            .spacing(spacing::XS + 1.0)
+            .align_y(Alignment::Center),
+        )
+        .height(Length::Fixed(sizing::CONTROL_MD))
+        .padding(padding::left(spacing::SM).right(spacing::SM))
+        .style(style::controls::standard_button)
+        .on_press(toggle_market_switcher_message());
+
+        let select_button = crate::widget::tooltip::SmartTooltip::new(
+            select_button,
+            container(text(market_tooltip))
+                .style(style::tooltip)
+                .padding(8),
+            iced::widget::tooltip::Position::Bottom,
+        )
+        .delay(crate::widget::DEFAULT_TOOLTIP_DELAY)
+        .suppressed(menu_open)
+        .into();
+
+        (select_button, None)
+    };
 
     let connection_label =
         format_connectivity_label(connectivity_phase, connected_streams, expected_streams);
@@ -579,13 +607,11 @@ pub fn header_view<'a>(ctx: HeaderContext<'a>) -> Element<'a, crate::Message> {
         .spacing(spacing::SM)
         .align_y(Alignment::Center);
 
-    if let Some((market_button, price_readout)) = market_group {
-        header_row = header_row.push(market_button);
-        if let Some(price_readout) = price_readout {
-            header_row = header_row.push(price_readout);
-        }
-        header_row = header_row.push(vertical_divider(18.0));
+    header_row = header_row.push(market_button);
+    if let Some(price_readout) = price_readout {
+        header_row = header_row.push(price_readout);
     }
+    header_row = header_row.push(vertical_divider(18.0));
 
     header_row = header_row
         .push(connection_status)

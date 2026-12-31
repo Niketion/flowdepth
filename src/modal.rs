@@ -1,6 +1,7 @@
 pub mod audio;
 pub mod command_palette;
 pub mod layout_manager;
+pub mod market_switcher;
 pub mod network_editor;
 pub mod pane;
 pub mod settings;
