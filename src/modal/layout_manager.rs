@@ -35,6 +35,11 @@ pub enum Message {
     ActivateHighlighted,
     AddLayout,
     CreateFromPreset(WorkspacePreset),
+    CreateFromTemplate {
+        template: data::layout::WorkspaceTemplateId,
+        name: String,
+        market: Option<exchange::TickerInfo>,
+    },
     ToggleRowMenu(Uuid),
     StartRename(Uuid),
     RenameChanged(String),
@@ -65,6 +70,11 @@ pub enum Action {
     Export(Uuid),
     Import,
     CreateFromPreset(WorkspacePreset),
+    CreateFromTemplate {
+        template: data::layout::WorkspaceTemplateId,
+        name: String,
+        market: Option<exchange::TickerInfo>,
+    },
     Deleted {
         removed: Uuid,
         next_active: Option<Uuid>,
@@ -420,6 +430,18 @@ impl LayoutManager {
             Message::CreateFromPreset(preset) => {
                 self.reset_switcher_state();
                 return Some(Action::CreateFromPreset(preset));
+            }
+            Message::CreateFromTemplate {
+                template,
+                name,
+                market,
+            } => {
+                self.reset_switcher_state();
+                return Some(Action::CreateFromTemplate {
+                    template,
+                    name,
+                    market,
+                });
             }
             Message::ToggleRowMenu(id) => {
                 self.get(id)?;
@@ -1086,6 +1108,17 @@ fn market_short_label(ticker: exchange::Ticker) -> String {
     }
 }
 
+pub fn suggested_template_name(base_name: &str, market: Option<exchange::TickerInfo>) -> String {
+    match market {
+        Some(info) => suggested_market_name(base_name, info.ticker),
+        None => {
+            let base = base_name.trim();
+            let base = if base.is_empty() { "Workspace" } else { base };
+            base.chars().take(MAX_WORKSPACE_NAME_CHARS).collect()
+        }
+    }
+}
+
 fn suggested_market_name(base_name: &str, ticker: exchange::Ticker) -> String {
     let base = base_name.split(" — ").next().unwrap_or(base_name).trim();
     let base = if base.is_empty() { "Workspace" } else { base };
@@ -1205,6 +1238,34 @@ mod tests {
         let unique = id.unique;
         manager.insert_layout_with_context(id, Dashboard::empty(unique), market, None);
         unique
+    }
+
+    #[test]
+    fn create_from_template_message_emits_matching_action() {
+        let mut manager = LayoutManager::new();
+        let eth = TickerInfo::new(
+            Ticker::new("ETHUSDT", Exchange::BinanceLinear),
+            0.01,
+            0.001,
+            None,
+        );
+        let action = manager.update(Message::CreateFromTemplate {
+            template: data::layout::WorkspaceTemplateId::FullWorkspace,
+            name: "Full Workspace — ETH".to_string(),
+            market: Some(eth),
+        });
+        match action {
+            Some(Action::CreateFromTemplate {
+                template,
+                name,
+                market,
+            }) => {
+                assert_eq!(template, data::layout::WorkspaceTemplateId::FullWorkspace);
+                assert_eq!(name, "Full Workspace — ETH");
+                assert_eq!(market, Some(eth));
+            }
+            _ => panic!("expected CreateFromTemplate action"),
+        }
     }
 
     #[test]

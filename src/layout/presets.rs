@@ -59,7 +59,6 @@ impl WorkspacePreset {
         }
     }
 
-    #[cfg(test)]
     pub fn from_template_id(template: WorkspaceTemplateId) -> Option<Self> {
         match template {
             WorkspaceTemplateId::ScalpingOrderFlow => Some(Self::ScalpingOrderFlow),

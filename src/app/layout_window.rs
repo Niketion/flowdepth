@@ -905,6 +905,49 @@ pub(crate) fn handle_layouts(
             workspace.layout_manager.reset_switcher_state();
             return switch_active_layout(window_state, workspace, id);
         }
+        Some(modal::layout_manager::Action::CreateFromTemplate {
+            template,
+            name,
+            market,
+        }) => {
+            let id = uuid::Uuid::new_v4();
+            let resolved_name = workspace.layout_manager.ensure_unique_name(&name, id);
+            let (dashboard, source_name) = if let Some(preset) =
+                layout::presets::WorkspacePreset::from_template_id(template)
+            {
+                (
+                    layout::dashboard_from_data(preset.build_dashboard(market), id),
+                    preset.short_name(),
+                )
+            } else {
+                (
+                    dashboard::Dashboard::empty(id).with_workspace_market(market),
+                    "Blank Workspace",
+                )
+            };
+            let unsupported_gex = dashboard_has_unsupported_gex(&dashboard);
+            workspace.layout_manager.insert_layout_with_context(
+                LayoutId {
+                    unique: id,
+                    name: resolved_name.clone(),
+                },
+                dashboard,
+                market.map(|info| info.ticker),
+                Some(template),
+            );
+            notifications.push(Toast::info(if unsupported_gex {
+                format!(
+                    "Created {resolved_name} from \"{source_name}\". GEX is unsupported for this market."
+                )
+            } else {
+                format!("Created {resolved_name} from \"{source_name}\"")
+            }));
+            workspace.sidebar.set_menu(None);
+            workspace.layout_manager.reset_switcher_state();
+            let select_task = switch_active_layout(window_state, workspace, id);
+            let save_task = auto_save_workspace_task(workspace, window_state);
+            return select_task.chain(save_task);
+        }
         Some(modal::layout_manager::Action::Clone(id)) => {
             let manager = &mut workspace.layout_manager;
 
@@ -1058,13 +1101,23 @@ pub(crate) fn handle_layouts(
             workspace.sidebar.set_menu(None);
             workspace.layout_manager.reset_switcher_state();
         }
-        Some(modal::layout_manager::Action::BrowseTemplates)
-        | Some(modal::layout_manager::Action::ManageWorkspaces) => {
+        Some(modal::layout_manager::Action::BrowseTemplates) => {
             workspace.sidebar.set_menu(None);
             workspace.layout_manager.reset_switcher_state();
-            return Task::done(Message::SettingsPage(screen::settings_page::Message::Open(
-                Some(screen::settings_page::SettingsCategory::WorkspacesLayouts),
-            )));
+            return Task::done(Message::SettingsPage(
+                screen::settings_page::Message::OpenWorkspaces(
+                    screen::settings_page::WorkspacesTab::Templates,
+                ),
+            ));
+        }
+        Some(modal::layout_manager::Action::ManageWorkspaces) => {
+            workspace.sidebar.set_menu(None);
+            workspace.layout_manager.reset_switcher_state();
+            return Task::done(Message::SettingsPage(
+                screen::settings_page::Message::OpenWorkspaces(
+                    screen::settings_page::WorkspacesTab::Saved,
+                ),
+            ));
         }
         None => {}
     }

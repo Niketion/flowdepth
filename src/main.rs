@@ -861,11 +861,20 @@ impl Flowsurface {
                 }
             }
             Message::SettingsPage(message) => {
-                if matches!(&message, screen::settings_page::Message::Open(_)) {
+                if matches!(
+                    &message,
+                    screen::settings_page::Message::Open(_)
+                        | screen::settings_page::Message::OpenWorkspaces(_)
+                ) {
                     self.workspace.sidebar.close_overlays();
                     self.modals.market_switcher.dismiss();
                 }
-                self.modals.settings_page.update(message);
+                let active_market = self
+                    .workspace
+                    .active_workspace_market(self.window.main_window.id);
+                self.modals
+                    .settings_page
+                    .update_with_market(message, active_market);
                 Task::none()
             }
             Message::CommandPalette(message) => {
@@ -1026,6 +1035,7 @@ impl Flowsurface {
                         | modal::layout_manager::Message::ActivateHighlighted
                         | modal::layout_manager::Message::AddLayout
                         | modal::layout_manager::Message::CreateFromPreset(_)
+                        | modal::layout_manager::Message::CreateFromTemplate { .. }
                 );
                 if switches_workspace {
                     self.modals
@@ -1359,6 +1369,10 @@ impl Flowsurface {
                     network_config: &self.settings.network_config,
                     audio_stream: &self.market.audio_stream,
                     layout_manager: &self.workspace.layout_manager,
+                    tickers_table,
+                    active_workspace_market: self
+                        .workspace
+                        .active_workspace_market(self.window.main_window.id),
                     timezone: self.settings.settings.timezone,
                     ui_scale_factor: self.settings.settings.ui_scale_factor,
                     sidebar_position: sidebar_pos,

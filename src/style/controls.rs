@@ -395,6 +395,14 @@ pub fn theme_gallery_card(
     }
 }
 
+pub fn template_gallery_card(
+    theme: &Theme,
+    status: button::Status,
+    is_selected: bool,
+) -> button::Style {
+    theme_gallery_card(theme, status, is_selected, false)
+}
+
 pub fn nav_item_button(theme: &Theme, status: button::Status, is_selected: bool) -> button::Style {
     let tokens = UiTokens::from_theme(theme);
 

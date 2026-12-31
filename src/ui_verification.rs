@@ -2328,6 +2328,8 @@ fn visual_render_settings_page_with(
             network_config: &network_config,
             audio_stream: &audio_stream,
             layout_manager,
+            tickers_table: &sidebar.tickers_table,
+            active_workspace_market: dashboard.workspace_market(),
             timezone: data::UserTimezone::Utc,
             ui_scale_factor: data::ScaleFactor::from(1.0_f32),
             sidebar_position: data::sidebar::Position::Left,

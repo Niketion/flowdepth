@@ -6,21 +6,30 @@ use crate::{
     Message as AppMessage,
     layout::presets::WorkspacePreset,
     market_service::ConnectivityPhase,
-    modal::{self, LayoutManager, audio::AudioStream, network_editor::NetworkEditor},
-    screen::dashboard::sidebar,
+    modal::{
+        self, LayoutManager,
+        audio::AudioStream,
+        network_editor::NetworkEditor,
+        pane::mini_tickers_list::{self, MiniPanel, RowSelection},
+    },
+    screen::dashboard::{sidebar, tickers_table::TickersTable},
     style::{self, UiTokens, text_size},
     update::{ReleaseAvailability, UpdateCheckStatus, UpdateOutcome},
     version,
-    widget::pick_list,
+    widget::{
+        pick_list,
+        workspace_preview::{self, PreviewNode},
+    },
 };
 use data::{
     config::{
         MAX_SCALE, MIN_SCALE,
         theme::{mix_color, predefined_themes},
     },
+    layout::WorkspaceTemplateId,
     sidebar as sidebar_config,
 };
-use exchange::SizeUnit;
+use exchange::{SizeUnit, TickerInfo};
 use iced::{
     Alignment, Element, Length, Theme, padding,
     widget::{
@@ -43,6 +52,13 @@ const CHROME_NAV_GAP_PADDING: f32 = 24.0;
 const SETTINGS_NAV_WIDTH: f32 = 241.0;
 const CONTENT_OUTER_PADDING: f32 = 56.0;
 const SECTION_CARD_PADDING: f32 = 32.0;
+const TEMPLATE_GALLERY_GAP: f32 = 10.0;
+const TEMPLATE_GALLERY_CARD_PADDING: f32 = 12.0;
+const TEMPLATE_GALLERY_PREVIEW_HEIGHT: f32 = 104.0;
+const TEMPLATE_GALLERY_MIN_THREE_COLUMNS_WIDTH: f32 = 660.0;
+const TEMPLATE_MARKET_PICKER_HEIGHT: f32 = 240.0;
+const WORKSPACE_TAB_HEIGHT: f32 = 32.0;
+const MAX_WORKSPACE_NAME_CHARS: usize = 36;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsCategory {
@@ -94,7 +110,7 @@ impl SettingsCategory {
         match self {
             Self::General => "Core preferences, timezone, scale, and sidebar placement.",
             Self::Appearance => "Choose the application theme.",
-            Self::WorkspacesLayouts => "Starter presets and saved layouts for this window.",
+            Self::WorkspacesLayouts => "Saved workspaces and workspace templates for this window.",
             Self::MarketDataConnections => {
                 "Display units, metadata cache, network proxy, trade fetch, and QuantWheel."
             }
@@ -169,6 +185,9 @@ impl SettingsCategory {
                 "templates",
                 "starter presets",
                 "saved layouts",
+                "saved workspaces",
+                "workspace templates",
+                "blank workspace",
                 "new blank layout",
                 "import layout",
                 "clone",
@@ -385,33 +404,213 @@ pub fn theme_preview_swatches(theme: &Theme) -> [iced::Color; 8] {
     ]
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WorkspacesTab {
+    #[default]
+    Saved,
+    Templates,
+}
+
+impl WorkspacesTab {
+    pub const ALL: [Self; 2] = [Self::Saved, Self::Templates];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Saved => "Saved Workspaces",
+            Self::Templates => "Templates",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TemplateCardSpec {
+    pub template: WorkspaceTemplateId,
+    pub name: &'static str,
+    pub description: &'static str,
+}
+
+pub const WORKSPACE_TEMPLATE_CATALOG: [TemplateCardSpec; 5] = [
+    TemplateCardSpec {
+        template: WorkspaceTemplateId::FullWorkspace,
+        name: "Full Workspace",
+        description: "All eight view types in one starter workspace.",
+    },
+    TemplateCardSpec {
+        template: WorkspaceTemplateId::ScalpingOrderFlow,
+        name: "Scalping Flow",
+        description: "Candlestick, footprint, heatmap, DOM and tape on one market.",
+    },
+    TemplateCardSpec {
+        template: WorkspaceTemplateId::MarketStructure,
+        name: "Market Structure",
+        description: "Price structure, liquidity heatmap, comparison and news.",
+    },
+    TemplateCardSpec {
+        template: WorkspaceTemplateId::OptionsIntelligence,
+        name: "Options Intelligence",
+        description: "GEX overlay, standalone GEX chart, DOM and news.",
+    },
+    TemplateCardSpec {
+        template: WorkspaceTemplateId::Blank,
+        name: "Blank Workspace",
+        description: "Empty single-pane workspace ready to customize.",
+    },
+];
+
+impl TemplateCardSpec {
+    pub fn preview_node(self) -> PreviewNode {
+        match WorkspacePreset::from_template_id(self.template) {
+            Some(preset) => PreviewNode::from_preset(preset),
+            None => PreviewNode::blank(),
+        }
+    }
+
+    pub fn pane_count(self) -> usize {
+        self.preview_node().pane_count()
+    }
+
+    pub fn pane_label(self) -> String {
+        let count = self.pane_count();
+        format!("{count} {}", if count == 1 { "panel" } else { "panels" })
+    }
+}
+
+pub fn template_spec(template: WorkspaceTemplateId) -> Option<TemplateCardSpec> {
+    WORKSPACE_TEMPLATE_CATALOG
+        .into_iter()
+        .find(|spec| spec.template == template)
+}
+
+pub fn template_short_name(template: WorkspaceTemplateId) -> &'static str {
+    template_spec(template).map_or("Workspace", |spec| spec.name)
+}
+
+pub fn suggested_template_name(
+    template: WorkspaceTemplateId,
+    market: Option<TickerInfo>,
+) -> String {
+    crate::modal::layout_manager::suggested_template_name(template_short_name(template), market)
+}
+
+pub fn template_gallery_columns(available_width: f32) -> usize {
+    if available_width >= TEMPLATE_GALLERY_MIN_THREE_COLUMNS_WIDTH {
+        3
+    } else {
+        2
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TemplateGalleryState {
+    pub selected_template: Option<WorkspaceTemplateId>,
+    pub name: String,
+    pub name_edited: bool,
+    pub market: Option<TickerInfo>,
+    pub market_picker_open: bool,
+    pub market_panel: MiniPanel,
+}
+
+impl TemplateGalleryState {
+    pub fn selected_spec(&self) -> Option<TemplateCardSpec> {
+        self.selected_template.and_then(template_spec)
+    }
+
+    pub fn effective_market(&self, active_market: Option<TickerInfo>) -> TickerInfo {
+        self.market
+            .or(active_market)
+            .unwrap_or_else(crate::layout::presets::default_ticker)
+    }
+
+    pub fn refresh_name(&mut self, active_market: Option<TickerInfo>) {
+        if self.name_edited {
+            return;
+        }
+        if let Some(template) = self.selected_template {
+            self.name =
+                suggested_template_name(template, Some(self.effective_market(active_market)));
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SettingsPageState {
     pub open: bool,
     pub category: SettingsCategory,
     pub search_query: String,
     pub focused_theme_index: Option<usize>,
+    pub workspaces_tab: WorkspacesTab,
+    pub template_gallery: TemplateGalleryState,
 }
 
 impl SettingsPageState {
     pub fn update(&mut self, message: Message) {
+        self.update_with_market(message, None);
+    }
+
+    pub fn update_with_market(&mut self, message: Message, active_market: Option<TickerInfo>) {
         match message {
             Message::Open(category) => {
                 self.open = true;
                 if let Some(category) = category {
                     self.category = category;
+                    if category == SettingsCategory::WorkspacesLayouts {
+                        self.workspaces_tab = WorkspacesTab::Saved;
+                    }
                 }
                 self.search_query.clear();
                 self.focused_theme_index = None;
+                self.template_gallery.market_picker_open = false;
+            }
+            Message::OpenWorkspaces(tab) => {
+                self.open = true;
+                self.category = SettingsCategory::WorkspacesLayouts;
+                self.workspaces_tab = tab;
+                self.search_query.clear();
+                self.focused_theme_index = None;
+                self.template_gallery.market_picker_open = false;
             }
             Message::Close => {
                 self.open = false;
                 self.focused_theme_index = None;
+                self.template_gallery.market_picker_open = false;
             }
             Message::SelectCategory(category) => {
                 self.open = true;
                 self.category = category;
+                if category == SettingsCategory::WorkspacesLayouts {
+                    self.workspaces_tab = WorkspacesTab::Saved;
+                }
                 self.focused_theme_index = None;
+                self.template_gallery.market_picker_open = false;
+            }
+            Message::SelectWorkspacesTab(tab) => {
+                self.workspaces_tab = tab;
+                if tab != WorkspacesTab::Templates {
+                    self.template_gallery.market_picker_open = false;
+                }
+            }
+            Message::SelectTemplate(template) => {
+                if template_spec(template).is_some() {
+                    self.template_gallery.selected_template = Some(template);
+                    self.template_gallery.market_picker_open = false;
+                }
+            }
+            Message::TemplateNameChanged(name) => {
+                self.template_gallery.name = name.chars().take(MAX_WORKSPACE_NAME_CHARS).collect();
+                self.template_gallery.name_edited = true;
+            }
+            Message::ToggleTemplateMarketPicker => {
+                self.template_gallery.market_picker_open =
+                    !self.template_gallery.market_picker_open;
+            }
+            Message::TemplateMarketPicker(message) => {
+                if let Some(mini_tickers_list::Action::RowSelected(RowSelection::Switch(
+                    ticker_info,
+                ))) = self.template_gallery.market_panel.update(message)
+                {
+                    self.template_gallery.market = Some(ticker_info);
+                    self.template_gallery.market_picker_open = false;
+                }
             }
             Message::SearchChanged(query) => self.search_query = query,
             Message::NavigateThemes {
@@ -430,6 +629,7 @@ impl SettingsPageState {
             }
             Message::ClearThemeFocus => self.focused_theme_index = None,
         }
+        self.template_gallery.refresh_name(active_market);
     }
 
     pub fn filtered_categories(&self) -> Vec<SettingsCategory> {
@@ -437,11 +637,17 @@ impl SettingsPageState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum Message {
     Open(Option<SettingsCategory>),
+    OpenWorkspaces(WorkspacesTab),
     Close,
     SelectCategory(SettingsCategory),
+    SelectWorkspacesTab(WorkspacesTab),
+    SelectTemplate(WorkspaceTemplateId),
+    TemplateNameChanged(String),
+    ToggleTemplateMarketPicker,
+    TemplateMarketPicker(mini_tickers_list::Message),
     SearchChanged(String),
     NavigateThemes {
         action: GalleryNavAction,
@@ -458,6 +664,8 @@ pub struct SettingsPageContext<'a> {
     pub network_config: &'a data::Network,
     pub audio_stream: &'a AudioStream,
     pub layout_manager: &'a LayoutManager,
+    pub tickers_table: &'a TickersTable,
+    pub active_workspace_market: Option<TickerInfo>,
     pub timezone: data::UserTimezone,
     pub ui_scale_factor: data::ScaleFactor,
     pub sidebar_position: sidebar_config::Position,
@@ -488,6 +696,8 @@ pub fn view<'a>(ctx: SettingsPageContext<'a>) -> Element<'a, AppMessage> {
             network_config: ctx.network_config,
             audio_stream: ctx.audio_stream,
             layout_manager: ctx.layout_manager,
+            tickers_table: ctx.tickers_table,
+            active_workspace_market: ctx.active_workspace_market,
             timezone: ctx.timezone,
             ui_scale_factor: ctx.ui_scale_factor,
             sidebar_position: ctx.sidebar_position,
@@ -680,13 +890,13 @@ fn content_column<'a>(
     .width(Length::Fill);
     let divider = rule::horizontal(1.0).style(divider_rule);
 
-    let theme_columns = theme_gallery_columns(
-        ((available_width - CONTENT_OUTER_PADDING).min(CONTENT_MAX_WIDTH) - SECTION_CARD_PADDING)
-            .max(0.0),
-    );
+    let content_width = ((available_width - CONTENT_OUTER_PADDING).min(CONTENT_MAX_WIDTH)
+        - SECTION_CARD_PADDING)
+        .max(0.0);
+    let theme_columns = theme_gallery_columns(content_width);
 
     let mut content = column![header, divider].spacing(18).width(Length::Fill);
-    for section in category_sections(ctx, theme_columns) {
+    for section in category_sections(ctx, theme_columns, content_width) {
         content = content.push(section);
     }
 
@@ -777,6 +987,7 @@ fn value_text<'a>(value: impl Into<String>) -> Element<'a, AppMessage> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActionButtonTone {
     Standard,
+    Primary,
     Danger,
 }
 
@@ -809,6 +1020,7 @@ fn action_button<'a>(
     );
     let style: fn(&Theme, button::Status) -> button::Style = match tone {
         ActionButtonTone::Standard => style::controls::standard_button,
+        ActionButtonTone::Primary => style::controls::primary_button,
         ActionButtonTone::Danger => style::controls::danger_button,
     };
     let mut control = button(
@@ -832,6 +1044,14 @@ fn standard_button<'a>(
     on_press: Option<AppMessage>,
 ) -> Element<'a, AppMessage> {
     action_button(label, icon, ActionButtonTone::Standard, on_press)
+}
+
+fn primary_button<'a>(
+    label: impl Into<String>,
+    icon: Option<style::icons::UiIcon>,
+    on_press: Option<AppMessage>,
+) -> Element<'a, AppMessage> {
+    action_button(label, icon, ActionButtonTone::Primary, on_press)
 }
 
 fn danger_button<'a>(
@@ -876,11 +1096,12 @@ fn item_card(theme: &Theme) -> container::Style {
 fn category_sections<'a>(
     ctx: &SettingsPageContext<'a>,
     theme_columns: usize,
+    content_width: f32,
 ) -> Vec<Element<'a, AppMessage>> {
     match ctx.state.category {
         SettingsCategory::General => general_sections(ctx),
         SettingsCategory::Appearance => appearance_sections(ctx, theme_columns),
-        SettingsCategory::WorkspacesLayouts => workspaces_sections(ctx),
+        SettingsCategory::WorkspacesLayouts => workspaces_sections(ctx, content_width),
         SettingsCategory::MarketDataConnections => market_data_sections(ctx),
         SettingsCategory::ChartsOrderFlow => charts_sections(ctx),
         SettingsCategory::IndicatorsAnalytics => indicators_sections(ctx),
@@ -1091,43 +1312,66 @@ fn theme_gallery_card<'a>(
         .into()
 }
 
-fn workspaces_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMessage>> {
-    let preset_rows = WorkspacePreset::ALL
-        .into_iter()
-        .map(|preset| {
-            container(
-                row![
-                    column![
-                        text(preset.name())
-                            .size(text_size::BODY)
-                            .font(style::UI_FONT_SEMIBOLD)
-                            .style(style::title_text),
-                        text(preset.summary())
-                            .size(text_size::SMALL)
-                            .style(style::secondary_text)
-                            .wrapping(iced::widget::text::Wrapping::Word),
-                    ]
-                    .spacing(2)
-                    .width(Length::Fill),
-                    standard_button(
-                        "Create editable copy",
-                        Some(style::icons::UiIcon::Clone),
-                        Some(AppMessage::Layouts(
-                            modal::layout_manager::Message::CreateFromPreset(preset),
-                        )),
-                    ),
-                ]
-                .spacing(16)
-                .align_y(Alignment::Center)
-                .width(Length::Fill),
+fn workspaces_sections<'a>(
+    ctx: &SettingsPageContext<'a>,
+    content_width: f32,
+) -> Vec<Element<'a, AppMessage>> {
+    let mut sections = vec![workspaces_tab_bar(ctx.state.workspaces_tab)];
+    match ctx.state.workspaces_tab {
+        WorkspacesTab::Saved => sections.extend(saved_workspaces_sections(ctx)),
+        WorkspacesTab::Templates => sections.extend(template_gallery_sections(ctx, content_width)),
+    }
+    sections
+}
+
+fn workspaces_tab_bar<'a>(active: WorkspacesTab) -> Element<'a, AppMessage> {
+    let mut tabs = row![].spacing(4).width(Length::Fill);
+    for tab in WorkspacesTab::ALL {
+        let is_active = tab == active;
+        tabs = tabs.push(
+            button(
+                container(
+                    text(tab.label())
+                        .size(text_size::BODY)
+                        .font(if is_active {
+                            style::UI_FONT_SEMIBOLD
+                        } else {
+                            style::UI_FONT_MEDIUM
+                        })
+                        .align_y(Alignment::Center),
+                )
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(Alignment::Center)
+                .align_y(Alignment::Center),
             )
             .width(Length::Fill)
-            .padding(12.0)
-            .style(item_card)
-            .into()
+            .height(Length::Fixed(WORKSPACE_TAB_HEIGHT))
+            .padding(0)
+            .style(move |theme, status| style::controls::nav_item_button(theme, status, is_active))
+            .on_press(AppMessage::SettingsPage(Message::SelectWorkspacesTab(tab))),
+        );
+    }
+    container(tabs)
+        .width(Length::Fill)
+        .padding(3.0)
+        .style(|theme: &Theme| {
+            let tokens = UiTokens::from_theme(theme);
+            container::Style {
+                text_color: Some(tokens.text_primary),
+                background: Some(tokens.input_bg.into()),
+                border: iced::Border {
+                    radius: style::radius::MD.into(),
+                    width: 1.0,
+                    color: tokens.border_default,
+                },
+                ..Default::default()
+            }
         })
-        .collect::<Vec<Element<'a, AppMessage>>>();
+        .into()
+}
 
+fn saved_workspaces_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMessage>> {
     let active_id = ctx
         .layout_manager
         .active_layout_id()
@@ -1250,18 +1494,244 @@ fn workspaces_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, App
         );
     }
 
-    vec![
-        section_card(
-            "Starter Presets",
-            "Editable starting points. Creating a copy never overwrites existing layouts.",
-            preset_rows,
-        ),
-        section_card(
-            "Saved Layouts",
-            "Switch, clone, export, or remove layouts. Opening Settings keeps the active workspace loaded.",
-            layout_rows,
+    vec![section_card(
+        "Saved Workspaces",
+        "Switch, clone, export, or remove workspaces. Opening Settings keeps the active workspace loaded.",
+        layout_rows,
+    )]
+}
+
+fn template_gallery_sections<'a>(
+    ctx: &SettingsPageContext<'a>,
+    content_width: f32,
+) -> Vec<Element<'a, AppMessage>> {
+    let content = column![
+        template_gallery(ctx, content_width),
+        template_creation_area(ctx)
+    ]
+    .spacing(14)
+    .width(Length::Fill)
+    .into();
+    vec![section_card(
+        "Workspace Templates",
+        "Start from a template with its own preview. Creating a workspace never overwrites existing workspaces.",
+        vec![content],
+    )]
+}
+
+fn template_gallery<'a>(
+    ctx: &SettingsPageContext<'a>,
+    content_width: f32,
+) -> Element<'a, AppMessage> {
+    let columns = template_gallery_columns(content_width).max(1);
+    let gap = TEMPLATE_GALLERY_GAP;
+    let preview_width = ((content_width - gap * (columns as f32 - 1.0)) / columns as f32
+        - TEMPLATE_GALLERY_CARD_PADDING * 2.0)
+        .max(64.0);
+    let selected_template = ctx.state.template_gallery.selected_template;
+    let mut grid = column![].spacing(gap).width(Length::Fill);
+
+    for row_specs in WORKSPACE_TEMPLATE_CATALOG.chunks(columns) {
+        let mut grid_row = row![]
+            .spacing(gap)
+            .width(Length::Fill)
+            .align_y(Alignment::Start);
+        for spec in row_specs {
+            let is_selected = selected_template == Some(spec.template);
+            grid_row = grid_row.push(template_card(*spec, is_selected, preview_width));
+        }
+        for _ in row_specs.len()..columns {
+            grid_row = grid_row.push(iced::widget::Space::new().width(Length::Fill));
+        }
+        grid = grid.push(grid_row);
+    }
+
+    grid.into()
+}
+
+fn template_card<'a>(
+    spec: TemplateCardSpec,
+    is_selected: bool,
+    preview_width: f32,
+) -> Element<'a, AppMessage> {
+    let preview = workspace_preview::view(
+        spec.preview_node(),
+        preview_width,
+        TEMPLATE_GALLERY_PREVIEW_HEIGHT,
+        is_selected,
+    );
+    let badge_tone = if is_selected {
+        style::controls::BadgeTone::Accent
+    } else {
+        style::controls::BadgeTone::Neutral
+    };
+    let header = row![
+        text(spec.name)
+            .size(text_size::BODY)
+            .font(style::UI_FONT_SEMIBOLD)
+            .style(style::title_text)
+            .wrapping(iced::widget::text::Wrapping::None),
+        iced::widget::space::horizontal(),
+        badge(spec.pane_label(), badge_tone),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    let content = column![
+        preview,
+        header,
+        text(spec.description)
+            .size(text_size::SMALL)
+            .style(style::secondary_text)
+            .wrapping(iced::widget::text::Wrapping::Word),
+    ]
+    .spacing(8)
+    .width(Length::Fill);
+
+    button(content)
+        .width(Length::Fill)
+        .padding(TEMPLATE_GALLERY_CARD_PADDING)
+        .style(move |theme: &Theme, status| {
+            style::controls::template_gallery_card(theme, status, is_selected)
+        })
+        .on_press(AppMessage::SettingsPage(Message::SelectTemplate(
+            spec.template,
+        )))
+        .into()
+}
+
+fn template_creation_area<'a>(ctx: &SettingsPageContext<'a>) -> Element<'a, AppMessage> {
+    let Some(spec) = ctx.state.template_gallery.selected_spec() else {
+        return container(
+            text("Select a template above to configure a new workspace.")
+                .size(text_size::SMALL)
+                .style(style::secondary_text),
+        )
+        .width(Length::Fill)
+        .padding(12.0)
+        .style(item_card)
+        .into();
+    };
+    template_creation_panel(ctx, spec)
+}
+
+fn template_creation_panel<'a>(
+    ctx: &SettingsPageContext<'a>,
+    spec: TemplateCardSpec,
+) -> Element<'a, AppMessage> {
+    let state: &'a SettingsPageState = ctx.state;
+    let gallery = &state.template_gallery;
+    let tickers_table: &'a TickersTable = ctx.tickers_table;
+    let market = gallery.effective_market(ctx.active_workspace_market);
+    let name_value: &'a str = &gallery.name;
+    let field_label = |label: &'static str| -> Element<'a, AppMessage> {
+        text(label)
+            .size(text_size::SMALL)
+            .font(style::UI_FONT_MEDIUM)
+            .style(style::secondary_text)
+            .into()
+    };
+
+    let template_row = row![
+        text("Template")
+            .size(text_size::SMALL)
+            .font(style::UI_FONT_MEDIUM)
+            .style(style::secondary_text),
+        iced::widget::space::horizontal(),
+        text(spec.name)
+            .size(text_size::BODY)
+            .font(style::UI_FONT_SEMIBOLD)
+            .style(style::title_text),
+        badge(spec.pane_label(), style::controls::BadgeTone::Accent),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    let name_input = text_input("Workspace name", name_value)
+        .on_input(|value| AppMessage::SettingsPage(Message::TemplateNameChanged(value)))
+        .padding(padding::top(6.0).bottom(6.0).left(10.0).right(10.0))
+        .style(style::controls::text_input)
+        .width(Length::Fill);
+
+    let market_control = row![
+        text(format_market_label(market))
+            .size(text_size::BODY)
+            .font(style::UI_FONT_MEDIUM)
+            .style(style::title_text),
+        iced::widget::space::horizontal(),
+        standard_button(
+            if gallery.market_picker_open {
+                "Close market picker"
+            } else {
+                "Change market"
+            },
+            Some(style::icons::UiIcon::Globe),
+            Some(AppMessage::SettingsPage(
+                Message::ToggleTemplateMarketPicker
+            )),
         ),
     ]
+    .spacing(10)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    let create_message = AppMessage::Layouts(modal::layout_manager::Message::CreateFromTemplate {
+        template: spec.template,
+        name: gallery.name.trim().to_string(),
+        market: Some(market),
+    });
+
+    let mut panel = column![
+        template_row,
+        rule::horizontal(1.0).style(divider_rule),
+        column![field_label("Workspace name"), name_input].spacing(4),
+        column![field_label("Primary market"), market_control].spacing(4),
+    ]
+    .spacing(10)
+    .width(Length::Fill);
+
+    if gallery.market_picker_open {
+        let picker = gallery
+            .market_panel
+            .view(tickers_table, None, None)
+            .map(|message| AppMessage::SettingsPage(Message::TemplateMarketPicker(message)));
+        panel = panel.push(
+            container(picker)
+                .width(Length::Fill)
+                .height(Length::Fixed(TEMPLATE_MARKET_PICKER_HEIGHT))
+                .clip(true),
+        );
+    }
+
+    panel = panel.push(
+        row![
+            iced::widget::space::horizontal(),
+            primary_button(
+                "Create workspace",
+                Some(style::icons::UiIcon::Plus),
+                Some(create_message),
+            ),
+        ]
+        .width(Length::Fill)
+        .align_y(Alignment::Center),
+    );
+
+    container(panel)
+        .width(Length::Fill)
+        .padding(14.0)
+        .style(item_card)
+        .into()
+}
+
+fn format_market_label(info: TickerInfo) -> String {
+    let (symbol, market_kind) = info.ticker.display_symbol_and_type();
+    format!(
+        "{symbol} {} · {}",
+        crate::screen::shell::format_market_tag(market_kind),
+        info.ticker.exchange.venue()
+    )
 }
 
 fn market_data_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMessage>> {
@@ -1760,6 +2230,149 @@ fn about_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMessa
 mod tests {
     use super::*;
     use crate::screen::dashboard::Dashboard;
+    use exchange::{Ticker, adapter::Exchange};
+
+    fn test_handles() -> exchange::adapter::AdapterHandles {
+        exchange::adapter::AdapterHandles::spawn_venues(
+            &reqwest::Client::new(),
+            std::iter::empty::<exchange::adapter::Venue>(),
+            None,
+        )
+    }
+
+    fn ticker_info(symbol: &str) -> TickerInfo {
+        TickerInfo::new(
+            Ticker::new(symbol, Exchange::BinanceLinear),
+            0.01,
+            0.001,
+            None,
+        )
+    }
+
+    fn test_tickers_table() -> TickersTable {
+        let (table, _task) = TickersTable::new(test_handles(), data::MarketMetadata::default());
+        table
+    }
+
+    fn test_workspace(
+        full_workspace: bool,
+    ) -> (
+        crate::app::state::WorkspaceState,
+        exchange::adapter::AdapterHandles,
+    ) {
+        let handles = test_handles();
+        let (tickers_table, _task) =
+            TickersTable::new(handles.clone(), data::MarketMetadata::default());
+        let mut layout_manager = LayoutManager::new();
+        if full_workspace {
+            let id = layout_manager.layouts[0].id.unique;
+            layout_manager.layouts[0].id.name = "Existing Workspace".to_string();
+            layout_manager.layouts[0].market =
+                Some(crate::layout::presets::default_ticker().ticker);
+            layout_manager.layouts[0].dashboard = crate::layout::dashboard_from_data(
+                WorkspacePreset::FullWorkspace.build_dashboard(None),
+                id,
+            );
+        }
+        (
+            crate::app::state::WorkspaceState {
+                layout_manager,
+                sidebar: crate::screen::dashboard::Sidebar {
+                    state: data::Sidebar::default(),
+                    tickers_table,
+                },
+                save_state_enabled: false,
+                theme: data::Theme::default(),
+                favorite_drawing_tools: Vec::new(),
+                auto_save_workspaces: true,
+                restore_last_workspace: true,
+            },
+            handles,
+        )
+    }
+
+    fn test_window_state() -> crate::app::state::WindowState {
+        crate::app::state::WindowState {
+            main_window: crate::window::Window::new(crate::window::Id::unique()),
+            windowing_mode: crate::windowing::WindowingMode::SingleWindowEmbedded,
+            startup_loading: crate::StartupLoading::new(),
+            startup_main_window_target: crate::StartupMainWindowTarget {
+                position: crate::window::Position::Centered,
+                size: crate::window::default_size(),
+            },
+            main_window_width: 1280.0,
+            closing_startup_window: None,
+            #[cfg(target_os = "windows")]
+            closing_main_window: false,
+        }
+    }
+
+    fn collect_workspace_stream_tickers(pane: &data::Pane, out: &mut Vec<Ticker>) {
+        use data::layout::pane::MarketSource;
+        match pane {
+            data::Pane::Split { a, b, .. } => {
+                collect_workspace_stream_tickers(a, out);
+                collect_workspace_stream_tickers(b, out);
+            }
+            data::Pane::KlineChart {
+                stream_type,
+                settings,
+                ..
+            }
+            | data::Pane::HeatmapChart {
+                stream_type,
+                settings,
+                ..
+            }
+            | data::Pane::ShaderHeatmap {
+                stream_type,
+                settings,
+                ..
+            }
+            | data::Pane::ComparisonChart {
+                stream_type,
+                settings,
+                ..
+            }
+            | data::Pane::TimeAndSales {
+                stream_type,
+                settings,
+                ..
+            }
+            | data::Pane::Ladder {
+                stream_type,
+                settings,
+                ..
+            } => {
+                if settings.market_source == MarketSource::Workspace {
+                    for stream in stream_type {
+                        match stream {
+                            data::stream::PersistStreamKind::Kline { ticker, .. }
+                            | data::stream::PersistStreamKind::Trades { ticker } => {
+                                out.push(*ticker);
+                            }
+                            data::stream::PersistStreamKind::Depth(depth)
+                            | data::stream::PersistStreamKind::DepthAndTrades(depth) => {
+                                out.push(depth.ticker);
+                            }
+                        }
+                    }
+                }
+            }
+            data::Pane::GexChart {
+                liquidity_reference,
+                settings,
+                ..
+            } => {
+                if settings.market_source == MarketSource::Workspace
+                    && let Some(info) = liquidity_reference
+                {
+                    out.push(info.ticker);
+                }
+            }
+            data::Pane::NewsTracker { .. } | data::Pane::Starter { .. } => {}
+        }
+    }
 
     #[test]
     fn category_search_filters_by_title_subtitle_and_setting_names() {
@@ -2163,6 +2776,7 @@ mod tests {
         let network_editor = NetworkEditor::new(&network);
         let (audio_stream, _) = AudioStream::new(data::AudioStream::default());
         let layout_manager = LayoutManager::new();
+        let tickers_table = test_tickers_table();
         let _element: Element<'_, AppMessage> = view(SettingsPageContext {
             state: &state,
             current_theme: &theme,
@@ -2170,6 +2784,8 @@ mod tests {
             network_config: &network,
             audio_stream: &audio_stream,
             layout_manager: &layout_manager,
+            tickers_table: &tickers_table,
+            active_workspace_market: None,
             timezone: data::UserTimezone::default(),
             ui_scale_factor: data::ScaleFactor::default(),
             sidebar_position: sidebar_config::Position::Left,
@@ -2266,6 +2882,7 @@ mod tests {
         let network_editor = NetworkEditor::new(&network);
         let (audio_stream, _) = AudioStream::new(data::AudioStream::default());
         let layout_manager = LayoutManager::new();
+        let tickers_table = test_tickers_table();
         let update_state = crate::update::UpdateState::new(true, None);
         for category in SettingsCategory::ALL {
             state.update(Message::SelectCategory(category));
@@ -2277,6 +2894,8 @@ mod tests {
                 network_config: &network,
                 audio_stream: &audio_stream,
                 layout_manager: &layout_manager,
+                tickers_table: &tickers_table,
+                active_workspace_market: None,
                 timezone: data::UserTimezone::default(),
                 ui_scale_factor: data::ScaleFactor::default(),
                 sidebar_position: sidebar_config::Position::Left,
@@ -2297,5 +2916,310 @@ mod tests {
                 update_state: &update_state,
             });
         }
+    }
+
+    #[test]
+    fn workspace_template_catalog_matches_ids_descriptions_and_pane_counts() {
+        let expected = [
+            (
+                WorkspaceTemplateId::FullWorkspace,
+                "Full Workspace",
+                8usize,
+                "8 panels",
+            ),
+            (
+                WorkspaceTemplateId::ScalpingOrderFlow,
+                "Scalping Flow",
+                5,
+                "5 panels",
+            ),
+            (
+                WorkspaceTemplateId::MarketStructure,
+                "Market Structure",
+                4,
+                "4 panels",
+            ),
+            (
+                WorkspaceTemplateId::OptionsIntelligence,
+                "Options Intelligence",
+                4,
+                "4 panels",
+            ),
+            (WorkspaceTemplateId::Blank, "Blank Workspace", 1, "1 panel"),
+        ];
+        assert_eq!(WORKSPACE_TEMPLATE_CATALOG.len(), expected.len());
+        for (spec, (template, name, panes, pane_label)) in
+            WORKSPACE_TEMPLATE_CATALOG.into_iter().zip(expected)
+        {
+            assert_eq!(spec.template, template);
+            assert_eq!(spec.name, name);
+            assert!(!spec.description.is_empty());
+            assert_eq!(spec.preview_node().pane_count(), panes, "{name}");
+            assert_eq!(spec.pane_count(), panes, "{name}");
+            assert_eq!(spec.pane_label(), pane_label, "{name}");
+            if let Some(preset) = WorkspacePreset::from_template_id(template) {
+                assert_eq!(spec.description, preset.summary());
+            } else {
+                assert_eq!(template, WorkspaceTemplateId::Blank);
+                assert_eq!(
+                    spec.description,
+                    "Empty single-pane workspace ready to customize."
+                );
+            }
+        }
+        assert_eq!(template_gallery_columns(660.0), 3);
+        assert_eq!(template_gallery_columns(659.9), 2);
+        assert_eq!(template_gallery_columns(0.0), 2);
+    }
+
+    #[test]
+    fn template_name_tracks_selection_and_market_until_manually_edited() {
+        let eth = ticker_info("ETHUSDT");
+        let btc = crate::layout::presets::default_ticker();
+        let mut state = SettingsPageState::default();
+        state.update_with_market(
+            Message::SelectWorkspacesTab(WorkspacesTab::Templates),
+            Some(eth),
+        );
+        state.update_with_market(
+            Message::SelectTemplate(WorkspaceTemplateId::FullWorkspace),
+            Some(eth),
+        );
+        assert_eq!(state.template_gallery.name, "Full Workspace — ETH");
+        assert_eq!(state.template_gallery.effective_market(Some(eth)), eth);
+        state.update_with_market(
+            Message::TemplateMarketPicker(mini_tickers_list::Message::RowSelected(
+                RowSelection::Switch(eth),
+            )),
+            Some(btc),
+        );
+        assert_eq!(state.template_gallery.market, Some(eth));
+        state.update_with_market(
+            Message::SelectTemplate(WorkspaceTemplateId::ScalpingOrderFlow),
+            Some(btc),
+        );
+        assert_eq!(state.template_gallery.name, "Scalping Flow — ETH");
+        assert_eq!(
+            suggested_template_name(WorkspaceTemplateId::Blank, Some(eth)),
+            "Blank Workspace — ETH"
+        );
+        assert_eq!(
+            suggested_template_name(WorkspaceTemplateId::Blank, None),
+            "Blank Workspace"
+        );
+        assert_eq!(TemplateGalleryState::default().effective_market(None), btc);
+        state.update(Message::TemplateNameChanged("My Desk".to_string()));
+        assert!(state.template_gallery.name_edited);
+        state.update_with_market(
+            Message::SelectTemplate(WorkspaceTemplateId::Blank),
+            Some(btc),
+        );
+        assert_eq!(state.template_gallery.name, "My Desk");
+        state.update_with_market(
+            Message::TemplateMarketPicker(mini_tickers_list::Message::RowSelected(
+                RowSelection::Switch(btc),
+            )),
+            Some(eth),
+        );
+        assert_eq!(state.template_gallery.name, "My Desk");
+    }
+
+    #[test]
+    fn create_from_template_creates_independent_workspace_and_preserves_existing() {
+        let (mut workspace, handles) = test_workspace(true);
+        let window_state = test_window_state();
+        let mut notifications = crate::notify::Notifications::new();
+        let existing_layout = &workspace.layout_manager.layouts[0];
+        let existing_id = existing_layout.id.unique;
+        let existing_name = existing_layout.id.name.clone();
+        let existing_market = existing_layout.market;
+        let existing_panes = existing_layout.dashboard.panes.len();
+        let existing_pane_ids: Vec<uuid::Uuid> = existing_layout
+            .dashboard
+            .panes
+            .iter()
+            .map(|(_, state)| state.unique_id())
+            .collect();
+        let eth = ticker_info("ETHUSDT");
+
+        let _task = crate::app::layout_window::handle_layouts(
+            &window_state,
+            &handles,
+            &mut workspace,
+            &mut notifications,
+            modal::layout_manager::Message::CreateFromTemplate {
+                template: WorkspaceTemplateId::FullWorkspace,
+                name: "Full Workspace — ETH".to_string(),
+                market: Some(eth),
+            },
+        );
+
+        assert_eq!(workspace.layout_manager.layouts.len(), 2);
+        let existing = workspace
+            .layout_manager
+            .get(existing_id)
+            .expect("existing workspace");
+        assert_eq!(existing.id.name, existing_name);
+        assert_eq!(existing.market, existing_market);
+        assert_eq!(existing.template_source, None);
+        assert_eq!(existing.dashboard.panes.len(), existing_panes);
+        assert_eq!(
+            existing
+                .dashboard
+                .panes
+                .iter()
+                .map(|(_, state)| state.unique_id())
+                .collect::<Vec<_>>(),
+            existing_pane_ids
+        );
+
+        let new_id = workspace.layout_manager.layouts[1].id.unique;
+        assert_ne!(new_id, existing_id);
+        let new_layout = workspace
+            .layout_manager
+            .layouts
+            .last()
+            .expect("created workspace");
+        assert_eq!(new_layout.id.name, "Full Workspace — ETH");
+        assert_eq!(new_layout.market, Some(eth.ticker));
+        assert_eq!(
+            new_layout.template_source,
+            Some(WorkspaceTemplateId::FullWorkspace)
+        );
+        assert_eq!(new_layout.dashboard.panes.len(), 8);
+        assert_eq!(
+            workspace
+                .layout_manager
+                .active_layout_id()
+                .map(|id| id.unique),
+            Some(new_id)
+        );
+        for (_, state) in new_layout.dashboard.panes.iter() {
+            assert!(!existing_pane_ids.contains(&state.unique_id()));
+        }
+        let data_dashboard = data::Dashboard::from(&new_layout.dashboard);
+        let mut followed = Vec::new();
+        collect_workspace_stream_tickers(&data_dashboard.pane, &mut followed);
+        assert!(!followed.is_empty());
+        assert!(followed.iter().all(|ticker| *ticker == eth.ticker));
+    }
+
+    #[test]
+    fn create_from_template_blank_creates_single_pane_workspace_with_market() {
+        let (mut workspace, handles) = test_workspace(false);
+        let window_state = test_window_state();
+        let mut notifications = crate::notify::Notifications::new();
+        let eth = ticker_info("ETHUSDT");
+        let existing_id = workspace.layout_manager.layouts[0].id.unique;
+
+        let _task = crate::app::layout_window::handle_layouts(
+            &window_state,
+            &handles,
+            &mut workspace,
+            &mut notifications,
+            modal::layout_manager::Message::CreateFromTemplate {
+                template: WorkspaceTemplateId::Blank,
+                name: "Blank Workspace — ETH".to_string(),
+                market: Some(eth),
+            },
+        );
+        assert_eq!(workspace.layout_manager.layouts.len(), 2);
+        let blank_id = workspace.layout_manager.layouts[1].id.unique;
+        assert_ne!(blank_id, existing_id);
+        let blank = workspace
+            .layout_manager
+            .layouts
+            .last()
+            .expect("blank workspace");
+        assert_eq!(blank.id.name, "Blank Workspace — ETH");
+        assert_eq!(blank.market, Some(eth.ticker));
+        assert_eq!(blank.template_source, Some(WorkspaceTemplateId::Blank));
+        assert_eq!(blank.dashboard.layout_id(), blank_id);
+        assert_eq!(blank.dashboard.panes.len(), 1);
+        assert_eq!(blank.dashboard.workspace_market(), Some(eth));
+        assert_eq!(
+            workspace.active_workspace_market(window_state.main_window.id),
+            Some(eth)
+        );
+
+        let _task = crate::app::layout_window::handle_layouts(
+            &window_state,
+            &handles,
+            &mut workspace,
+            &mut notifications,
+            modal::layout_manager::Message::CreateFromTemplate {
+                template: WorkspaceTemplateId::Blank,
+                name: "Blank Workspace — ETH".to_string(),
+                market: None,
+            },
+        );
+        let second = workspace
+            .layout_manager
+            .layouts
+            .last()
+            .expect("second blank workspace");
+        assert_eq!(second.id.name, "Blank Workspace — ETH (2)");
+        assert_eq!(second.market, None);
+        assert_eq!(second.template_source, Some(WorkspaceTemplateId::Blank));
+        assert_eq!(second.dashboard.panes.len(), 1);
+        assert_eq!(second.dashboard.workspace_market(), None);
+    }
+
+    #[test]
+    fn opening_and_switching_workspace_tabs_preserves_dashboard_panes_and_streams() {
+        let (mut workspace, handles) = test_workspace(true);
+        let window_state = test_window_state();
+        let mut notifications = crate::notify::Notifications::new();
+        let snapshot = |workspace: &crate::app::state::WorkspaceState| {
+            workspace
+                .layout_manager
+                .layouts
+                .iter()
+                .map(|layout| {
+                    let dashboard = &layout.dashboard;
+                    (
+                        layout.id.unique,
+                        layout.id.name.clone(),
+                        dashboard.panes.iter().count(),
+                        dashboard.streams.depth_streams(None).len(),
+                        dashboard.streams.kline_streams(None).len(),
+                        dashboard.streams.combined_used().count(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let before = snapshot(&workspace);
+        assert!(before.iter().any(|(_, _, panes, depth, kline, streams)| {
+            *panes > 1 && (*depth > 0 || *kline > 0 || *streams > 0)
+        }));
+
+        let mut state = SettingsPageState::default();
+        state.update(Message::OpenWorkspaces(WorkspacesTab::Templates));
+        assert!(state.open);
+        assert_eq!(state.category, SettingsCategory::WorkspacesLayouts);
+        assert_eq!(state.workspaces_tab, WorkspacesTab::Templates);
+        state.update(Message::SelectWorkspacesTab(WorkspacesTab::Saved));
+        assert_eq!(state.workspaces_tab, WorkspacesTab::Saved);
+        state.update(Message::SelectWorkspacesTab(WorkspacesTab::Templates));
+        assert_eq!(state.workspaces_tab, WorkspacesTab::Templates);
+        state.update(Message::SelectTemplate(
+            WorkspaceTemplateId::ScalpingOrderFlow,
+        ));
+        state.update(Message::ToggleTemplateMarketPicker);
+        assert!(state.template_gallery.market_picker_open);
+        state.update(Message::OpenWorkspaces(WorkspacesTab::Saved));
+        assert_eq!(state.workspaces_tab, WorkspacesTab::Saved);
+        assert!(!state.template_gallery.market_picker_open);
+        state.update(Message::Close);
+        assert!(!state.open);
+
+        let _task = crate::app::layout_window::handle_layouts(
+            &window_state,
+            &handles,
+            &mut workspace,
+            &mut notifications,
+            modal::layout_manager::Message::BrowseTemplates,
+        );
+        assert_eq!(snapshot(&workspace), before);
     }
 }

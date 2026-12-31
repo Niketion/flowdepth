@@ -193,6 +193,11 @@ impl Dashboard {
         )
     }
 
+    pub fn with_workspace_market(mut self, market: Option<TickerInfo>) -> Self {
+        self.workspace_market = market;
+        self
+    }
+
     #[cfg(test)]
     pub(crate) fn layout_id(&self) -> uuid::Uuid {
         self.layout_id
