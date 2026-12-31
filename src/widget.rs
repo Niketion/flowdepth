@@ -22,6 +22,7 @@ pub mod drag_handle;
 pub mod multi_split;
 pub mod toast;
 pub mod tooltip;
+pub mod workspace_preview;
 
 pub const PANE_CONTROL_BTN_HEIGHT: f32 = 22.0;
 

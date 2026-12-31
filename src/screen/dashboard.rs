@@ -157,6 +157,12 @@ impl Dashboard {
         self.workspace_market
     }
 
+    /// Lightweight structural preview of the main pane grid for workspace
+    /// switchers, galleries, and layout duplication.
+    pub fn layout_preview(&self) -> crate::widget::workspace_preview::PreviewNode {
+        crate::widget::workspace_preview::PreviewNode::from_dashboard(self)
+    }
+
     pub fn sync_favorite_drawing_tools(
         &mut self,
         favorites: &[data::chart::kline::drawing::DrawingTool],

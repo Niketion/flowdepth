@@ -6,6 +6,7 @@ use crate::screen::dashboard::tickers_table::TickersTable;
 use crate::style::{Icon, UiTokens, icon_text};
 use crate::widget::column_drag::{self, DragEvent};
 use crate::widget::dragger_row;
+use crate::widget::workspace_preview::{self, PreviewNode};
 use crate::{style, tooltip};
 
 use iced::widget::{
@@ -539,8 +540,7 @@ impl LayoutManager {
                             .push(confirm_btn)
                             .push(cancel_btn);
                     } else {
-                        layout_row =
-                            layout_row.push(create_layout_button(layout_id, None, is_active));
+                        layout_row = layout_row.push(create_layout_button(layout, None, is_active));
                     }
                 }
                 Editing::Renaming(renaming_id, name) => {
@@ -556,13 +556,12 @@ impl LayoutManager {
                             .push(center(input_box).padding(padding::left(4)))
                             .push(cancel_btn);
                     } else {
-                        layout_row =
-                            layout_row.push(create_layout_button(layout_id, None, is_active));
+                        layout_row = layout_row.push(create_layout_button(layout, None, is_active));
                     }
                 }
                 Editing::Preview => {
                     layout_row = layout_row
-                        .push(create_layout_button(layout_id, None, is_active))
+                        .push(create_layout_button(layout, None, is_active))
                         .push(create_clone_button(layout_id))
                         .push(create_rename_button(layout_id));
 
@@ -572,7 +571,7 @@ impl LayoutManager {
                 }
                 Editing::None => {
                     layout_row = layout_row.push(create_layout_button(
-                        layout_id,
+                        layout,
                         if is_active {
                             None
                         } else {
@@ -704,15 +703,25 @@ fn compact_preset_button<'a>(preset: WorkspacePreset) -> Element<'a, Message> {
 }
 
 fn preset_button<'a>(preset: WorkspacePreset) -> button::Button<'a, Message> {
+    let preview = PreviewNode::from_preset(preset);
+    let pane_count = preview.pane_count();
     button(
-        column![
-            text(preset.name()).size(crate::style::text_size::BODY),
-            text(preset.summary())
-                .size(crate::style::text_size::SMALL)
-                .style(style::muted_text),
+        row![
+            workspace_preview::view(preview, 72.0, 44.0, false),
+            column![
+                text(preset.name()).size(crate::style::text_size::BODY),
+                text(preset.summary())
+                    .size(crate::style::text_size::SMALL)
+                    .style(style::muted_text),
+                text(format!("{pane_count} panes"))
+                    .size(crate::style::text_size::META)
+                    .style(style::muted_text),
+            ]
+            .spacing(style::spacing::XXS)
+            .align_x(iced::Alignment::Start),
         ]
-        .spacing(style::spacing::XXS)
-        .align_x(iced::Alignment::Start),
+        .spacing(style::spacing::SM)
+        .align_y(iced::Alignment::Center),
     )
     .width(iced::Length::Fill)
     .style(|theme, status| {
@@ -795,20 +804,28 @@ fn create_confirm_delete_buttons<'a>(
 }
 
 fn create_layout_button<'a>(
-    layout: &LayoutId,
+    layout: &Layout,
     on_press: Option<Message>,
     is_active: bool,
 ) -> Element<'a, Message> {
-    let mut layout_btn = button(text(layout.name.clone()).align_y(iced::Alignment::Center))
-        .width(iced::Length::Fill)
-        .style(move |theme, status| {
-            let tokens = UiTokens::from_theme(theme);
-            let mut style = style::controls::ghost_button(theme, status, is_active);
-            if is_active || status == button::Status::Disabled {
-                style.text_color = tokens.text_primary;
-            }
-            style
-        });
+    let preview = workspace_preview::view(layout.dashboard.layout_preview(), 48.0, 24.0, is_active);
+    let mut layout_btn = button(
+        row![
+            preview,
+            text(layout.id.name.clone()).align_y(iced::Alignment::Center),
+        ]
+        .spacing(6)
+        .align_y(iced::Alignment::Center),
+    )
+    .width(iced::Length::Fill)
+    .style(move |theme, status| {
+        let tokens = UiTokens::from_theme(theme);
+        let mut style = style::controls::ghost_button(theme, status, is_active);
+        if is_active || status == button::Status::Disabled {
+            style.text_color = tokens.text_primary;
+        }
+        style
+    });
 
     if let Some(msg) = on_press {
         layout_btn = layout_btn.on_press(msg);
