@@ -18,7 +18,7 @@ use iced::{Element, Vector};
 
 use enum_map::EnumMap;
 use rustc_hash::FxHashSet;
-use std::{cell::RefCell, sync::Arc, time::Instant};
+use std::{cell::RefCell, collections::VecDeque, sync::Arc, time::Instant};
 
 pub use overlay::bubbles::RenderedVolumeBubble;
 use overlay::{bubbles::volume_bubble_effective_range, gex::GexRenderCache};
@@ -192,7 +192,8 @@ impl PlotConstants for KlineChart {
 pub struct KlineChart {
     chart: ViewState,
     data_source: PlotData<KlineDataPoint>,
-    raw_trades: Vec<Trade>,
+    raw_trades: VecDeque<Trade>,
+    raw_trade_ids: FxHashSet<u64>,
     live_trade_cursor: data::store::LiveTradeCursor,
     store_candles: Option<data::store::Candles>,
     store_candles_key: Option<(TickerInfo, exchange::Timeframe)>,
@@ -259,13 +260,28 @@ impl KlineChart {
         visual_config.volume_bubbles.enabled =
             enabled_indicators.contains(&KlineIndicator::VolumeBubbles);
         let kind = kind.clone();
-        let raw_trades =
-            deduplicate_incoming_trades(&[], &raw_trades, "initial", Some(ticker_info));
+        let mut raw_trades = deduplicate_incoming_trades(
+            &FxHashSet::default(),
+            &raw_trades,
+            "initial",
+            Some(ticker_info),
+        );
+        if raw_trades
+            .windows(2)
+            .any(|window| window[0].time > window[1].time)
+        {
+            raw_trades.sort_by_key(|trade| trade.time);
+        }
+        let raw_trade_ids = raw_trades
+            .iter()
+            .filter_map(|trade| trade.id)
+            .collect::<FxHashSet<_>>();
+        let mut raw_trades = VecDeque::from(raw_trades);
 
         match basis {
             Basis::Time(interval) => {
                 let timeseries = TimeSeries::<KlineDataPoint>::new(interval, step, klines_raw)
-                    .with_trades(&raw_trades);
+                    .with_trades(raw_trades.make_contiguous());
 
                 let base_price_y = timeseries.base_price();
                 let latest_x = timeseries
@@ -350,6 +366,7 @@ impl KlineChart {
                     visual_config,
                     data_source,
                     raw_trades,
+                    raw_trade_ids,
                     live_trade_cursor: data::store::LiveTradeCursor::default(),
                     store_candles: None,
                     store_candles_key: None,
@@ -436,6 +453,7 @@ impl KlineChart {
                     visual_config,
                     data_source,
                     raw_trades,
+                    raw_trade_ids,
                     live_trade_cursor: data::store::LiveTradeCursor::default(),
                     store_candles: None,
                     store_candles_key: None,
@@ -477,7 +495,7 @@ impl KlineChart {
     }
 
     pub fn raw_trades(&self) -> Vec<Trade> {
-        self.raw_trades.clone()
+        self.raw_trades.iter().copied().collect()
     }
 
     pub fn set_handle(&mut self, handle: Handle) {
@@ -739,7 +757,7 @@ impl KlineChart {
 
         match self.data_source {
             PlotData::TickBased(ref mut tick_aggr) => {
-                tick_aggr.change_tick_size(new_step, &self.raw_trades);
+                tick_aggr.change_tick_size(new_step, self.raw_trades.make_contiguous());
             }
             PlotData::TimeBased(ref mut timeseries) => {
                 timeseries.change_tick_size(new_step);
@@ -768,6 +786,7 @@ impl KlineChart {
             Basis::Time(interval) => {
                 if matches!(previous_basis, Basis::Tick(_)) {
                     self.raw_trades.clear();
+                    self.raw_trade_ids.clear();
                     self.raw_trades_pruned = false;
                 };
 
@@ -776,12 +795,13 @@ impl KlineChart {
                 self.data_source = PlotData::TimeBased(timeseries);
             }
             Basis::Tick(tick_count) => {
-                let trades = if matches!(previous_basis, Basis::Tick(_)) {
-                    &self.raw_trades
+                let trades: &[Trade] = if matches!(previous_basis, Basis::Tick(_)) {
+                    self.raw_trades.make_contiguous()
                 } else {
                     self.raw_trades.clear();
+                    self.raw_trade_ids.clear();
                     self.raw_trades_pruned = false;
-                    &vec![]
+                    &[]
                 };
 
                 let step = self.chart.tick_size;
@@ -1164,8 +1184,9 @@ fn nice_step(value: f64) -> f64 {
 mod tests {
     use super::fetch::historical_trade_target_to;
     use super::state::{
-        MAX_RAW_TRADES, deduplicate_incoming_trades, exclude_historical_overlap_with_live,
-        retain_latest_raw_trades, select_trade_fetch_gap, subtract_covered_ranges_latest,
+        MAX_RAW_TRADES, collect_bucket_trades, deduplicate_incoming_trades,
+        exclude_historical_overlap_with_live, retain_latest_raw_trades, select_trade_fetch_gap,
+        subtract_covered_ranges_latest,
     };
     use super::*;
     use crate::connector::fetcher::FetchRange;
@@ -1181,6 +1202,25 @@ mod tests {
             price: Price::from_f64(100.0),
             qty: Qty::from_f64(qty),
         }
+    }
+
+    fn assert_raw_trade_ids_match(chart: &KlineChart) {
+        let expected = chart
+            .raw_trades
+            .iter()
+            .filter_map(|trade| trade.id)
+            .collect::<FxHashSet<_>>();
+        assert_eq!(chart.raw_trade_ids, expected);
+    }
+
+    fn assert_raw_trades_sorted(chart: &KlineChart) {
+        assert!(
+            chart
+                .raw_trades
+                .iter()
+                .zip(chart.raw_trades.iter().skip(1))
+                .all(|(earlier, later)| earlier.time <= later.time)
+        );
     }
 
     fn empty_candlestick_chart(
@@ -1318,7 +1358,8 @@ mod tests {
     #[test]
     fn retained_trade_ids_prevent_bubble_reaggregation() {
         let trade = test_trade(42, 61_000, 10.0);
-        assert!(deduplicate_incoming_trades(&[trade], &[trade], "test", None).is_empty());
+        let existing_ids = FxHashSet::from_iter([42]);
+        assert!(deduplicate_incoming_trades(&existing_ids, &[trade], "test", None).is_empty());
     }
 
     #[test]
@@ -1327,7 +1368,8 @@ mod tests {
         let mut zero = test_trade(2, 61_001, 1.0);
         zero.price = Price::from_f64(0.0);
 
-        let filtered = deduplicate_incoming_trades(&[], &[zero, valid], "test", None);
+        let filtered =
+            deduplicate_incoming_trades(&FxHashSet::default(), &[zero, valid], "test", None);
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].id, valid.id);
         assert_eq!(filtered[0].price, valid.price);
@@ -1355,22 +1397,204 @@ mod tests {
     fn older_backfill_cannot_evict_the_latest_raw_trades() {
         let mut retained = (0..MAX_RAW_TRADES)
             .map(|index| test_trade(index as u64, 100_000 + index as u64, 1.0))
-            .collect::<Vec<_>>();
+            .collect::<VecDeque<_>>();
+        let mut retained_ids = retained
+            .iter()
+            .filter_map(|trade| trade.id)
+            .collect::<FxHashSet<_>>();
         let previous_len = retained.len();
-        retained.push(test_trade(999_999, 1_000, 1.0));
+        let older = test_trade(999_999, 1_000, 1.0);
+        retained.push_back(older);
+        retained_ids.insert(older.id.unwrap());
 
-        let removed = retain_latest_raw_trades(&mut retained, previous_len);
+        let removed = retain_latest_raw_trades(&mut retained, &mut retained_ids, previous_len);
 
         assert_eq!(removed, 1);
         assert_eq!(retained.len(), MAX_RAW_TRADES);
         assert_eq!(
-            retained.first().map(|trade| trade.time),
+            retained.front().map(|trade| trade.time),
             Some(UnixMs::new(100_000))
         );
         assert_eq!(
-            retained.last().map(|trade| trade.time),
+            retained.back().map(|trade| trade.time),
             Some(UnixMs::new(100_000 + MAX_RAW_TRADES as u64 - 1))
         );
+        assert_eq!(
+            retained_ids,
+            retained
+                .iter()
+                .filter_map(|trade| trade.id)
+                .collect::<FxHashSet<_>>()
+        );
+    }
+
+    #[test]
+    fn live_and_historical_dedup_keep_raw_trade_ids_exact() {
+        let mut chart = empty_candlestick_chart(&[], None);
+
+        chart.insert_trades(&[
+            test_trade(10, 301_000, 1.0),
+            test_trade(10, 301_000, 1.0),
+            test_trade(11, 302_000, 1.0),
+            test_trade(12, 1_201_000, 1.0),
+        ]);
+        assert_eq!(
+            chart
+                .raw_trades
+                .iter()
+                .filter_map(|trade| trade.id)
+                .collect::<Vec<_>>(),
+            vec![10, 11, 12]
+        );
+        assert_eq!(chart.raw_trade_ids, FxHashSet::from_iter([10, 11, 12]));
+        assert_raw_trade_ids_match(&chart);
+
+        chart.insert_raw_trades(
+            vec![
+                test_trade(20, 305_000, 1.0),
+                test_trade(11, 302_000, 1.0),
+                test_trade(21, 605_000, 1.0),
+                test_trade(22, 905_000, 1.0),
+                test_trade(22, 905_000, 1.0),
+            ],
+            true,
+        );
+
+        assert_eq!(
+            chart.raw_trade_ids,
+            FxHashSet::from_iter([10, 11, 12, 21, 22])
+        );
+        assert!(!chart.raw_trade_ids.contains(&20));
+        assert_raw_trade_ids_match(&chart);
+        assert_raw_trades_sorted(&chart);
+
+        chart.insert_trades(&[test_trade(20, 1_501_000, 1.0)]);
+        assert!(chart.raw_trade_ids.contains(&20));
+        assert_raw_trade_ids_match(&chart);
+    }
+
+    #[test]
+    fn pruning_past_max_raw_trades_keeps_raw_trade_ids_exact() {
+        let mut chart = empty_candlestick_chart(&[], None);
+        let total = MAX_RAW_TRADES + 3;
+        let trades = (0..total)
+            .map(|index| test_trade(index as u64, 100_000 + index as u64, 1.0))
+            .collect::<Vec<_>>();
+
+        chart.insert_raw_trades(trades, true);
+
+        assert_eq!(chart.raw_trades.len(), MAX_RAW_TRADES);
+        assert_eq!(chart.raw_trade_ids.len(), MAX_RAW_TRADES);
+        assert_raw_trade_ids_match(&chart);
+        assert!(!chart.raw_trade_ids.contains(&0));
+        assert!(!chart.raw_trade_ids.contains(&2));
+        assert!(chart.raw_trade_ids.contains(&3));
+        assert!(chart.raw_trade_ids.contains(&((total - 1) as u64)));
+    }
+
+    #[test]
+    fn invalidate_market_data_cache_clears_raw_trade_ids() {
+        let mut chart = empty_candlestick_chart(&[], None);
+        chart.insert_trades(&[test_trade(1, 61_000, 1.0), test_trade(2, 62_000, 1.0)]);
+        assert_eq!(chart.raw_trade_ids, FxHashSet::from_iter([1, 2]));
+
+        chart.invalidate_market_data_cache();
+
+        assert!(chart.raw_trades.is_empty());
+        assert!(chart.raw_trade_ids.is_empty());
+
+        chart.insert_trades(&[test_trade(1, 1_201_000, 1.0)]);
+        assert_eq!(chart.raw_trades.len(), 1);
+        assert_eq!(chart.raw_trade_ids, FxHashSet::from_iter([1]));
+        assert_raw_trade_ids_match(&chart);
+
+        chart.insert_raw_trades(vec![test_trade(2, 1_501_000, 1.0)], true);
+        assert_eq!(chart.raw_trades.len(), 2);
+        assert_eq!(chart.raw_trade_ids, FxHashSet::from_iter([1, 2]));
+        assert_raw_trade_ids_match(&chart);
+    }
+
+    #[test]
+    fn basis_switch_clears_raw_trade_ids() {
+        let mut chart = empty_candlestick_chart(&[], None);
+        chart.insert_trades(&[test_trade(1, 61_000, 1.0)]);
+        assert_eq!(chart.raw_trade_ids, FxHashSet::from_iter([1]));
+
+        chart.set_basis(Basis::Tick(data::aggr::TickCount(100)));
+
+        assert!(chart.raw_trades.is_empty());
+        assert!(chart.raw_trade_ids.is_empty());
+    }
+
+    #[test]
+    fn new_bucket_collection_matches_linear_scan_after_out_of_order_inserts() {
+        let mut chart = empty_candlestick_chart(&[], None);
+        chart.insert_trades(&[
+            test_trade(3, 610_000, 1.0),
+            test_trade(1, 501_000, 1.0),
+            test_trade(2, 605_000, 1.0),
+        ]);
+        assert_raw_trades_sorted(&chart);
+
+        chart.insert_trades(&[
+            test_trade(6, 900_000, 1.0),
+            test_trade(4, 300_000, 1.0),
+            test_trade(5, 599_999, 1.0),
+        ]);
+        assert_raw_trades_sorted(&chart);
+
+        let interval = exchange::Timeframe::M5;
+        for bucket_start in [300_000u64, 600_000, 900_000] {
+            let bucket_start = UnixMs::new(bucket_start);
+            let linear = chart
+                .raw_trades
+                .iter()
+                .filter(|trade| trade.time.floor_to(interval) == bucket_start)
+                .copied()
+                .collect::<Vec<_>>();
+            let binary = collect_bucket_trades(&chart.raw_trades, bucket_start, interval);
+            let binary_key = binary
+                .iter()
+                .map(|trade| (trade.id, trade.time, trade.is_sell, trade.price, trade.qty))
+                .collect::<Vec<_>>();
+            let linear_key = linear
+                .iter()
+                .map(|trade| (trade.id, trade.time, trade.is_sell, trade.price, trade.qty))
+                .collect::<Vec<_>>();
+            assert_eq!(binary_key, linear_key);
+        }
+
+        let kline = Kline::new(
+            600_000,
+            100.0,
+            102.0,
+            99.0,
+            101.0,
+            exchange::Volume::TotalOnly(Qty::from_f64(1.0)),
+            chart.chart.ticker_info.min_ticksize,
+        );
+        chart.update_latest_kline(&kline, UnixMs::new(610_000));
+
+        let expected_ids = chart
+            .raw_trades
+            .iter()
+            .filter(|trade| trade.time.floor_to(interval) == UnixMs::new(600_000))
+            .filter_map(|trade| trade.id)
+            .collect::<Vec<_>>();
+        let PlotData::TimeBased(timeseries) = &chart.data_source else {
+            panic!("expected time-based data source");
+        };
+        let datapoint = timeseries
+            .datapoints
+            .get(&UnixMs::new(600_000))
+            .expect("new bucket datapoint");
+        let actual_ids = datapoint
+            .trade_sequence
+            .iter()
+            .filter_map(|trade| trade.id)
+            .collect::<Vec<_>>();
+        assert_eq!(actual_ids, expected_ids);
+        assert_eq!(expected_ids, vec![2, 3]);
     }
 
     #[test]
@@ -1400,12 +1624,9 @@ mod tests {
         // The candle bucket still contains trade 42, but raw_trades no longer
         // does after retention pruning. Re-fetching an overlapping range must
         // not let trade 42 be aggregated into the bucket a second time.
-        let redelivered = deduplicate_incoming_trades(
-            &[retained_newer_trade],
-            &[previously_aggregated],
-            "test",
-            None,
-        );
+        let existing_ids = FxHashSet::from_iter([retained_newer_trade.id.unwrap()]);
+        let redelivered =
+            deduplicate_incoming_trades(&existing_ids, &[previously_aggregated], "test", None);
         for trade in redelivered {
             candle.add_trade(&trade, price_step);
         }

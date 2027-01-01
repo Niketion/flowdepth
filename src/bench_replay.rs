@@ -737,6 +737,89 @@ fn bench_cache_worker_saturation_replay() {
 
 const APP_SOAK_CYCLES: u64 = 96;
 const APP_SOAK_TEST_CYCLES: u64 = 24;
+
+const KLINE_DEDUP_WARM_TRADES: u64 = 50_000;
+const KLINE_DEDUP_BATCHES_PER_OP: u64 = 100;
+const KLINE_DEDUP_BATCH_SIZE: u64 = 50;
+const KLINE_DEDUP_DUPLICATE_STRIDE: u64 = 20;
+
+fn make_kline_live_trade(global_index: u64, base_time_ms: u64) -> Trade {
+    let duplicate = global_index % KLINE_DEDUP_DUPLICATE_STRIDE == KLINE_DEDUP_DUPLICATE_STRIDE - 1;
+    let source_index = if duplicate {
+        global_index - 1
+    } else {
+        global_index
+    };
+    make_trade(
+        KLINE_DEDUP_WARM_TRADES + source_index,
+        base_time_ms + KLINE_DEDUP_WARM_TRADES + source_index,
+        100.0 + (source_index % 50) as f64 * 0.01,
+        0.1 + (source_index % 13) as f64 * 0.01,
+        source_index % 2 == 0,
+    )
+}
+
+fn bench_kline_live_trade_dedup_50k() {
+    let ticker_info = TickerInfo::new(
+        Ticker::new("BTCUSDT", Exchange::BinanceLinear),
+        0.1,
+        0.001,
+        None,
+    );
+    let mut chart = KlineChart::new(
+        ViewConfig::default(),
+        Basis::Time(Timeframe::M5),
+        PriceStep::from(MinTicksize::from(0.001)),
+        &[],
+        Vec::new(),
+        &[],
+        ticker_info,
+        &KlineChartKind::Candles,
+        None,
+    );
+    let base_time_ms = 1_700_000_000_000u64;
+    let warm_trades = (0..KLINE_DEDUP_WARM_TRADES)
+        .map(|index| {
+            make_trade(
+                index,
+                base_time_ms + index,
+                100.0 + (index % 50) as f64 * 0.01,
+                0.1 + (index % 13) as f64 * 0.01,
+                index % 2 == 0,
+            )
+        })
+        .collect::<Vec<_>>();
+    chart.insert_raw_trades(warm_trades, true);
+    assert_eq!(chart.raw_trade_count(), KLINE_DEDUP_WARM_TRADES as usize);
+
+    let op_index = Cell::new(0u64);
+    profile_operation(
+        "kline_live_trade_dedup_50k",
+        "50k raw / 100x50 / 5% dup",
+        KLINE_DEDUP_BATCHES_PER_OP as f64,
+        "batches/s",
+        0,
+        0,
+        || {
+            let op = op_index.get();
+            let first_global = op * KLINE_DEDUP_BATCHES_PER_OP * KLINE_DEDUP_BATCH_SIZE;
+            for batch_in_op in 0..KLINE_DEDUP_BATCHES_PER_OP {
+                let start = first_global + batch_in_op * KLINE_DEDUP_BATCH_SIZE;
+                let batch = (0..KLINE_DEDUP_BATCH_SIZE)
+                    .map(|offset| make_kline_live_trade(start + offset, base_time_ms))
+                    .collect::<Vec<_>>();
+                chart.insert_trades(&batch);
+            }
+            op_index.set(op + 1);
+            None
+        },
+    );
+    assert_eq!(chart.raw_trade_count(), KLINE_DEDUP_WARM_TRADES as usize);
+    println!(
+        "    -> kline_live_trade_dedup warm_raw_trades={} batches_per_operation={} batch_trades={} duplicate_percent=5",
+        KLINE_DEDUP_WARM_TRADES, KLINE_DEDUP_BATCHES_PER_OP, KLINE_DEDUP_BATCH_SIZE
+    );
+}
 const APP_SOAK_CYCLE_STEP_MS: u64 = 60_000;
 const APP_SOAK_BASE_AGE_MS: u64 = 7_200_000;
 const APP_SOAK_SEED: u64 = 0x5eed_5a0a_2026_0702;
@@ -1513,5 +1596,6 @@ fn run_end_to_end_app_replay_benchmarks() {
     bench_dashboard_stream_index_multi_pane_popout_burst();
     bench_dashboard_reconnect_backfill_replay();
     bench_cache_worker_saturation_replay();
+    bench_kline_live_trade_dedup_50k();
     bench_sustained_session_soak();
 }

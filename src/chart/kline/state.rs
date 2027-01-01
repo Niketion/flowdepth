@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::time::Instant;
 
 use data::chart::indicator::KlineIndicator;
@@ -17,23 +18,38 @@ use super::KlineChart;
 pub(super) const MAX_RAW_TRADES: usize = 50_000;
 const MAX_LIVE_TRADE_BUCKETS: usize = 4_096;
 
-pub(super) fn retain_latest_raw_trades(raw_trades: &mut Vec<Trade>, previous_len: usize) -> usize {
-    if previous_len > 0
-        && previous_len < raw_trades.len()
-        && raw_trades[previous_len - 1].time > raw_trades[previous_len].time
-    {
-        raw_trades.sort_by_key(|trade| trade.time);
+pub(super) fn retain_latest_raw_trades(
+    raw_trades: &mut VecDeque<Trade>,
+    raw_trade_ids: &mut FxHashSet<u64>,
+    previous_len: usize,
+) -> usize {
+    let len = raw_trades.len();
+    let appended_start = previous_len.min(len);
+    let appended_out_of_order = appended_start < len
+        && (appended_start..len - 1)
+            .any(|index| raw_trades[index].time > raw_trades[index + 1].time);
+    let boundary_out_of_order = previous_len > 0
+        && previous_len < len
+        && raw_trades[previous_len - 1].time > raw_trades[previous_len].time;
+    if boundary_out_of_order || appended_out_of_order {
+        raw_trades.make_contiguous().sort_by_key(|trade| trade.time);
     }
 
     let excess = raw_trades.len().saturating_sub(MAX_RAW_TRADES);
     if excess > 0 {
-        raw_trades.drain(..excess);
+        for _ in 0..excess {
+            if let Some(trade) = raw_trades.pop_front()
+                && let Some(id) = trade.id
+            {
+                raw_trade_ids.remove(&id);
+            }
+        }
     }
     excess
 }
 
 pub(super) fn deduplicate_incoming_trades(
-    existing: &[Trade],
+    existing_ids: &FxHashSet<u64>,
     incoming: &[Trade],
     source: &'static str,
     ticker_info: Option<TickerInfo>,
@@ -80,10 +96,7 @@ pub(super) fn deduplicate_incoming_trades(
         );
     }
 
-    let mut seen_ids = existing
-        .iter()
-        .filter_map(|trade| trade.id)
-        .collect::<FxHashSet<_>>();
+    let mut batch_ids = FxHashSet::with_capacity_and_hasher(incoming.len(), Default::default());
     incoming
         .iter()
         .copied()
@@ -91,8 +104,26 @@ pub(super) fn deduplicate_incoming_trades(
         // footprint bucket, it expands FitToVisible down to zero and compresses the real market
         // into a horizontal line.
         .filter(|trade| trade.price.units > 0)
-        .filter(|trade| trade.id.is_none_or(|id| seen_ids.insert(id)))
+        .filter(|trade| {
+            trade
+                .id
+                .is_none_or(|id| !existing_ids.contains(&id) && batch_ids.insert(id))
+        })
         .collect()
+}
+
+pub(super) fn collect_bucket_trades(
+    raw_trades: &VecDeque<Trade>,
+    bucket_start: UnixMs,
+    interval: exchange::Timeframe,
+) -> Vec<Trade> {
+    if bucket_start.floor_to(interval) != bucket_start {
+        return Vec::new();
+    }
+    let bucket_end = bucket_start.saturating_add(interval.to_milliseconds());
+    let start = raw_trades.partition_point(|trade| trade.time < bucket_start);
+    let end = raw_trades.partition_point(|trade| trade.time < bucket_end);
+    raw_trades.range(start..end).copied().collect()
 }
 
 pub(super) fn exclude_historical_overlap_with_live(
@@ -110,6 +141,17 @@ pub(super) fn exclude_historical_overlap_with_live(
 }
 
 impl KlineChart {
+    fn append_raw_trades(&mut self, trades: &[Trade], previous_len: usize) -> usize {
+        self.raw_trades.extend(trades.iter().copied());
+        self.raw_trade_ids
+            .extend(trades.iter().filter_map(|trade| trade.id));
+
+        // Historical backfills can arrive after newer live data. Retain by
+        // exchange timestamp rather than insertion order so the newest raw
+        // window remains available to overlays.
+        retain_latest_raw_trades(&mut self.raw_trades, &mut self.raw_trade_ids, previous_len)
+    }
+
     pub fn sync_live_kline(&mut self, store: &data::TickerStore, received_at: UnixMs) {
         let PlotData::TimeBased(timeseries) = &self.data_source else {
             return;
@@ -206,12 +248,8 @@ impl KlineChart {
                 let is_new_bucket = !timeseries.datapoints.contains_key(&kline.time);
                 timeseries.insert_klines(&[*kline]);
                 if is_new_bucket {
-                    let bucket_trades = self
-                        .raw_trades
-                        .iter()
-                        .filter(|trade| trade.time.floor_to(timeseries.interval) == kline.time)
-                        .copied()
-                        .collect::<Vec<_>>();
+                    let bucket_trades =
+                        collect_bucket_trades(&self.raw_trades, kline.time, timeseries.interval);
                     timeseries.insert_trades_existing_buckets(&bucket_trades);
                 }
 
@@ -259,7 +297,7 @@ impl KlineChart {
 
     pub fn insert_trades(&mut self, buffer: &[Trade]) {
         let buffer = deduplicate_incoming_trades(
-            &self.raw_trades,
+            &self.raw_trade_ids,
             buffer,
             "live_stream",
             Some(self.chart.ticker_info),
@@ -287,12 +325,7 @@ impl KlineChart {
             }
         }
         let raw_before = self.raw_trades.len();
-        self.raw_trades.extend_from_slice(&buffer);
-
-        // Historical backfills can arrive after newer live data. Retain by
-        // exchange timestamp rather than insertion order so the newest raw
-        // window remains available to overlays.
-        let excess = retain_latest_raw_trades(&mut self.raw_trades, raw_before);
+        let excess = self.append_raw_trades(&buffer, raw_before);
         if excess > 0 {
             self.raw_trades_pruned = true;
             log::debug!(
@@ -356,7 +389,7 @@ impl KlineChart {
     pub fn insert_raw_trades(&mut self, raw_trades: Vec<Trade>, is_batches_done: bool) {
         let received_size = raw_trades.len();
         let raw_trades = deduplicate_incoming_trades(
-            &self.raw_trades,
+            &self.raw_trade_ids,
             &raw_trades,
             "historical_fetch",
             Some(self.chart.ticker_info),
@@ -405,11 +438,7 @@ impl KlineChart {
             timeseries.insert_trades_existing_buckets(&raw_trades);
         }
 
-        self.raw_trades.extend_from_slice(&raw_trades);
-
-        // Backfills are requested newest-first, so an older batch may be
-        // appended after newer executions already in memory.
-        let excess = retain_latest_raw_trades(&mut self.raw_trades, raw_before);
+        let excess = self.append_raw_trades(&raw_trades, raw_before);
         if excess > 0 {
             self.raw_trades_pruned = true;
             log::debug!(
@@ -483,11 +512,9 @@ impl KlineChart {
         config: &VolumeBubbleConfig,
     ) -> Vec<BubbleVolumeSummary> {
         let mut buckets: FxHashMap<UnixMs, Vec<Trade>> = FxHashMap::default();
-        for trade in self
-            .raw_trades
-            .iter()
-            .filter(|trade| trade.time >= from && trade.time <= to)
-        {
+        let start = self.raw_trades.partition_point(|trade| trade.time < from);
+        let end = self.raw_trades.partition_point(|trade| trade.time <= to);
+        for trade in self.raw_trades.range(start..end) {
             let candle_time =
                 UnixMs::new(trade.time.as_u64() - (trade.time.as_u64() % timeframe_ms));
             buckets.entry(candle_time).or_default().push(*trade);
@@ -624,6 +651,7 @@ impl KlineChart {
         self.request_handler = RequestHandler::default();
         log::warn!("CHART Reset | reason=cache_invalidated request_history=discarded");
         self.raw_trades.clear();
+        self.raw_trade_ids.clear();
         self.raw_trades_pruned = false;
 
         match &mut self.data_source {
@@ -767,7 +795,7 @@ impl KlineChart {
             && (!self.raw_trades_pruned
                 || self
                     .raw_trades
-                    .first()
+                    .front()
                     .is_some_and(|earliest| earliest.time <= from))
     }
 
