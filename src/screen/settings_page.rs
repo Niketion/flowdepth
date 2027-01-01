@@ -746,6 +746,24 @@ fn section_card<'a>(
     description: impl Into<String>,
     rows: Vec<Element<'a, AppMessage>>,
 ) -> Element<'a, AppMessage> {
+    let header = column![
+        text(title.into())
+            .size(text_size::SETTINGS_SECTION)
+            .font(style::UI_FONT_SEMIBOLD)
+            .style(style::title_text),
+        text(description.into())
+            .size(text_size::SMALL)
+            .style(style::secondary_text)
+            .wrapping(iced::widget::text::Wrapping::Word),
+    ]
+    .spacing(12);
+    section_card_with_header(header, rows)
+}
+
+pub(super) fn section_card_with_header<'a>(
+    header: impl Into<Element<'a, AppMessage>>,
+    rows: Vec<Element<'a, AppMessage>>,
+) -> Element<'a, AppMessage> {
     let mut rows_column = column![].spacing(12).width(Length::Fill);
     for (index, row) in rows.into_iter().enumerate() {
         if index > 0 {
@@ -754,19 +772,9 @@ fn section_card<'a>(
         rows_column = rows_column.push(row);
     }
     container(
-        column![
-            text(title.into())
-                .size(text_size::SETTINGS_SECTION)
-                .font(style::UI_FONT_SEMIBOLD)
-                .style(style::title_text),
-            text(description.into())
-                .size(text_size::SMALL)
-                .style(style::secondary_text)
-                .wrapping(iced::widget::text::Wrapping::Word),
-            rows_column,
-        ]
-        .spacing(12)
-        .width(Length::Fill),
+        column![header.into(), rows_column]
+            .spacing(12)
+            .width(Length::Fill),
     )
     .width(Length::Fill)
     .padding(16.0)

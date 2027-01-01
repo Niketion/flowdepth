@@ -81,6 +81,7 @@ const _: () = {
     assert!(text_size::BRAND < text_size::SETTINGS_TITLE);
 };
 
+pub mod brand;
 #[allow(dead_code)]
 pub mod controls;
 #[allow(dead_code)]

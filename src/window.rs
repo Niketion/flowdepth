@@ -340,6 +340,47 @@ mod tests {
     }
 
     #[test]
+    fn embedded_application_icon_contains_multi_resolution_frames() {
+        assert!(APP_ICON_ICO.len() >= 6);
+        let reserved = u16::from_le_bytes([APP_ICON_ICO[0], APP_ICON_ICO[1]]);
+        let image_type = u16::from_le_bytes([APP_ICON_ICO[2], APP_ICON_ICO[3]]);
+        let count = u16::from_le_bytes([APP_ICON_ICO[4], APP_ICON_ICO[5]]) as usize;
+        assert_eq!(reserved, 0);
+        assert_eq!(image_type, 1);
+        assert!(count >= 4);
+        assert!(6 + count * 16 <= APP_ICON_ICO.len());
+
+        let mut sizes = Vec::with_capacity(count);
+        for index in 0..count {
+            let entry = 6 + index * 16;
+            let width = if APP_ICON_ICO[entry] == 0 {
+                256
+            } else {
+                u32::from(APP_ICON_ICO[entry])
+            };
+            let height = if APP_ICON_ICO[entry + 1] == 0 {
+                256
+            } else {
+                u32::from(APP_ICON_ICO[entry + 1])
+            };
+            assert_eq!(width, height);
+            sizes.push(width);
+        }
+
+        for expected in [16, 32, 48, 256] {
+            assert!(
+                sizes.contains(&expected),
+                "ICO must contain a {expected}px frame, found {sizes:?}"
+            );
+        }
+
+        let decoded = image::load_from_memory_with_format(APP_ICON_ICO, image::ImageFormat::Ico)
+            .expect("multi-resolution ICO must decode cleanly");
+        assert!(decoded.width() > 0);
+        assert!(decoded.height() > 0);
+    }
+
+    #[test]
     fn rejects_position_from_removed_right_hand_monitor() {
         let displays = [
             WorkArea {

@@ -1053,6 +1053,9 @@ fn views_construct_cleanly_across_resolutions_dpi_themes_and_data_states() {
                         assert!(health.pane_count > 0, "preset must expose pane health");
                         let header = shell::header_view(shell::HeaderContext {
                             layout_name: preset.name(),
+                            brand_mark: crate::style::brand::mark_variant_for_theme(
+                                &obsidian_theme(),
+                            ),
                             active_market: Some(btc),
                             active_pane_title: Some("Candlestick"),
                             ticker_stats,
@@ -2342,6 +2345,7 @@ fn visual_render_settings_page_state(
     let health = dashboard.health_summary(main_window.id);
     let header = shell::header_view(shell::HeaderContext {
         layout_name: "Full Workspace",
+        brand_mark: crate::style::brand::mark_variant_for_theme(theme),
         active_market: Some(market_info("BTCUSDT")),
         active_pane_title: Some("Candlestick"),
         ticker_stats: Some(stats),
@@ -2489,6 +2493,7 @@ fn visual_render_full_workspace(
     let health = dashboard.health_summary(main_window.id);
     let header = shell::header_view(shell::HeaderContext {
         layout_name: "Full Workspace",
+        brand_mark: crate::style::brand::mark_variant_for_theme(theme),
         active_market: Some(market_info("BTCUSDT")),
         active_pane_title: Some("Candlestick"),
         ticker_stats: Some(stats),
@@ -3238,6 +3243,7 @@ fn visual_m14_3_render_shell(
     let health = dashboard.health_summary(main_window.id);
     let header = shell::header_view(shell::HeaderContext {
         layout_name,
+        brand_mark: crate::style::brand::mark_variant_for_theme(theme),
         active_market: Some(market_info("BTCUSDT")),
         active_pane_title,
         ticker_stats: Some(stats),
@@ -4016,6 +4022,7 @@ fn visual_m14_4_render_workspace_scene(
     let health = dashboard.health_summary(main_window.id);
     let header = shell::header_view(shell::HeaderContext {
         layout_name: spec.layout_name,
+        brand_mark: crate::style::brand::mark_variant_for_theme(theme),
         active_market: spec.active_market,
         active_pane_title: Some(if spec.focus_kind == Some(ContentKind::FootprintChart) {
             "Footprint"

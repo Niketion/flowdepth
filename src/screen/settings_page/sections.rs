@@ -21,7 +21,7 @@ use iced::{
 
 use super::{
     CONTROL_HEIGHT, Message, SettingsCategory, SettingsPageContext, badge, danger_button,
-    section_card, setting_row, standard_button, value_text,
+    section_card, section_card_with_header, setting_row, standard_button, value_text,
 };
 
 pub(super) fn general_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'a, AppMessage>> {
@@ -573,10 +573,31 @@ pub(super) fn about_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'
         );
     }
 
+    let brand_header: Element<'a, AppMessage> = row![
+        container(style::brand::app_icon_svg(40.0))
+            .width(Length::Fixed(40.0))
+            .height(Length::Fixed(40.0))
+            .align_x(Alignment::Center)
+            .align_y(Alignment::Center),
+        column![
+            text(style::brand::BRAND_NAME)
+                .size(text_size::SETTINGS_SECTION)
+                .font(style::UI_FONT_SEMIBOLD)
+                .style(style::title_text),
+            text(style::brand::BRAND_TAGLINE)
+                .size(text_size::SMALL)
+                .style(style::secondary_text),
+        ]
+        .spacing(2.0)
+        .align_x(Alignment::Start),
+    ]
+    .spacing(12.0)
+    .align_y(Alignment::Center)
+    .into();
+
     vec![
-        section_card(
-            "Flowdepth",
-            "Desktop market analysis workspace.",
+        section_card_with_header(
+            brand_header,
             vec![
                 setting_row(
                     "Version",
@@ -602,12 +623,12 @@ pub(super) fn about_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'
             vec![
                 setting_row(
                     "License",
-                    "Flowdepth is free software licensed under the GNU General Public License v3.0 or later.",
+                    "FlowDepth is free software licensed under the GNU General Public License v3.0 or later.",
                     value_text("GPL-3.0-or-later"),
                 ),
                 setting_row(
                     "Attribution",
-                    "Built with Rust and iced. Market data comes from the configured exchange and options providers.",
+                    "Built with Rust and iced. FlowDepth originated from FlowSurface. Market data comes from the configured exchange and options providers.",
                     value_text("Rust · iced"),
                 ),
             ],

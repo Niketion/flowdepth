@@ -19,24 +19,16 @@ use iced::{
     Alignment, Border, Color, Element, Length, Theme, padding,
     widget::{
         Space, button, column, container, container::Style as ContainerStyle, responsive, row,
-        rule, space, svg, text, text::Style as TextStyle,
+        rule, space, text, text::Style as TextStyle,
     },
 };
-
-static BRAND_MARK_SVG_HANDLE: std::sync::OnceLock<svg::Handle> = std::sync::OnceLock::new();
-
-fn brand_mark_handle() -> svg::Handle {
-    BRAND_MARK_SVG_HANDLE
-        .get_or_init(|| svg::Handle::from_memory(BRAND_MARK_SVG))
-        .clone()
-}
-
-const BRAND_MARK_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20" fill="none"><path d="M2.6 9.8C4 9.8 4.6 5.6 6.2 5.6C7.8 5.6 8.4 13.2 10 13.2C11.6 13.2 12.2 7.2 13.8 7.2C15.2 7.2 15.9 9.8 17.4 9.8" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.6 14.4C4 14.4 4.8 12.2 6.4 12.2C8 12.2 8.5 15.2 10.1 15.2C11.7 15.2 12.4 13 14 13C15.2 13 15.9 14.4 17.4 14.4" stroke="#ffffff" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" opacity="0.55"/></svg>"##;
 
 /// Borrowed state needed to render the global header for the main window.
 pub struct HeaderContext<'a> {
     /// Name of the active workspace layout.
     pub layout_name: &'a str,
+    /// Brand mark variant for the active application theme.
+    pub brand_mark: style::brand::BrandMarkVariant,
     /// Active market selected from the focused compatible pane, or the first
     /// compatible pane for display when no pane is focused.
     pub active_market: Option<TickerInfo>,
@@ -341,6 +333,7 @@ fn vertical_divider<'a>(height: f32) -> Element<'a, crate::Message> {
 pub fn header_view<'a>(ctx: HeaderContext<'a>) -> Element<'a, crate::Message> {
     let HeaderContext {
         layout_name,
+        brand_mark,
         active_market,
         active_pane_title,
         ticker_stats,
@@ -351,25 +344,14 @@ pub fn header_view<'a>(ctx: HeaderContext<'a>) -> Element<'a, crate::Message> {
     } = ctx;
     let _ = active_pane_title;
 
-    let brand_mark = container(svg(brand_mark_handle()).width(20.0).height(20.0).style(
-        |theme: &Theme, _| svg::Style {
-            color: Some(UiTokens::from_theme(theme).text_primary),
-        },
-    ))
-    .width(Length::Fixed(20.0))
-    .height(Length::Fixed(sizing::CONTROL_MD))
-    .align_x(Alignment::Center)
-    .align_y(Alignment::Center);
-
-    let brand = row![
+    let brand = container(style::brand::brand_lockup(
         brand_mark,
-        text("FLOWDEPTH")
-            .font(style::UI_FONT_SEMIBOLD)
-            .size(text_size::BRAND)
-            .style(style::title_text),
-    ]
+        20.0,
+        text_size::BRAND,
+        true,
+        false,
+    ))
     .height(Length::Fixed(sizing::CONTROL_MD))
-    .spacing(spacing::XS + 2.0)
     .align_y(Alignment::Center);
 
     let layout_button = button(
@@ -1109,6 +1091,7 @@ mod tests {
 
         let _header = header_view(HeaderContext {
             layout_name: "Workspace",
+            brand_mark: style::brand::BrandMarkVariant::Primary,
             active_market: Some(ticker_info),
             active_pane_title: Some("Candlestick"),
             ticker_stats: None,
@@ -1119,6 +1102,7 @@ mod tests {
         });
         let _header_without_market = header_view(HeaderContext {
             layout_name: "Workspace",
+            brand_mark: style::brand::BrandMarkVariant::Primary,
             active_market: None,
             active_pane_title: None,
             ticker_stats: None,

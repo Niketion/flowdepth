@@ -1256,7 +1256,7 @@ impl Flowsurface {
         let modal = container(
             column![
                 widget::startup_loading_animation(),
-                text("Starting Flowdepth")
+                text("Starting FlowDepth")
                     .size(crate::style::text_size::TITLE)
                     .font(iced::Font {
                         weight: iced::font::Weight::Bold,
@@ -1444,6 +1444,7 @@ impl Flowsurface {
                 || self.modals.market_switcher.is_open();
             let header = screen::shell::header_view(screen::shell::HeaderContext {
                 layout_name,
+                brand_mark: style::brand::mark_variant_for_theme(&self.workspace.theme.0),
                 active_market,
                 active_pane_title: health.active_pane_title,
                 ticker_stats,
@@ -1740,13 +1741,13 @@ impl Flowsurface {
 
     fn title(&self, _window: window::Id) -> String {
         if self.modals.debug_terminal.is_window(_window) {
-            return "Flowdepth Debug Terminal".to_string();
+            return "FlowDepth Debug Terminal".to_string();
         }
 
         if let Some(id) = self.workspace.layout_manager.active_layout_id() {
-            format!("Flowdepth [{}]", id.name)
+            format!("FlowDepth [{}]", id.name)
         } else {
-            "Flowdepth".to_string()
+            "FlowDepth".to_string()
         }
     }
 
