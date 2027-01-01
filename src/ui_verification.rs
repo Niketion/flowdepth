@@ -1802,24 +1802,38 @@ fn visual_prime_dashboard(dashboard: &mut Dashboard, logical_w: f32, logical_h: 
         if kind == ContentKind::Starter {
             continue;
         }
-        let ticker = match &pane.streams {
+        let mut tickers = Vec::new();
+        match &pane.streams {
             ResolvedStream::Waiting { streams, .. } | ResolvedStream::Blocked { streams, .. } => {
-                streams.first().map(PersistStreamKind::ticker)
+                tickers.extend(streams.iter().map(PersistStreamKind::ticker));
             }
             ResolvedStream::PartiallyReady { configured, .. } => {
-                configured.first().map(PersistStreamKind::ticker)
+                tickers.extend(configured.iter().map(PersistStreamKind::ticker));
             }
             ResolvedStream::Ready(streams) => {
-                streams.first().map(|stream| stream.ticker_info().ticker)
+                tickers.extend(streams.iter().map(|stream| stream.ticker_info().ticker));
             }
-        };
-        let Some(ticker) = ticker else {
+        }
+        let mut unique_tickers: Vec<Ticker> = Vec::new();
+        for ticker in tickers {
+            if !unique_tickers.contains(&ticker) {
+                unique_tickers.push(ticker);
+            }
+        }
+        if kind != ContentKind::ComparisonChart {
+            unique_tickers.truncate(1);
+        }
+        if unique_tickers.is_empty() {
             continue;
-        };
-        let info = TickerInfo::new(ticker, 0.01, 0.001, None);
-        let streams = pane.set_content_and_streams(vec![info], kind);
+        }
+        let infos: Vec<TickerInfo> = unique_tickers
+            .iter()
+            .map(|ticker| TickerInfo::new(*ticker, 0.01, 0.001, None))
+            .collect();
+        let info = infos[0];
+        let streams = pane.set_content_and_streams(infos, kind);
         pane.streams = ResolvedStream::Ready(streams);
-        let symbol = ticker.display_symbol().unwrap_or("BTCUSDT").to_owned();
+        let symbol = info.ticker.display_symbol().unwrap_or("BTCUSDT").to_owned();
         let base = visual_base_price(&symbol);
         let kline_meta = match &pane.content {
             pane::Content::Kline {
@@ -1910,19 +1924,33 @@ fn visual_prime_dashboard(dashboard: &mut Dashboard, logical_w: f32, logical_h: 
             continue;
         }
         if matches!(pane.content, pane::Content::Comparison(_)) {
-            let timeframe = Timeframe::M15;
-            let btc_bars =
-                visual_comparison_candles(info, timeframe, end, 100, base, 1.40, 0.50, 1.25);
-            pane.insert_hist_klines(None, timeframe, info, &btc_bars);
-            pane.insert_hist_klines(Some(Uuid::new_v4()), timeframe, info, &btc_bars);
             if let pane::Content::Comparison(Some(chart)) = &mut pane.content {
-                let eth_info = market_info("ETHUSDT");
-                chart.add_ticker(&eth_info);
-                let eth_base = visual_base_price("ETHUSDT");
-                let eth_bars = visual_comparison_candles(
-                    eth_info, timeframe, end, 100, eth_base, -0.80, 0.25, 2.0,
-                );
-                chart.insert_history(Uuid::new_v4(), eth_info, &eth_bars);
+                let timeframe = chart.timeframe;
+                let series_infos = chart.selected_tickers().to_vec();
+                for (index, series_info) in series_infos.iter().enumerate() {
+                    let symbol = series_info
+                        .ticker
+                        .display_symbol()
+                        .unwrap_or("BTCUSDT")
+                        .to_owned();
+                    let base = visual_base_price(&symbol);
+                    let (end_pct, wave_pct, wave_cycles) = if index == 0 {
+                        (1.40, 0.50, 1.25)
+                    } else {
+                        (-0.80, 0.25, 2.0)
+                    };
+                    let bars = visual_comparison_candles(
+                        *series_info,
+                        timeframe,
+                        end,
+                        100,
+                        base,
+                        end_pct,
+                        wave_pct,
+                        wave_cycles,
+                    );
+                    chart.insert_history(Uuid::new_v4(), *series_info, &bars);
+                }
             }
             continue;
         }
@@ -3989,7 +4017,11 @@ fn visual_m14_4_render_workspace_scene(
     let header = shell::header_view(shell::HeaderContext {
         layout_name: spec.layout_name,
         active_market: spec.active_market,
-        active_pane_title: Some("Candlestick"),
+        active_pane_title: Some(if spec.focus_kind == Some(ContentKind::FootprintChart) {
+            "Footprint"
+        } else {
+            "Candlestick"
+        }),
         ticker_stats: stats,
         connectivity_phase: ConnectivityPhase::Online,
         connected_streams: 12,
@@ -4479,6 +4511,303 @@ fn visual_m14_4_render_drawing_toolbar_menu(
     visual_m14_4_persist_png(out_dir, stem, physical_w, physical_h);
 }
 
+fn visual_m14_5_render_standalone_dashboard(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+    stem: &str,
+    logical_w: f32,
+    logical_h: f32,
+    dashboard: &mut Dashboard,
+) {
+    let physical_w = logical_w.round() as u32;
+    let physical_h = logical_h.round() as u32;
+    visual_m14_3_render_dashboard_surface(
+        renderer, theme, out_dir, stem, logical_w, logical_h, physical_w, physical_h, 1.0,
+        dashboard,
+    );
+    visual_m14_4_persist_png(out_dir, stem, physical_w, physical_h);
+}
+
+fn visual_m14_5_footprint_ticker() -> TickerInfo {
+    // The 50x footprint tick multiplier gives a 25.0 chart tick for dense fixture rows.
+    TickerInfo::new(
+        Ticker::new("BTCUSDT", Exchange::BinanceLinear),
+        0.5,
+        0.001,
+        None,
+    )
+}
+
+fn visual_m14_5_footprint_fixture(
+    info: TickerInfo,
+    timeframe: Timeframe,
+    end_ms: u64,
+    count: usize,
+    tick: f64,
+    spread_ticks: f64,
+) -> (Vec<exchange::Kline>, Vec<exchange::Trade>) {
+    let interval = timeframe.to_milliseconds();
+    let pattern = [0.0_f64, 0.6, 1.0, 0.6, 0.0, -0.6, -1.0, -0.6];
+    let amplitude_ticks = ((spread_ticks - 6.0) / 1.6).max(2.0);
+    let range_ticks = 3i64;
+    let mut bars = Vec::with_capacity(count);
+    let mut trades = Vec::with_capacity(count * 28);
+    let mut next_id = 1u64;
+    for index in 0..count {
+        let center = 2_000.0 + pattern[index % pattern.len()] * amplitude_ticks;
+        let center_ticks = center.round() as i64;
+        let open_ticks = center_ticks - 1;
+        let close_ticks = center_ticks + if index % 2 == 0 { 1 } else { -1 };
+        let high_ticks = center_ticks + range_ticks;
+        let low_ticks = center_ticks - range_ticks;
+        let time = end_ms.saturating_sub((count - 1 - index) as u64 * interval);
+        let price = |ticks: i64| ticks as f64 * tick;
+        let mut buy_total = 0.0;
+        let mut sell_total = 0.0;
+        for level in low_ticks..=high_ticks {
+            let level_offset = (level - low_ticks) as usize;
+            let level_qty = 12.0 + ((index * 7 + level_offset * 5) % 9) as f64 * 7.5;
+            let poc_boost = if level == center_ticks { 2.4 } else { 1.0 };
+            let buy = level_qty * 0.62 * poc_boost + ((index + level_offset) % 3) as f64 * 1.8;
+            let sell = level_qty * 0.48 * poc_boost + ((index * 3 + level_offset) % 4) as f64 * 1.4;
+            buy_total += buy;
+            sell_total += sell;
+            for (part, is_sell, share) in [
+                (0usize, false, 0.55),
+                (1, true, 0.55),
+                (2, false, 0.45),
+                (3, true, 0.45),
+            ] {
+                let qty = if is_sell { sell * share } else { buy * share };
+                let trade_time = (time
+                    + (level_offset as u64 * 4 + part as u64) * (interval / 48).max(1))
+                .min(time + interval.saturating_sub(1));
+                trades.push(exchange::Trade {
+                    id: Some(next_id),
+                    time: exchange::UnixMs::new(trade_time),
+                    is_sell,
+                    price: Price::from_f64(price(level)),
+                    qty: Qty::from_f64(qty.max(0.01)),
+                });
+                next_id += 1;
+            }
+        }
+        bars.push(exchange::Kline::new(
+            time,
+            price(open_ticks),
+            price(high_ticks),
+            price(low_ticks),
+            price(close_ticks),
+            exchange::Volume::BuySell(Qty::from_f64(buy_total), Qty::from_f64(sell_total)),
+            info.min_ticksize,
+        ));
+    }
+    (bars, trades)
+}
+
+fn visual_m14_5_footprint_dashboard(
+    info: TickerInfo,
+    logical_w: f32,
+    logical_h: f32,
+    spread_ticks: f64,
+    scale_override: Option<f32>,
+) -> Dashboard {
+    use crate::chart::Chart as _;
+
+    let pane_data = visual_m14_4_extract_preset_pane(
+        WorkspacePreset::FullWorkspace,
+        Some(info),
+        ContentKind::FootprintChart,
+    );
+    let mut dashboard = crate::layout::dashboard_from_data(
+        data::Dashboard {
+            pane: pane_data,
+            popout: Vec::new(),
+        },
+        Uuid::new_v4(),
+    )
+    .with_workspace_market(Some(info));
+    let timeframe = Timeframe::M5;
+    let (bars, trades) =
+        visual_m14_5_footprint_fixture(info, timeframe, visual_end_ms(), 90, 25.0, spread_ticks);
+    let bounds = iced::Rectangle::with_size(iced::Size::new(
+        (logical_w - 80.0).max(120.0),
+        (logical_h - 64.0).max(120.0),
+    ));
+    for (_, pane) in dashboard.panes.iter_mut() {
+        if pane.content.kind() != ContentKind::FootprintChart {
+            continue;
+        }
+        let streams = pane.set_content_and_streams(vec![info], ContentKind::FootprintChart);
+        pane.streams = ResolvedStream::Ready(streams);
+        pane.insert_hist_klines(None, timeframe, info, &bars);
+        if let pane::Content::Kline {
+            chart: Some(chart), ..
+        } = &mut pane.content
+        {
+            chart.insert_trades(&trades);
+            visual_configure_kline_bounds(chart.as_mut(), bounds, bars.len());
+            if let Some(scale) = scale_override {
+                crate::chart::update(
+                    chart.as_mut(),
+                    &crate::chart::Message::Scaled(
+                        scale,
+                        iced::Vector::new(0.0, -bounds.height / 2.0),
+                    ),
+                );
+                let coords = chart.autoscaled_coords();
+                crate::chart::update(chart.as_mut(), &crate::chart::Message::Translated(coords));
+            }
+        }
+    }
+    dashboard
+}
+
+fn visual_m14_5_render_gex_close_markers(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+    stem: &str,
+    logical_w: f32,
+    logical_h: f32,
+) {
+    use std::sync::Arc;
+
+    let btc = market_info("BTCUSDT");
+    let pane_data = visual_m14_4_extract_preset_pane(
+        WorkspacePreset::FullWorkspace,
+        Some(btc),
+        ContentKind::GexChart,
+    );
+    let mut dashboard = crate::layout::dashboard_from_data(
+        data::Dashboard {
+            pane: pane_data,
+            popout: Vec::new(),
+        },
+        Uuid::new_v4(),
+    )
+    .with_workspace_market(Some(btc));
+    visual_prime_dashboard(&mut dashboard, logical_w, logical_h);
+    for (_, pane) in dashboard.panes.iter_mut() {
+        if let pane::Content::Gex {
+            chart: Some(chart), ..
+        } = &mut pane.content
+        {
+            let Some(current) = chart.snapshot().cloned() else {
+                continue;
+            };
+            let mut snapshot = (*current).clone();
+            snapshot.source_spot = 50_120.0;
+            snapshot.gamma_flip = Some(50_000.0);
+            snapshot.call_wall = Some(50_500.0);
+            snapshot.put_wall = Some(49_500.0);
+            chart.set_snapshot(
+                Some(Arc::new(snapshot)),
+                data::chart::gex::GexFreshness::Fresh,
+                None,
+            );
+        }
+    }
+    visual_m14_5_render_standalone_dashboard(
+        renderer,
+        theme,
+        out_dir,
+        stem,
+        logical_w,
+        logical_h,
+        &mut dashboard,
+    );
+}
+
+fn visual_m14_5_render_comparison_close_ends(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+    stem: &str,
+    logical_w: f32,
+    logical_h: f32,
+) {
+    let btc = market_info("BTCUSDT");
+    let eth = market_info("ETHUSDT");
+    let pane_data = visual_m14_4_extract_preset_pane(
+        WorkspacePreset::FullWorkspace,
+        Some(btc),
+        ContentKind::ComparisonChart,
+    );
+    let mut dashboard = crate::layout::dashboard_from_data(
+        data::Dashboard {
+            pane: pane_data,
+            popout: Vec::new(),
+        },
+        Uuid::new_v4(),
+    )
+    .with_workspace_market(Some(btc));
+    visual_prime_dashboard(&mut dashboard, logical_w, logical_h);
+    let timeframe = Timeframe::M15;
+    let eth_bars = visual_comparison_candles(
+        eth,
+        timeframe,
+        visual_end_ms(),
+        100,
+        visual_base_price("ETHUSDT"),
+        1.50,
+        0.35,
+        1.15,
+    );
+    for (_, pane) in dashboard.panes.iter_mut() {
+        if pane.content.kind() == ContentKind::ComparisonChart {
+            pane.insert_hist_klines(Some(Uuid::new_v4()), timeframe, eth, &eth_bars);
+        }
+    }
+    visual_m14_5_render_standalone_dashboard(
+        renderer,
+        theme,
+        out_dir,
+        stem,
+        logical_w,
+        logical_h,
+        &mut dashboard,
+    );
+}
+
+fn visual_m14_5_render_maximized_pane(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+    stem: &str,
+    logical_w: f32,
+    logical_h: f32,
+    focus_kind: ContentKind,
+) {
+    let btc = market_info("BTCUSDT");
+    let sidebar = visual_m14_4_sidebar(false, None);
+    let mut dashboard = visual_m14_4_full_workspace(btc, logical_w, logical_h);
+    let mut pane_id = None;
+    for (id, state) in dashboard.panes.iter() {
+        if state.content.kind() == focus_kind {
+            pane_id = Some(*id);
+        }
+    }
+    if let Some(pane_id) = pane_id {
+        dashboard.panes.maximize(pane_id);
+    }
+    let spec = VisualM14_4Snapshot {
+        stem,
+        logical_w,
+        logical_h,
+        physical_w: logical_w.round() as u32,
+        physical_h: logical_h.round() as u32,
+        scale: 1.0,
+        layout_name: "Full Workspace",
+        active_market: Some(btc),
+        focus_kind: Some(focus_kind),
+        layout_manager: None,
+        market_switcher: None,
+    };
+    visual_m14_4_render_workspace_scene(renderer, theme, out_dir, spec, &mut dashboard, &sidebar);
+}
+
 #[test]
 #[ignore = "requires local GPU; writes M14.4 visual verification screenshots"]
 fn render_m14_4_visual_snapshots() {
@@ -4765,5 +5094,207 @@ fn render_m14_4_visual_snapshots() {
         1080,
         1.0,
         &manager,
+    );
+}
+
+#[test]
+#[ignore = "requires local GPU; writes M14.5 visual verification screenshots"]
+fn render_m14_5_visual_snapshots() {
+    let out_dir = std::env::var_os("FLOWSURFACE_M14_5_VISUAL_OUT").map_or_else(
+        || PathBuf::from("target/m14_5_visual_snapshots"),
+        PathBuf::from,
+    );
+    std::fs::create_dir_all(&out_dir).expect("create M14.5 visual qualification output directory");
+    let runtime = tokio::runtime::Runtime::new().expect("create tokio runtime");
+    let _guard = runtime.enter();
+    let mut renderer = runtime
+        .block_on(<iced::Renderer as iced::advanced::renderer::Headless>::new(
+            iced::advanced::renderer::Settings {
+                default_text_size: iced::Pixels(12.0),
+                default_font: crate::style::UI_FONT,
+                ..Default::default()
+            },
+            Some("wgpu"),
+        ))
+        .expect("create GPU headless renderer");
+    {
+        let mut fonts = iced_wgpu::graphics::text::font_system()
+            .write()
+            .expect("font system");
+        fonts.load_font(std::borrow::Cow::Borrowed(
+            crate::style::INTER_REGULAR_BYTES,
+        ));
+        fonts.load_font(std::borrow::Cow::Borrowed(crate::style::INTER_MEDIUM_BYTES));
+        fonts.load_font(std::borrow::Cow::Borrowed(
+            crate::style::INTER_SEMIBOLD_BYTES,
+        ));
+        fonts.load_font(std::borrow::Cow::Borrowed(crate::style::AZERET_MONO_BYTES));
+        fonts.load_font(std::borrow::Cow::Borrowed(crate::style::ICONS_BYTES));
+    }
+
+    let obsidian = obsidian_theme();
+    let classic = classic_theme();
+    let light = Theme::Light;
+    let tokyonight = Theme::TokyoNight;
+    let btc = market_info("BTCUSDT");
+    let full_workspace_cases = [
+        (
+            "01_full_workspace_1920x1080_100",
+            &obsidian,
+            1920.0,
+            1080.0,
+            1920u32,
+            1080u32,
+            1.0f32,
+        ),
+        (
+            "02_full_workspace_1280x720_100",
+            &obsidian,
+            1280.0,
+            720.0,
+            1280,
+            720,
+            1.0,
+        ),
+        (
+            "03_full_workspace_2560x1440_100",
+            &obsidian,
+            2560.0,
+            1440.0,
+            2560,
+            1440,
+            1.0,
+        ),
+        (
+            "04_full_workspace_1920x1080_125",
+            &obsidian,
+            1920.0,
+            1080.0,
+            2400,
+            1350,
+            1.25,
+        ),
+        (
+            "05_full_workspace_1920x1080_150",
+            &obsidian,
+            1920.0,
+            1080.0,
+            2880,
+            1620,
+            1.5,
+        ),
+        (
+            "06_full_workspace_theme_classic",
+            &classic,
+            1920.0,
+            1080.0,
+            1920,
+            1080,
+            1.0,
+        ),
+        (
+            "07_full_workspace_theme_light",
+            &light,
+            1920.0,
+            1080.0,
+            1920,
+            1080,
+            1.0,
+        ),
+        (
+            "08_full_workspace_theme_tokyonight",
+            &tokyonight,
+            1920.0,
+            1080.0,
+            1920,
+            1080,
+            1.0,
+        ),
+    ];
+    for (stem, theme, logical_w, logical_h, physical_w, physical_h, scale) in full_workspace_cases {
+        visual_m14_4_render_selected_dashboard(
+            &mut renderer,
+            theme,
+            &out_dir,
+            stem,
+            logical_w,
+            logical_h,
+            physical_w,
+            physical_h,
+            scale,
+            btc,
+            ContentKind::CandlestickChart,
+            "Full Workspace",
+        );
+    }
+
+    let footprint_info = visual_m14_5_footprint_ticker();
+    let mut footprint_full =
+        visual_m14_5_footprint_dashboard(footprint_info, 960.0, 540.0, 24.0, None);
+    visual_m14_5_render_standalone_dashboard(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "09_footprint_full_zoom",
+        960.0,
+        540.0,
+        &mut footprint_full,
+    );
+    let mut footprint_compact =
+        visual_m14_5_footprint_dashboard(footprint_info, 520.0, 280.0, 34.0, None);
+    visual_m14_5_render_standalone_dashboard(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "10_footprint_compact_grouped",
+        520.0,
+        280.0,
+        &mut footprint_compact,
+    );
+    let mut footprint_aggregate =
+        visual_m14_5_footprint_dashboard(footprint_info, 320.0, 240.0, 26.0, Some(0.5));
+    visual_m14_5_render_standalone_dashboard(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "11_footprint_narrow_aggregate",
+        320.0,
+        240.0,
+        &mut footprint_aggregate,
+    );
+
+    visual_m14_5_render_gex_close_markers(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "12_gex_kpi_strip_and_marker_collision",
+        540.0,
+        480.0,
+    );
+    visual_m14_5_render_comparison_close_ends(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "13_comparison_two_series_and_axes",
+        540.0,
+        240.0,
+    );
+    visual_m14_5_render_maximized_pane(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "14_maximized_footprint_pane",
+        1920.0,
+        1080.0,
+        ContentKind::FootprintChart,
+    );
+    visual_m14_5_render_maximized_pane(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "15_maximized_candlestick_pane",
+        1920.0,
+        1080.0,
+        ContentKind::CandlestickChart,
     );
 }
