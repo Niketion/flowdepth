@@ -957,6 +957,7 @@ impl Dashboard {
         tickers_table: &'a TickersTable,
         timezone: UserTimezone,
         allow_native_popout: bool,
+        motion: crate::style::motion::MotionContext,
     ) -> Element<'a, Message> {
         let pane_grid: Element<_> = PaneGrid::new(&self.panes, |id, pane, maximized| {
             let is_focused = self.focus == Some((main_window.id, id));
@@ -971,6 +972,7 @@ impl Dashboard {
                 tickers_table,
                 allow_native_popout,
                 self.workspace_market(),
+                motion,
             )
         })
         .min_size(80.0)
@@ -992,6 +994,7 @@ impl Dashboard {
         tickers_table: &'a TickersTable,
         timezone: UserTimezone,
         allow_native_popout: bool,
+        motion: crate::style::motion::MotionContext,
     ) -> Element<'a, Message> {
         if let Some((state, _)) = self.popout.get(&window) {
             let content = container(
@@ -1008,6 +1011,7 @@ impl Dashboard {
                         tickers_table,
                         allow_native_popout,
                         self.workspace_market(),
+                        motion,
                     )
                 })
                 .on_click(pane::Message::PaneClicked),

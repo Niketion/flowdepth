@@ -1,13 +1,16 @@
 use crate::screen::dashboard::tickers_table::TickersTable;
+use crate::style::motion::MotionContext;
 use crate::style::{self, UiTokens};
 use crate::widget::market_picker::{
     self, MAX_LIST_HEIGHT, MIN_LIST_HEIGHT, MarketPicker, MarketPickerCallbacks,
     MarketPickerContext,
 };
+use crate::widget::mascot::NeriState;
 use exchange::{Ticker, TickerInfo, adapter::Venue};
 use iced::widget::{button, column, container, responsive, row, scrollable, space, text};
 use iced::{Alignment, Border, Color, Element, Length, Shadow, Theme, Vector};
 use std::rc::Rc;
+use std::time::Instant;
 
 pub use crate::widget::market_picker::MarketFilter;
 
@@ -41,6 +44,7 @@ pub struct MarketSwitcher {
     open: bool,
     picker: MarketPicker,
     highlighted: usize,
+    opened_at: Option<Instant>,
 }
 
 impl MarketSwitcher {
@@ -54,6 +58,7 @@ impl MarketSwitcher {
 
     pub fn dismiss(&mut self) {
         self.open = false;
+        self.opened_at = None;
         self.picker.clear_search();
         self.highlighted = 0;
     }
@@ -74,6 +79,7 @@ impl MarketSwitcher {
                     self.dismiss();
                 } else {
                     self.open = true;
+                    self.opened_at = Some(Instant::now());
                     self.picker.clear_search();
                     self.highlighted = 0;
                 }
@@ -141,12 +147,32 @@ impl MarketSwitcher {
         }
     }
 
+    #[cfg(test)]
     pub fn view<'a>(
         &'a self,
         tickers: &'a TickersTable,
         active_market: Option<TickerInfo>,
     ) -> Element<'a, Message> {
-        responsive(move |available| self.panel_view(tickers, active_market, available)).into()
+        self.view_inner(tickers, active_market, None)
+    }
+
+    pub fn view_with_motion<'a>(
+        &'a self,
+        tickers: &'a TickersTable,
+        active_market: Option<TickerInfo>,
+        motion: MotionContext,
+    ) -> Element<'a, Message> {
+        self.view_inner(tickers, active_market, Some(motion))
+    }
+
+    fn view_inner<'a>(
+        &'a self,
+        tickers: &'a TickersTable,
+        active_market: Option<TickerInfo>,
+        motion: Option<MotionContext>,
+    ) -> Element<'a, Message> {
+        responsive(move |available| self.panel_view(tickers, active_market, available, motion))
+            .into()
     }
 
     fn panel_view<'a>(
@@ -154,6 +180,7 @@ impl MarketSwitcher {
         tickers: &'a TickersTable,
         active_market: Option<TickerInfo>,
         available: iced::Size,
+        motion: Option<MotionContext>,
     ) -> Element<'a, Message> {
         let width = DROPDOWN_WIDTH.min(available.width.max(240.0));
         let max_list_height =
@@ -204,6 +231,10 @@ impl MarketSwitcher {
             on_add: None,
             on_remove: None,
         };
+        let mascot_phase = motion.and_then(|motion| {
+            let started_at = self.opened_at.unwrap_or(motion.now);
+            motion.mascot_phase(NeriState::Connecting, true, true, started_at)
+        });
         let picker_view = self.picker.view(
             tickers,
             callbacks,
@@ -211,6 +242,7 @@ impl MarketSwitcher {
                 active_market,
                 selected_tickers: None,
                 base_ticker: None,
+                mascot_phase,
                 highlighted: Some(self.highlighted),
                 max_list_height,
             },

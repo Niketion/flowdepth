@@ -3,6 +3,7 @@
 #[cfg(target_os = "windows")]
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 #[cfg(target_os = "windows")]
 use crate::PendingDock;
@@ -31,9 +32,23 @@ pub(crate) struct WindowState {
     pub(crate) startup_loading: StartupLoading,
     pub(crate) startup_main_window_target: StartupMainWindowTarget,
     pub(crate) main_window_width: f32,
+    pub(crate) main_window_minimized: bool,
+    pub(crate) motion_clock: Instant,
     pub(crate) closing_startup_window: Option<window::Id>,
     #[cfg(target_os = "windows")]
     pub(crate) closing_main_window: bool,
+}
+
+impl WindowState {
+    pub(crate) fn is_main_window_visible(&self) -> bool {
+        !self.main_window_minimized
+    }
+
+    pub(crate) fn advance_motion_clock(&mut self, now: Instant, active: bool) {
+        if active {
+            self.motion_clock = now;
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -53,6 +68,8 @@ pub(crate) struct WorkspaceState {
     pub(crate) favorite_drawing_tools: Vec<data::chart::kline::drawing::DrawingTool>,
     pub(crate) auto_save_workspaces: bool,
     pub(crate) restore_last_workspace: bool,
+    pub(crate) motion_preference: Option<data::MotionPreference>,
+    pub(crate) os_reduced_motion: bool,
 }
 
 pub(crate) struct MarketServices {
@@ -92,6 +109,22 @@ pub(crate) struct SettingsState {
 }
 
 impl WorkspaceState {
+    pub(crate) fn effective_motion_preference(&self) -> data::MotionPreference {
+        crate::style::motion::effective_preference(self.motion_preference, self.os_reduced_motion)
+    }
+
+    pub(crate) fn motion_context(
+        &self,
+        window_visible: bool,
+        now: Instant,
+    ) -> crate::style::motion::MotionContext {
+        crate::style::motion::MotionContext::new(
+            self.effective_motion_preference(),
+            window_visible,
+            now,
+        )
+    }
+
     pub(crate) fn active_dashboard(&self) -> &Dashboard {
         let active_layout = self
             .layout_manager

@@ -397,6 +397,11 @@ fn render_gex_responsive_header() {
                     &tickers,
                     true,
                     None,
+                    crate::style::motion::MotionContext::new(
+                        data::MotionPreference::Standard,
+                        true,
+                        std::time::Instant::now(),
+                    ),
                 )
             })
             .into();

@@ -265,6 +265,7 @@ impl TickersTable {
                 active_market: None,
                 selected_tickers: None,
                 base_ticker: None,
+                mascot_phase: None,
                 highlighted: None,
                 max_list_height,
             },

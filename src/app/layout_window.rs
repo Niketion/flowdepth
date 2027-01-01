@@ -117,9 +117,13 @@ pub(crate) fn handle_window_event(
         window::Event::Resized(id, size) => {
             if id == window_state.main_window.id {
                 window_state.main_window_width = size.width;
+                window_state.main_window_minimized = size.width <= 0.0 || size.height <= 0.0;
             }
         }
         window::Event::Focused(id) => {
+            if id == window_state.main_window.id {
+                window_state.main_window_minimized = false;
+            }
             if crate::DEBUG_WINDOW_DIAGNOSTICS {
                 log::debug!(
                     "[window] Focused: id={:?} ({})",
@@ -530,6 +534,8 @@ mod tests {
                 size: crate::window::default_size(),
             },
             main_window_width: 1280.0,
+            main_window_minimized: false,
+            motion_clock: std::time::Instant::now(),
             closing_startup_window: None,
             #[cfg(target_os = "windows")]
             closing_main_window: false,
@@ -553,6 +559,8 @@ mod tests {
             favorite_drawing_tools: Vec::new(),
             auto_save_workspaces: true,
             restore_last_workspace: true,
+            motion_preference: None,
+            os_reduced_motion: false,
         }
     }
 

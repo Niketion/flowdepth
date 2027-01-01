@@ -148,6 +148,7 @@ impl MiniPanel {
                     active_market: if multi_select { None } else { base_ticker },
                     selected_tickers: selected_tickers.clone(),
                     base_ticker,
+                    mascot_phase: None,
                     highlighted: None,
                     max_list_height,
                 },

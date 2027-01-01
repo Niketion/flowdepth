@@ -56,6 +56,7 @@ pub struct SavedState {
     pub auto_save_workspaces: bool,
     pub restore_last_workspace: bool,
     pub favorite_drawing_tools: Vec<data::chart::kline::drawing::DrawingTool>,
+    pub motion_preference: Option<data::MotionPreference>,
 }
 
 pub enum SavedStateLoadOutcome {
@@ -112,6 +113,7 @@ impl Default for SavedState {
             auto_save_workspaces: true,
             restore_last_workspace: true,
             favorite_drawing_tools: Vec::new(),
+            motion_preference: None,
         }
     }
 }
@@ -958,6 +960,7 @@ pub(crate) fn saved_state_from_config(state: data::State) -> SavedState {
         auto_save_workspaces: state.auto_save_workspaces,
         restore_last_workspace: state.restore_last_workspace,
         favorite_drawing_tools: state.favorite_drawing_tools,
+        motion_preference: state.motion_preference,
     }
 }
 

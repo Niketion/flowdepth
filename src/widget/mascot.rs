@@ -15,8 +15,10 @@ use iced::advanced::renderer;
 use iced::advanced::svg as core_svg;
 use iced::advanced::widget::{Tree, Widget};
 use iced::mouse;
-use iced::widget::{column, container, row, svg, text};
-use iced::{Alignment, ContentFit, Element, Length, Radians, Rectangle, Size, Theme};
+use iced::widget::{canvas, column, container, row, svg, text};
+use iced::{
+    Alignment, ContentFit, Element, Length, Point, Radians, Rectangle, Size, Theme, Vector,
+};
 
 /// Canonical Neri master aspect ratio (`420 × 265`).
 pub const ASPECT_RATIO: f32 = 420.0 / 265.0;
@@ -291,6 +293,183 @@ pub fn neri<'a, M: 'a>(state: NeriState, width: f32) -> Element<'a, M> {
     Element::new(NeriWidget::new(state, width))
 }
 
+/// Renders Neri with native vector ambient motion for a looping or one-shot
+/// phase in `0.0..=1.0`.
+///
+/// `None` delegates directly to the static [`neri`] widget with zero animation
+/// cost. Animation uses the cached theme-safe SVG handle plus lightweight
+/// vector accents on a transparent canvas, so there is no background box and
+/// the fixed `420:265` bounding box never shifts layout.
+pub fn neri_animated<'a, M: 'a>(
+    state: NeriState,
+    width: f32,
+    phase: Option<f32>,
+) -> Element<'a, M> {
+    let width = sanitize_extent(width);
+    let height = width / ASPECT_RATIO;
+    match phase {
+        Some(phase) if phase.is_finite() => Element::new(
+            canvas(AnimatedNeriCanvas {
+                state,
+                width,
+                height,
+                phase: phase.clamp(0.0, 1.0),
+            })
+            .width(Length::Fixed(width))
+            .height(Length::Fixed(height)),
+        ),
+        _ => neri(state, width),
+    }
+}
+
+struct AnimatedNeriCanvas {
+    state: NeriState,
+    width: f32,
+    height: f32,
+    phase: f32,
+}
+
+fn neri_accent_color(theme: &Theme) -> iced::Color {
+    if UiTokens::from_theme(theme).is_dark {
+        iced::Color::from_rgb8(0x51, 0xD8, 0xD2)
+    } else {
+        iced::Color::from_rgb8(0x14, 0x7C, 0x83)
+    }
+}
+
+impl<Message> canvas::Program<Message> for AnimatedNeriCanvas {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &Self::State,
+        renderer: &iced::Renderer,
+        theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let width = self.width.min(bounds.width).max(0.0);
+        let height = self.height.min(bounds.height).max(0.0);
+        if width <= 0.0 || height <= 0.0 {
+            return vec![frame.into_geometry()];
+        }
+
+        let phase = self.phase;
+        let offset_y = match self.state {
+            NeriState::Welcome | NeriState::Connecting => {
+                (phase * std::f32::consts::TAU).sin() * 3.0
+            }
+            NeriState::Updating | NeriState::Celebrate => {
+                -(phase * std::f32::consts::PI).sin() * 3.0
+            }
+            _ => 0.0,
+        };
+
+        let handle = handle(self.state, tone_for_theme(theme));
+        frame.draw_svg(
+            Rectangle::new(Point::new(0.0, offset_y), Size::new(width, height)),
+            core_svg::Svg {
+                handle,
+                color: None,
+                rotation: Radians(0.0),
+                opacity: 1.0,
+            },
+        );
+
+        let accent = neri_accent_color(theme);
+        let scale_x = width / 420.0;
+        let scale_y = height / 265.0;
+
+        match self.state {
+            NeriState::Welcome => {
+                let ripple_center = Point::new(224.0 * scale_x, 242.0 * scale_y);
+                for index in 0..2 {
+                    let ripple = (phase + index as f32 * 0.5).fract();
+                    let radii = Vector::new(
+                        420.0 * scale_x * (0.065 + 0.055 * ripple),
+                        265.0 * scale_y * (0.018 + 0.016 * ripple),
+                    );
+                    let path = canvas::Path::new(|builder| {
+                        builder.ellipse(canvas::path::arc::Elliptical {
+                            center: ripple_center,
+                            radii,
+                            rotation: Radians(0.0),
+                            start_angle: Radians(0.0),
+                            end_angle: Radians(std::f32::consts::TAU),
+                        });
+                        builder.close();
+                    });
+                    frame.stroke(
+                        &path,
+                        canvas::Stroke::default()
+                            .with_color(accent.scale_alpha((1.0 - ripple) * 0.32))
+                            .with_width((2.0 * scale_x).max(1.0)),
+                    );
+                }
+
+                let bubbles = [(61.0, 202.0, 7.0), (349.0, 51.0, 5.0), (366.0, 206.0, 12.0)];
+                for (index, (x, y, radius)) in bubbles.into_iter().enumerate() {
+                    let pulse = 0.5
+                        + 0.5
+                            * (phase * std::f32::consts::TAU
+                                + index as f32 * std::f32::consts::TAU / 3.0)
+                                .sin();
+                    let path = canvas::Path::circle(
+                        Point::new(x * scale_x, (y + offset_y / scale_y) * scale_y),
+                        radius * scale_x,
+                    );
+                    frame.stroke(
+                        &path,
+                        canvas::Stroke::default()
+                            .with_color(accent.scale_alpha(0.90 * pulse))
+                            .with_width((2.0 * scale_x).max(1.0)),
+                    );
+                }
+            }
+            NeriState::Connecting => {
+                let center = Point::new(340.0 * scale_x, 46.0 * scale_y);
+                for index in 0..2 {
+                    let pulse = (phase + index as f32 * 0.5).fract();
+                    let radius = width * (0.028 + 0.085 * pulse);
+                    let path = canvas::Path::new(|builder| {
+                        builder.arc(canvas::path::Arc {
+                            center,
+                            radius,
+                            start_angle: Radians(-2.45),
+                            end_angle: Radians(-0.55),
+                        });
+                    });
+                    frame.stroke(
+                        &path,
+                        canvas::Stroke::default()
+                            .with_color(accent.scale_alpha((1.0 - pulse) * 0.45))
+                            .with_width((2.4 * scale_x).max(1.0))
+                            .with_line_cap(canvas::LineCap::Round),
+                    );
+                }
+            }
+            NeriState::Updating | NeriState::Celebrate => {
+                let center = Point::new(0.5 * width, 0.46 * height);
+                let radius = width * (0.17 + 0.09 * phase);
+                let path = canvas::Path::circle(center, radius);
+                frame.stroke(
+                    &path,
+                    canvas::Stroke::default()
+                        .with_color(accent.scale_alpha((1.0 - phase) * 0.32))
+                        .with_width((2.2 * scale_x).max(1.0)),
+                );
+            }
+            NeriState::Searching
+            | NeriState::Sleeping
+            | NeriState::Offline
+            | NeriState::Repairing => {}
+        }
+
+        vec![frame.into_geometry()]
+    }
+}
+
 /// Renders Neri inside an explicit `width × height` box. The illustration
 /// keeps its `420:265` aspect ratio and is contained within the box.
 #[allow(dead_code)]
@@ -490,6 +669,22 @@ mod tests {
                 dark_accessory.matches(recolor.dark).count(),
                 "{state:?}: every accessory occurrence must be recolored"
             );
+        }
+    }
+
+    #[test]
+    fn neri_animated_keeps_fixed_dimensions_for_static_and_moving_phases() {
+        let width = 280.0;
+        let expected = Size::new(Length::Fixed(width), Length::Fixed(width / ASPECT_RATIO));
+        for state in NeriState::ALL {
+            let static_neri = neri_animated::<()>(state, width, None);
+            assert_eq!(static_neri.as_widget().size(), expected, "{state:?} static");
+            for phase in [0.0, 0.35, 1.0] {
+                let animated = neri_animated::<()>(state, width, Some(phase));
+                assert_eq!(animated.as_widget().size(), expected, "{state:?} {phase}");
+            }
+            let invalid = neri_animated::<()>(state, width, Some(f32::NAN));
+            assert_eq!(invalid.as_widget().size(), expected, "{state:?} invalid");
         }
     }
 

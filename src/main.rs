@@ -312,6 +312,7 @@ enum Message {
     SetMetadataCaching(bool),
     SetAutoSaveWorkspaces(bool),
     SetRestoreLastWorkspace(bool),
+    SetMotionPreference(data::MotionPreference),
     RefreshMetadata,
     CheckForUpdatesManual,
     UpdateCheckCompleted(Result<update::CheckResponse, update::UpdateCheckError>),
@@ -540,6 +541,8 @@ impl Flowsurface {
                 startup_loading: StartupLoading::new(),
                 startup_main_window_target,
                 main_window_width: startup_main_window_target.size.width,
+                main_window_minimized: false,
+                motion_clock: Instant::now(),
                 closing_startup_window: None,
                 #[cfg(target_os = "windows")]
                 closing_main_window: false,
@@ -557,6 +560,8 @@ impl Flowsurface {
                     ),
                 auto_save_workspaces: saved_state.auto_save_workspaces,
                 restore_last_workspace: saved_state.restore_last_workspace,
+                motion_preference: saved_state.motion_preference,
+                os_reduced_motion: style::motion::os_prefers_reduced_motion(),
             },
             market: app::state::MarketServices {
                 data_sources,
@@ -709,6 +714,7 @@ impl Flowsurface {
                 &mut self.workspace,
                 &mut self.modals,
                 &mut self.settings,
+                &self.notifications,
                 now,
             ),
             Message::GexFetchCompleted(completion) => {
@@ -966,6 +972,14 @@ impl Flowsurface {
             Message::SetRestoreLastWorkspace(enabled) => {
                 self.workspace.restore_last_workspace = enabled;
                 Task::none()
+            }
+            Message::SetMotionPreference(preference) => {
+                if self.workspace.motion_preference != Some(preference) {
+                    self.workspace.motion_preference = Some(preference);
+                    app::persistence::save_state_task(&self.workspace, &self.window)
+                } else {
+                    Task::none()
+                }
             }
             Message::CheckForUpdatesManual => {
                 if self
@@ -1253,9 +1267,23 @@ impl Flowsurface {
 
     fn startup_loading_view(&self) -> Element<'_, Message> {
         let state = self.startup_view_state();
+        let reveal_progress = if self.workspace.effective_motion_preference()
+            == data::MotionPreference::Standard
+            && self.window.is_main_window_visible()
+        {
+            let elapsed = self
+                .window
+                .motion_clock
+                .saturating_duration_since(self.window.startup_loading.started_at);
+            let duration = Duration::from_millis(style::motion::DURATION_STARTUP_MS);
+            (elapsed < duration)
+                .then(|| (elapsed.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0))
+        } else {
+            None
+        };
         let modal = container(
             column![
-                widget::startup_loading_animation(),
+                style::brand::startup_brand_mark(112.0, reveal_progress),
                 text("Starting FlowDepth")
                     .size(crate::style::text_size::TITLE)
                     .font(iced::Font {
@@ -1315,6 +1343,10 @@ impl Flowsurface {
 
         let dashboard = self.active_dashboard();
         let sidebar_pos = self.workspace.sidebar.position();
+        let motion = self.workspace.motion_context(
+            self.window.is_main_window_visible(),
+            self.window.motion_clock,
+        );
 
         let tickers_table = &self.workspace.sidebar.tickers_table;
 
@@ -1339,6 +1371,7 @@ impl Flowsurface {
                     tickers_table,
                     self.settings.settings.timezone,
                     self.window.windowing_mode.allows_native_popout(),
+                    motion,
                 )
                 .map(move |msg| Message::Dashboard {
                     layout_id: None,
@@ -1410,6 +1443,8 @@ impl Flowsurface {
                     pane_count,
                     auto_save_workspaces: self.workspace.auto_save_workspaces,
                     restore_last_workspace: self.workspace.restore_last_workspace,
+                    motion,
+                    os_reduced_motion: self.workspace.os_reduced_motion,
                     network_restart_pending: self
                         .settings
                         .network_config
@@ -1546,11 +1581,20 @@ impl Flowsurface {
             };
 
             if self.modals.market_switcher.is_open() {
-                let switcher_view = self
-                    .modals
-                    .market_switcher
-                    .view(&self.workspace.sidebar.tickers_table, active_market)
-                    .map(Message::MarketSwitcher);
+                let switcher_view = widget::motion_reveal::reveal(
+                    self.modals
+                        .market_switcher
+                        .view_with_motion(
+                            &self.workspace.sidebar.tickers_table,
+                            active_market,
+                            motion,
+                        )
+                        .map(Message::MarketSwitcher),
+                    2,
+                    Duration::from_millis(style::motion::DURATION_DROPDOWN_MS),
+                    false,
+                    motion,
+                );
                 let window_width = self.window.main_window_width;
                 let max_left =
                     (window_width - modal::market_switcher::DROPDOWN_WIDTH - 8.0).max(8.0);
@@ -1578,6 +1622,7 @@ impl Flowsurface {
                         tickers_table,
                         self.settings.settings.timezone,
                         self.window.windowing_mode.allows_native_popout(),
+                        motion,
                     )
                     .map(move |msg| Message::Dashboard {
                         layout_id: None,
@@ -1605,9 +1650,16 @@ impl Flowsurface {
                 self.window.main_window.id,
                 self.modals.debug_terminal.enabled(),
             );
+            let palette_view = widget::motion_reveal::reveal(
+                self.modals.command_palette.view(&ctx),
+                1,
+                Duration::from_millis(style::motion::DURATION_DROPDOWN_MS),
+                false,
+                motion,
+            );
             main_dialog_modal(
                 content,
-                self.modals.command_palette.view(&ctx),
+                palette_view,
                 Message::CommandPalette(modal::command_palette::Message::Close),
             )
         } else {
@@ -1623,6 +1675,7 @@ impl Flowsurface {
             },
             Message::RemoveNotification,
         )
+        .motion(motion)
         .into();
 
         self.with_connection_overlay(content)

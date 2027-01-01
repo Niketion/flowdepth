@@ -21,6 +21,7 @@ pub mod decorate;
 pub mod drag_handle;
 pub mod market_picker;
 pub mod mascot;
+pub mod motion_reveal;
 pub mod multi_split;
 pub mod toast;
 pub mod tooltip;
@@ -65,32 +66,27 @@ pub fn icon_label_row<'a, Message: 'a>(
         .into()
 }
 
-/// A compact GIF-backed activity indicator used in pane headers.
-pub fn loading_spinner<'a, Message: 'a>() -> Element<'a, Message> {
+/// A compact activity indicator used in pane headers.
+///
+/// When `animated` is `false`, frame 0 is rendered statically without reading
+/// the system clock. This is used when motion is disabled by accessibility
+/// settings.
+pub fn loading_spinner<'a, Message: 'a>(animated: bool) -> Element<'a, Message> {
     static FRAMES: std::sync::OnceLock<Vec<image::Handle>> = std::sync::OnceLock::new();
     let frames =
         FRAMES.get_or_init(|| decode_gif_frames(include_bytes!("../assets/ui/loading-dots.gif")));
-    let elapsed_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    let frame = frames[(elapsed_ms / 120) as usize % frames.len()].clone();
+    let index = if animated {
+        let elapsed_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        (elapsed_ms / 120) as usize % frames.len()
+    } else {
+        0
+    };
+    let frame = frames[index].clone();
 
     image(frame).width(24).height(8).into()
-}
-
-/// Large animated mark used while the application resolves its initial data set.
-pub fn startup_loading_animation<'a, Message: 'a>() -> Element<'a, Message> {
-    static FRAMES: std::sync::OnceLock<Vec<image::Handle>> = std::sync::OnceLock::new();
-    let frames = FRAMES
-        .get_or_init(|| decode_gif_frames(include_bytes!("../assets/ui/startup-loading.gif")));
-    let elapsed_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    let frame = frames[(elapsed_ms / 80) as usize % frames.len()].clone();
-
-    image(frame).width(148).height(148).into()
 }
 
 fn decode_gif_frames(bytes: &[u8]) -> Vec<image::Handle> {

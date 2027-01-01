@@ -86,6 +86,7 @@ pub mod brand;
 pub mod controls;
 #[allow(dead_code)]
 pub mod icons;
+pub mod motion;
 pub mod tokens;
 pub use tokens::{UiTokens, radius, readable_text_on, sizing, spacing};
 

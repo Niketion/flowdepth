@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 pub mod auth;
+pub mod motion;
 pub mod network;
 pub mod sidebar;
 pub mod state;

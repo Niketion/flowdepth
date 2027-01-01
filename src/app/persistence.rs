@@ -84,7 +84,8 @@ impl SaveStateContext<'_> {
         .with_workspace_preferences(
             self.workspace.auto_save_workspaces,
             self.workspace.restore_last_workspace,
-        );
+        )
+        .with_motion_preference(self.workspace.motion_preference);
 
         match data::save_saved_state_atomic(&state) {
             Ok(()) => {
@@ -214,6 +215,14 @@ pub(crate) fn auto_save_workspace_task(
     if !workspace.auto_save_workspaces {
         return Task::none();
     }
+    save_state_task(workspace, window_state)
+}
+
+/// Schedules a saved-state write regardless of the workspace auto-save toggle.
+pub(crate) fn save_state_task(
+    workspace: &WorkspaceState,
+    window_state: &WindowState,
+) -> Task<Message> {
     let mut active_windows = workspace
         .active_dashboard()
         .popout

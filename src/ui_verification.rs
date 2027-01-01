@@ -1097,6 +1097,11 @@ fn views_construct_cleanly_across_resolutions_dpi_themes_and_data_states() {
                             &tickers_table,
                             data::UserTimezone::Utc,
                             true,
+                            crate::style::motion::MotionContext::new(
+                                data::MotionPreference::Standard,
+                                true,
+                                std::time::Instant::now(),
+                            ),
                         );
                         let frame: Element<'_, dashboard::Message> = container(dashboard_view)
                             .width(Length::Fixed(logical_width))
@@ -1132,6 +1137,11 @@ fn views_construct_cleanly_across_resolutions_dpi_themes_and_data_states() {
                     &tickers_table,
                     true,
                     None,
+                    crate::style::motion::MotionContext::new(
+                        data::MotionPreference::Standard,
+                        true,
+                        std::time::Instant::now(),
+                    ),
                 );
                 let grid_view: Element<'_, pane::Message> =
                     pane_grid::PaneGrid::new(&grid, |id, state, _| {
@@ -1146,6 +1156,11 @@ fn views_construct_cleanly_across_resolutions_dpi_themes_and_data_states() {
                             &tickers_table,
                             true,
                             None,
+                            crate::style::motion::MotionContext::new(
+                                data::MotionPreference::Standard,
+                                true,
+                                std::time::Instant::now(),
+                            ),
                         )
                     })
                     .into();
@@ -2414,6 +2429,12 @@ fn visual_render_settings_page_state(
             pane_count,
             auto_save_workspaces: true,
             restore_last_workspace: true,
+            motion: crate::style::motion::MotionContext::new(
+                data::MotionPreference::Standard,
+                true,
+                std::time::Instant::now(),
+            ),
+            os_reduced_motion: false,
             network_restart_pending,
             active_streams: Vec::new(),
             update_state,
@@ -2521,6 +2542,11 @@ fn visual_render_full_workspace(
             &sidebar.tickers_table,
             data::UserTimezone::Utc,
             false,
+            crate::style::motion::MotionContext::new(
+                data::MotionPreference::Standard,
+                true,
+                std::time::Instant::now(),
+            ),
         )
         .map(|event| crate::Message::Dashboard {
             layout_id: None,
@@ -3184,7 +3210,17 @@ fn visual_m14_3_render_dashboard_surface(
     let (tickers_table, _task) =
         dashboard::tickers_table::TickersTable::new(handles, data::MarketMetadata::default());
     let dashboard_view = dashboard
-        .view(&main_window, &tickers_table, data::UserTimezone::Utc, false)
+        .view(
+            &main_window,
+            &tickers_table,
+            data::UserTimezone::Utc,
+            false,
+            crate::style::motion::MotionContext::new(
+                data::MotionPreference::Standard,
+                true,
+                std::time::Instant::now(),
+            ),
+        )
         .map(|event| crate::Message::Dashboard {
             layout_id: None,
             event,
@@ -3271,6 +3307,11 @@ fn visual_m14_3_render_shell(
             &sidebar.tickers_table,
             data::UserTimezone::Utc,
             true,
+            crate::style::motion::MotionContext::new(
+                data::MotionPreference::Standard,
+                true,
+                std::time::Instant::now(),
+            ),
         )
         .map(|event| crate::Message::Dashboard {
             layout_id: None,
@@ -4054,6 +4095,11 @@ fn visual_m14_4_render_workspace_scene(
             &sidebar.tickers_table,
             data::UserTimezone::Utc,
             true,
+            crate::style::motion::MotionContext::new(
+                data::MotionPreference::Standard,
+                true,
+                std::time::Instant::now(),
+            ),
         )
         .map(|event| crate::Message::Dashboard {
             layout_id: None,

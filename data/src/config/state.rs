@@ -1,4 +1,5 @@
 use super::ScaleFactor;
+use super::motion::MotionPreference;
 use super::sidebar::Sidebar;
 use super::timezone::UserTimezone;
 use crate::config::network::Network;
@@ -45,6 +46,8 @@ pub struct State {
     pub auto_save_workspaces: bool,
     #[serde(default = "default_true")]
     pub restore_last_workspace: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_preference: Option<MotionPreference>,
 }
 
 impl Default for State {
@@ -67,6 +70,7 @@ impl Default for State {
             auto_save_workspaces: true,
             restore_last_workspace: true,
             favorite_drawing_tools: Vec::new(),
+            motion_preference: None,
         }
     }
 }
@@ -103,7 +107,13 @@ impl State {
             auto_save_workspaces: true,
             restore_last_workspace: true,
             favorite_drawing_tools: Vec::new(),
+            motion_preference: None,
         }
+    }
+
+    pub fn with_motion_preference(mut self, preference: Option<MotionPreference>) -> Self {
+        self.motion_preference = preference;
+        self
     }
 
     pub fn with_workspace_preferences(

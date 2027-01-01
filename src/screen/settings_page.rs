@@ -20,6 +20,7 @@ use iced::{
     Alignment, Element, Length, Theme, padding,
     widget::{button, column, container, responsive, row, rule, scrollable, text, text_input},
 };
+use std::time::Duration;
 
 mod appearance;
 mod sections;
@@ -99,7 +100,7 @@ impl SettingsCategory {
     pub fn subtitle(self) -> &'static str {
         match self {
             Self::General => "Core preferences, timezone, scale, and sidebar placement.",
-            Self::Appearance => "Choose the application theme.",
+            Self::Appearance => "Choose the application theme and motion accessibility settings.",
             Self::WorkspacesLayouts => "Saved workspaces and workspace templates for this window.",
             Self::MarketDataConnections => {
                 "Display units, metadata cache, network proxy, trade fetch, and QuantWheel."
@@ -165,6 +166,11 @@ impl SettingsCategory {
                 "classic",
                 "dark",
                 "light",
+                "motion",
+                "animations",
+                "animation",
+                "reduced motion",
+                "accessibility",
             ],
             Self::WorkspacesLayouts => &[
                 "workspace",
@@ -503,6 +509,8 @@ pub struct SettingsPageContext<'a> {
     pub pane_count: usize,
     pub auto_save_workspaces: bool,
     pub restore_last_workspace: bool,
+    pub motion: style::motion::MotionContext,
+    pub os_reduced_motion: bool,
     pub network_restart_pending: bool,
     pub active_streams: Vec<exchange::TickerInfo>,
     pub update_state: &'a crate::update::UpdateState,
@@ -537,11 +545,26 @@ pub fn view<'a>(ctx: SettingsPageContext<'a>) -> Element<'a, AppMessage> {
             pane_count: ctx.pane_count,
             auto_save_workspaces: ctx.auto_save_workspaces,
             restore_last_workspace: ctx.restore_last_workspace,
+            motion: ctx.motion,
+            os_reduced_motion: ctx.os_reduced_motion,
             network_restart_pending: ctx.network_restart_pending,
             active_streams: ctx.active_streams.clone(),
             update_state: ctx.update_state,
         };
-        content_column(&ctx, size.width)
+        let content = content_column(&ctx, size.width);
+        let key = ((ctx.state.category as u64) << 8) | ctx.state.workspaces_tab as u64;
+        let reveal_ms = if ctx.state.category == SettingsCategory::WorkspacesLayouts {
+            style::motion::DURATION_TOGGLE_MS
+        } else {
+            style::motion::DURATION_CATEGORY_MS
+        };
+        crate::widget::motion_reveal::reveal(
+            content,
+            key,
+            Duration::from_millis(reveal_ms),
+            false,
+            ctx.motion,
+        )
     })
     .into();
     row![nav, rule::vertical(1.0).style(divider_rule), content]
@@ -1006,6 +1029,8 @@ mod tests {
                 favorite_drawing_tools: Vec::new(),
                 auto_save_workspaces: true,
                 restore_last_workspace: true,
+                motion_preference: None,
+                os_reduced_motion: false,
             },
             handles,
         )
@@ -1021,6 +1046,8 @@ mod tests {
                 size: crate::window::default_size(),
             },
             main_window_width: 1280.0,
+            main_window_minimized: false,
+            motion_clock: std::time::Instant::now(),
             closing_startup_window: None,
             #[cfg(target_os = "windows")]
             closing_main_window: false,
@@ -1421,6 +1448,8 @@ mod tests {
             favorite_drawing_tools: Vec::new(),
             auto_save_workspaces: true,
             restore_last_workspace: true,
+            motion_preference: None,
+            os_reduced_motion: false,
         };
 
         let snapshot = |workspace: &crate::app::state::WorkspaceState| {
@@ -1539,6 +1568,12 @@ mod tests {
             pane_count: 1,
             auto_save_workspaces: true,
             restore_last_workspace: true,
+            motion: style::motion::MotionContext::new(
+                data::MotionPreference::Standard,
+                true,
+                std::time::Instant::now(),
+            ),
+            os_reduced_motion: false,
             network_restart_pending: false,
             active_streams: Vec::new(),
             update_state,
@@ -1651,6 +1686,12 @@ mod tests {
                 pane_count: 1,
                 auto_save_workspaces: true,
                 restore_last_workspace: true,
+                motion: style::motion::MotionContext::new(
+                    data::MotionPreference::Standard,
+                    true,
+                    std::time::Instant::now(),
+                ),
+                os_reduced_motion: false,
                 network_restart_pending: false,
                 active_streams: Vec::new(),
                 update_state: &update_state,

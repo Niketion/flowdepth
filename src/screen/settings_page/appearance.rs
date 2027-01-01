@@ -2,6 +2,7 @@ use crate::{
     Message as AppMessage,
     style::{self, UiTokens, text_size},
 };
+use data::MotionPreference;
 use data::config::theme::{mix_color, predefined_themes};
 use iced::{
     Alignment, Element, Length, Theme,
@@ -19,6 +20,7 @@ const THEME_GALLERY_CARD_PADDING: f32 = 12.0;
 const THEME_GALLERY_SWATCH_HEIGHT: f32 = 26.0;
 const THEME_GALLERY_MIN_THREE_COLUMNS_WIDTH: f32 = 660.0;
 const THEME_GALLERY_MIN_TWO_COLUMNS_WIDTH: f32 = 420.0;
+const MOTION_CARD_HEIGHT: f32 = 116.0;
 const CHROME_NAV_RAIL_WIDTH: f32 = 44.0;
 const CHROME_NAV_GAP_PADDING: f32 = 24.0;
 const SETTINGS_NAV_WIDTH: f32 = 241.0;
@@ -108,12 +110,94 @@ pub(super) fn appearance_sections<'a>(
     columns: usize,
 ) -> Vec<Element<'a, AppMessage>> {
     let gallery = theme_gallery(ctx, columns);
+    let motion = motion_section(ctx);
 
-    vec![section_card(
-        "Application theme",
-        "Select a theme to update the application shell, settings, and chart surfaces.",
-        vec![gallery],
-    )]
+    vec![
+        section_card(
+            "Application theme",
+            "Select a theme to update the application shell, settings, and chart surfaces.",
+            vec![gallery],
+        ),
+        motion,
+    ]
+}
+
+fn motion_section<'a>(ctx: &SettingsPageContext<'a>) -> Element<'a, AppMessage> {
+    let selected = ctx.motion.preference;
+    let mut options = row![]
+        .spacing(THEME_GALLERY_GAP)
+        .width(Length::Fill)
+        .align_y(Alignment::Start);
+    for preference in MotionPreference::ALL {
+        options = options.push(motion_option_card(preference, preference == selected));
+    }
+
+    let note = if ctx.os_reduced_motion {
+        "Reduced motion is currently detected in your operating system settings. Choose Standard to override it."
+    } else {
+        "FlowDepth follows your operating system's reduced-motion setting when no option is chosen. Disabled removes decorative animations while live market data stays unaffected."
+    };
+    let content = column![
+        options,
+        text(note)
+            .size(text_size::SMALL)
+            .style(style::secondary_text)
+            .wrapping(iced::widget::text::Wrapping::Word),
+    ]
+    .spacing(10.0)
+    .width(Length::Fill);
+
+    section_card(
+        "Motion & Animations",
+        "Choose how FlowDepth animates interface and mascot surfaces.",
+        vec![content.into()],
+    )
+}
+
+fn motion_option_card<'a>(
+    preference: MotionPreference,
+    is_selected: bool,
+) -> Element<'a, AppMessage> {
+    let mut title_row = row![
+        text(preference.label())
+            .size(text_size::BODY)
+            .font(style::UI_FONT_SEMIBOLD)
+            .style(style::title_text),
+        iced::widget::space::horizontal(),
+    ]
+    .spacing(6.0)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    if preference == MotionPreference::Standard {
+        title_row = title_row.push(badge("Default", style::controls::BadgeTone::Neutral));
+    }
+    if is_selected {
+        title_row = title_row.push(style::icons::ui_icon_styled(
+            style::icons::UiIcon::CheckCircle,
+            16,
+            |theme| UiTokens::from_theme(theme).accent,
+        ));
+    }
+
+    let description = text(preference.description())
+        .size(text_size::SMALL)
+        .style(style::secondary_text)
+        .wrapping(iced::widget::text::Wrapping::Word)
+        .width(Length::Fill);
+    let content = column![title_row, description]
+        .spacing(8.0)
+        .width(Length::Fill);
+
+    button(content)
+        .width(Length::Fill)
+        .height(Length::Fixed(MOTION_CARD_HEIGHT))
+        .padding(THEME_GALLERY_CARD_PADDING)
+        .style(move |app_theme: &Theme, status| {
+            style::controls::theme_gallery_card(app_theme, status, is_selected, false)
+        })
+        .on_press(AppMessage::SetMotionPreference(preference))
+        .into()
 }
 
 fn theme_gallery<'a>(ctx: &SettingsPageContext<'a>, columns: usize) -> Element<'a, AppMessage> {

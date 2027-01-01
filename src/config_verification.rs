@@ -217,7 +217,17 @@ fn render_dashboard(
     let theme = &state.selected_theme.0;
     let bounds = iced::Rectangle::with_size(iced::Size::new(1600.0, 1000.0));
     renderer.reset(bounds);
-    let mut element = dashboard.view(&window, &table, state.timezone, true);
+    let mut element = dashboard.view(
+        &window,
+        &table,
+        state.timezone,
+        true,
+        crate::style::motion::MotionContext::new(
+            data::MotionPreference::Standard,
+            true,
+            std::time::Instant::now(),
+        ),
+    );
     let mut tree = Tree::new(element.as_widget());
     tree.diff(element.as_widget_mut());
     let node = element.as_widget_mut().layout(

@@ -1,6 +1,7 @@
 use iced::advanced::layout::{self, Layout};
 use iced::advanced::overlay;
 use iced::advanced::renderer;
+use iced::advanced::renderer::Renderer as _;
 use iced::advanced::widget::{self, Operation, Tree};
 use iced::advanced::{Shell, Widget, shell};
 use iced::time::{self, Duration, Instant};
@@ -12,6 +13,8 @@ use iced::{
 use iced::{Border, mouse, padding, theme, window};
 
 use crate::style;
+use crate::style::motion::{DURATION_MODAL_TOAST_MS, MotionContext, UiTransition};
+use data::MotionPreference;
 
 const DEFAULT_TIMEOUT: u64 = 8;
 const MAX_TOAST_BODY_HEIGHT: f32 = 120.0;
@@ -81,12 +84,19 @@ impl Toast {
     }
 }
 
+#[derive(Clone)]
+struct ToastEntry {
+    instant: Option<Instant>,
+    transition: UiTransition,
+}
+
 pub struct Manager<'a, Message> {
     content: Element<'a, Message>,
     toasts: Vec<Element<'a, Message>>,
     timeout_secs: u64,
     on_close: Box<dyn Fn(usize) -> Message + 'a>,
     alignment: Alignment,
+    motion: MotionContext,
 }
 
 impl<'a, Message> Manager<'a, Message>
@@ -144,6 +154,7 @@ where
             toasts,
             timeout_secs: DEFAULT_TIMEOUT,
             on_close: Box::new(on_close),
+            motion: MotionContext::new(MotionPreference::Standard, true, Instant::now()),
         }
     }
 
@@ -152,6 +163,11 @@ where
             timeout_secs: seconds,
             ..self
         }
+    }
+
+    pub fn motion(mut self, motion: MotionContext) -> Self {
+        self.motion = motion;
+        self
     }
 }
 
@@ -177,23 +193,34 @@ impl<Message> Widget<Message, Theme, Renderer> for Manager<'_, Message> {
     }
 
     fn state(&self) -> widget::tree::State {
-        widget::tree::State::new(Vec::<Option<Instant>>::new())
+        widget::tree::State::new(Vec::<ToastEntry>::new())
     }
 
     fn diff(&mut self, tree: &mut Tree) {
-        let instants = tree.state.downcast_mut::<Vec<Option<Instant>>>();
+        let entries = tree.state.downcast_mut::<Vec<ToastEntry>>();
 
         // Invalidating removed instants to None allows us to remove
         // them here so that diffing for removed / new toast instants
         // is accurate
-        instants.retain(Option::is_some);
+        entries.retain(|entry| entry.instant.is_some());
 
-        match (instants.len(), self.toasts.len()) {
+        match (entries.len(), self.toasts.len()) {
             (old, new) if old > new => {
-                instants.truncate(new);
+                entries.truncate(new);
             }
             (old, new) if old < new => {
-                instants.extend(std::iter::repeat_n(Some(Instant::now()), new - old));
+                for _ in 0..(new - old) {
+                    let mut transition = UiTransition::new(
+                        false,
+                        Duration::from_millis(DURATION_MODAL_TOAST_MS),
+                        false,
+                    );
+                    transition.set_target(true, &self.motion);
+                    entries.push(ToastEntry {
+                        instant: Some(Instant::now()),
+                        transition,
+                    });
+                }
             }
             _ => {}
         }
@@ -285,7 +312,7 @@ impl<Message> Widget<Message, Theme, Renderer> for Manager<'_, Message> {
         viewport: &Rectangle,
         translation: Vector,
     ) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
-        let instants = tree.state.downcast_mut::<Vec<Option<Instant>>>();
+        let entries = tree.state.downcast_mut::<Vec<ToastEntry>>();
 
         let (content_state, toasts_state) = tree.children.split_at_mut(1);
 
@@ -305,9 +332,10 @@ impl<Message> Widget<Message, Theme, Renderer> for Manager<'_, Message> {
                 alignment: self.alignment,
                 toasts: &mut self.toasts,
                 state: toasts_state,
-                instants,
+                entries,
                 on_close: &self.on_close,
                 timeout_secs: self.timeout_secs,
+                motion: self.motion,
             }))
         });
         let overlays = content.into_iter().chain(toasts).collect::<Vec<_>>();
@@ -323,9 +351,10 @@ struct Overlay<'a, 'b, Message> {
     alignment: Alignment,
     toasts: &'b mut [Element<'a, Message>],
     state: &'b mut [Tree],
-    instants: &'b mut [Option<Instant>],
+    entries: &'b mut [ToastEntry],
     on_close: &'b dyn Fn(usize) -> Message,
     timeout_secs: u64,
+    motion: MotionContext,
 }
 
 impl<Message> overlay::Overlay<Message, Theme, Renderer> for Overlay<'_, '_, Message> {
@@ -356,16 +385,23 @@ impl<Message> overlay::Overlay<Message, Theme, Renderer> for Overlay<'_, '_, Mes
         shell: &mut Shell<'_, Message>,
     ) {
         if let Event::Window(window::Event::RedrawRequested(now)) = &event {
-            self.instants
+            if self
+                .entries
+                .iter()
+                .any(|entry| entry.transition.is_animating(&self.motion))
+            {
+                shell.request_redraw_at(*now + Duration::from_millis(16));
+            }
+            self.entries
                 .iter_mut()
                 .enumerate()
-                .for_each(|(index, maybe_instant)| {
-                    if let Some(instant) = maybe_instant.as_mut() {
+                .for_each(|(index, entry)| {
+                    if let Some(instant) = entry.instant.as_mut() {
                         let remaining =
                             time::seconds(self.timeout_secs).saturating_sub(instant.elapsed());
 
                         if remaining == Duration::ZERO {
-                            maybe_instant.take();
+                            entry.instant.take();
                             shell.publish((self.on_close)(index));
                         } else {
                             shell.request_redraw_at(*now + remaining);
@@ -376,12 +412,12 @@ impl<Message> overlay::Overlay<Message, Theme, Renderer> for Overlay<'_, '_, Mes
 
         let viewport = layout.bounds();
 
-        for (((child, state), child_layout), instant) in self
+        for (((child, state), child_layout), entry) in self
             .toasts
             .iter_mut()
             .zip(self.state.iter_mut())
             .zip(layout.children())
-            .zip(self.instants.iter_mut())
+            .zip(self.entries.iter_mut())
         {
             if !toast_body_visible(child_layout.bounds(), viewport) {
                 continue;
@@ -401,7 +437,7 @@ impl<Message> overlay::Overlay<Message, Theme, Renderer> for Overlay<'_, '_, Mes
             );
 
             if !local_shell.is_empty() {
-                instant.take();
+                entry.instant.take();
             }
 
             shell.merge(local_shell, std::convert::identity);
@@ -418,25 +454,42 @@ impl<Message> overlay::Overlay<Message, Theme, Renderer> for Overlay<'_, '_, Mes
     ) {
         let viewport = layout.bounds();
 
-        for ((child, state), child_layout) in self
+        for (((child, state), child_layout), entry) in self
             .toasts
             .iter()
             .zip(self.state.iter())
             .zip(layout.children())
+            .zip(self.entries.iter())
         {
             if !toast_body_visible(child_layout.bounds(), viewport) {
                 continue;
             }
 
-            child.as_widget().draw(
-                state,
-                renderer,
-                theme,
-                style,
-                child_layout,
-                cursor,
-                &viewport,
-            );
+            let progress = entry.transition.progress(&self.motion);
+            let offset = (1.0 - progress) * 8.0;
+            if offset > 0.01 {
+                renderer.with_translation(Vector::new(0.0, offset), |renderer| {
+                    child.as_widget().draw(
+                        state,
+                        renderer,
+                        theme,
+                        style,
+                        child_layout,
+                        cursor,
+                        &viewport,
+                    );
+                });
+            } else {
+                child.as_widget().draw(
+                    state,
+                    renderer,
+                    theme,
+                    style,
+                    child_layout,
+                    cursor,
+                    &viewport,
+                );
+            }
         }
     }
 

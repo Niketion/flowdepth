@@ -19,7 +19,7 @@ use crate::{
         panel::{self, ladder::Ladder, timeandsales::TimeAndSales},
         tickers_table::TickersTable,
     },
-    style::{self, icons::UiIcon},
+    style::{self, icons::UiIcon, motion::MotionContext},
     widget::{
         self,
         chart::heatmap::HeatmapShader,
@@ -73,6 +73,7 @@ pub(super) fn pane_header_shell<'a>(header: Element<'a, Message>) -> Element<'a,
 }
 
 impl State {
+    #[allow(clippy::too_many_arguments)]
     pub fn view<'a>(
         &'a self,
         id: pane_grid::Pane,
@@ -85,6 +86,7 @@ impl State {
         tickers_table: &'a TickersTable,
         allow_native_popout: bool,
         workspace_market: Option<TickerInfo>,
+        motion: MotionContext,
     ) -> pane_grid::Content<'a, Message, Theme, Renderer> {
         let is_popout = window != main_window.id;
 
@@ -97,6 +99,7 @@ impl State {
             tickers_table,
             compact_controls,
             workspace_market,
+            motion,
         );
 
         let body: Element<'a, Message> = container(body)
@@ -118,6 +121,7 @@ impl State {
             maximized,
             is_popout,
             allow_native_popout,
+            motion,
         )
     }
 
@@ -296,6 +300,7 @@ impl State {
         tickers_table: &'a TickersTable,
         compact_controls: Option<Element<'a, Message>>,
         workspace_market: Option<TickerInfo>,
+        motion: MotionContext,
     ) -> Element<'a, Message> {
         match &self.content {
             Content::News(news) => {
@@ -309,9 +314,10 @@ impl State {
                     || column![].into(),
                     None,
                     tickers_table,
+                    motion,
                 )
             }
-            Content::Starter => self.view_body_starter(id, compact_controls, tickers_table),
+            Content::Starter => self.view_body_starter(id, compact_controls, tickers_table, motion),
             Content::Comparison(chart) => self.view_body_comparison(
                 id,
                 timezone,
@@ -319,6 +325,7 @@ impl State {
                 compact_controls,
                 chart,
                 workspace_market,
+                motion,
             ),
             Content::Gex {
                 chart, unsupported, ..
@@ -329,6 +336,7 @@ impl State {
                 chart,
                 *unsupported,
                 workspace_market,
+                motion,
             ),
             Content::TimeAndSales(panel) => self.view_body_time_and_sales(
                 id,
@@ -337,6 +345,7 @@ impl State {
                 compact_controls,
                 panel,
                 workspace_market,
+                motion,
             ),
             Content::Ladder(panel) => self.view_body_ladder(
                 id,
@@ -345,6 +354,7 @@ impl State {
                 compact_controls,
                 panel,
                 workspace_market,
+                motion,
             ),
             Content::Heatmap {
                 chart, indicators, ..
@@ -356,6 +366,7 @@ impl State {
                 chart,
                 indicators,
                 workspace_market,
+                motion,
             ),
             Content::Kline {
                 chart,
@@ -371,6 +382,7 @@ impl State {
                 indicators,
                 chart_kind,
                 workspace_market,
+                motion,
             ),
             Content::ShaderHeatmap { chart, .. } => self.view_body_shader_heatmap(
                 id,
@@ -379,6 +391,7 @@ impl State {
                 compact_controls,
                 chart,
                 workspace_market,
+                motion,
             ),
         }
     }
@@ -388,6 +401,7 @@ impl State {
         id: pane_grid::Pane,
         compact_controls: Option<Element<'a, Message>>,
         tickers_table: &'a TickersTable,
+        motion: MotionContext,
     ) -> Element<'a, Message> {
         let base: Element<_> = widget::toast::Manager::new(
             responsive(move |size| -> Element<'a, Message> {
@@ -409,6 +423,7 @@ impl State {
             Alignment::End,
             move |msg| Message::PaneEvent(id, Event::DeleteNotification(msg)),
         )
+        .motion(motion)
         .into();
 
         self.compose_stack_view(
@@ -418,6 +433,7 @@ impl State {
             || column![].into(),
             None,
             tickers_table,
+            motion,
         )
     }
 
@@ -429,6 +445,7 @@ impl State {
         compact_controls: Option<Element<'a, Message>>,
         chart: &'a Option<ComparisonChart>,
         workspace_market: Option<TickerInfo>,
+        motion: MotionContext,
     ) -> Element<'a, Message> {
         if let Some(c) = chart {
             let base = c.view(timezone).map(move |message| {
@@ -445,6 +462,7 @@ impl State {
                 settings_modal,
                 Some(c.selected_tickers()),
                 tickers_table,
+                motion,
             )
         } else {
             let base = self.view_uninitialized(ContentKind::ComparisonChart);
@@ -455,6 +473,7 @@ impl State {
                 || column![].into(),
                 None,
                 tickers_table,
+                motion,
             )
         }
     }
@@ -467,6 +486,7 @@ impl State {
         chart: &'a Option<GexChart>,
         unsupported: bool,
         workspace_market: Option<TickerInfo>,
+        motion: MotionContext,
     ) -> Element<'a, Message> {
         if unsupported {
             let base = center(
@@ -491,6 +511,7 @@ impl State {
                 || column![].into(),
                 None,
                 tickers_table,
+                motion,
             )
         } else if let Some(chart) = chart {
             let base = chart
@@ -505,6 +526,7 @@ impl State {
                 settings_modal,
                 None,
                 tickers_table,
+                motion,
             )
         } else {
             let base = self.view_uninitialized(ContentKind::GexChart);
@@ -515,6 +537,7 @@ impl State {
                 || column![].into(),
                 None,
                 tickers_table,
+                motion,
             )
         }
     }
@@ -527,6 +550,7 @@ impl State {
         compact_controls: Option<Element<'a, Message>>,
         panel: &'a Option<TimeAndSales>,
         workspace_market: Option<TickerInfo>,
+        motion: MotionContext,
     ) -> Element<'a, Message> {
         if let Some(panel) = panel {
             let base = panel::view(panel, timezone)
@@ -548,6 +572,7 @@ impl State {
                 settings_modal,
                 None,
                 tickers_table,
+                motion,
             )
         } else {
             let base = self.view_uninitialized(ContentKind::TimeAndSales);
@@ -558,6 +583,7 @@ impl State {
                 || column![].into(),
                 None,
                 tickers_table,
+                motion,
             )
         }
     }
@@ -570,6 +596,7 @@ impl State {
         compact_controls: Option<Element<'a, Message>>,
         panel: &'a Option<Ladder>,
         workspace_market: Option<TickerInfo>,
+        motion: MotionContext,
     ) -> Element<'a, Message> {
         if let Some(panel) = panel {
             let base = panel::view(panel, timezone)
@@ -591,6 +618,7 @@ impl State {
                 settings_modal,
                 None,
                 tickers_table,
+                motion,
             )
         } else {
             let base = self.view_uninitialized(ContentKind::Ladder);
@@ -601,6 +629,7 @@ impl State {
                 || column![].into(),
                 None,
                 tickers_table,
+                motion,
             )
         }
     }
@@ -614,6 +643,7 @@ impl State {
         chart: &'a Option<Box<HeatmapChart>>,
         indicators: &'a [HeatmapIndicator],
         workspace_market: Option<TickerInfo>,
+        motion: MotionContext,
     ) -> Element<'a, Message> {
         if let Some(chart) = chart {
             let ticker_info = self.stream_pair();
@@ -643,6 +673,7 @@ impl State {
                 settings_modal,
                 None,
                 tickers_table,
+                motion,
             )
         } else {
             let base = self.view_uninitialized(ContentKind::HeatmapChart);
@@ -653,6 +684,7 @@ impl State {
                 || column![].into(),
                 None,
                 tickers_table,
+                motion,
             )
         }
     }
@@ -667,6 +699,7 @@ impl State {
         indicators: &'a [KlineIndicator],
         chart_kind: &'a KlineChartKind,
         workspace_market: Option<TickerInfo>,
+        motion: MotionContext,
     ) -> Element<'a, Message> {
         if let Some(chart) = chart {
             let base = chart::view(chart.as_ref(), indicators, timezone)
@@ -690,6 +723,7 @@ impl State {
                 settings_modal,
                 None,
                 tickers_table,
+                motion,
             )
         } else {
             let content_kind = match chart_kind {
@@ -704,6 +738,7 @@ impl State {
                 || column![].into(),
                 None,
                 tickers_table,
+                motion,
             )
         }
     }
@@ -716,6 +751,7 @@ impl State {
         compact_controls: Option<Element<'a, Message>>,
         chart: &'a Option<Box<HeatmapShader>>,
         workspace_market: Option<TickerInfo>,
+        motion: MotionContext,
     ) -> Element<'a, Message> {
         if let Some(chart) = chart {
             let base = HeatmapShader::view(chart, timezone).map(move |message| {
@@ -747,6 +783,7 @@ impl State {
                 settings_modal,
                 None,
                 tickers_table,
+                motion,
             )
         } else {
             let base = self.view_uninitialized(ContentKind::HeatmapChart);
@@ -757,11 +794,20 @@ impl State {
                 || column![].into(),
                 None,
                 tickers_table,
+                motion,
             )
         }
     }
 
+    #[cfg(test)]
     pub(super) fn view_status_indicator<'a>(&'a self) -> Option<Element<'a, Message>> {
+        self.view_status_indicator_with_motion(true)
+    }
+
+    fn view_status_indicator_with_motion<'a>(
+        &'a self,
+        animated: bool,
+    ) -> Option<Element<'a, Message>> {
         match &self.status {
             Status::Loading { info, source } => {
                 let action = match (source, info) {
@@ -793,14 +839,14 @@ impl State {
                 let content: Element<'a, Message> =
                     if let Some(label) = status_badge_label(&self.status) {
                         row![
-                            widget::loading_spinner(),
+                            widget::loading_spinner(animated),
                             status_badge(label, StatusBadgeKind::Info),
                         ]
                         .spacing(style::spacing::XS)
                         .align_y(Alignment::Center)
                         .into()
                     } else {
-                        widget::loading_spinner()
+                        widget::loading_spinner(animated)
                     };
                 let indicator = iced::widget::tooltip(
                     content,
@@ -1119,6 +1165,7 @@ impl State {
         maximized: bool,
         is_popout: bool,
         allow_native_popout: bool,
+        motion: MotionContext,
     ) -> pane_grid::Content<'a, Message, Theme, Renderer> {
         if matches!(self.content, Content::Gex { .. }) {
             return content.title_bar(
@@ -1148,7 +1195,7 @@ impl State {
                 controls_modal_open,
             );
 
-            let top_left_buttons = self.build_title_left(id, maximized, modifier);
+            let top_left_buttons = self.build_title_left(id, maximized, modifier, motion);
             let left = container(
                 top_left_buttons
                     .align_y(Alignment::Center)
@@ -1198,6 +1245,7 @@ impl State {
         id: pane_grid::Pane,
         maximized: bool,
         modifier: Option<modal::stream::Modifier>,
+        motion: MotionContext,
     ) -> Row<'a, Message> {
         let mut left = self.view_title_left(id);
         if self.market_source() == MarketSource::Independent {
@@ -1206,7 +1254,8 @@ impl State {
         if let Some(modifiers) = self.view_header_modifiers(id, modifier) {
             left = left.push(modifiers);
         }
-        if let Some(status) = self.view_status_indicator() {
+        if let Some(status) = self.view_status_indicator_with_motion(motion.should_animate_ui(true))
+        {
             left = left.push(status);
         }
         if let Some((badge_label, restore_label)) = maximized_mode_labels(maximized) {
@@ -1307,6 +1356,7 @@ impl State {
         settings_modal: F,
         selected_tickers: Option<&'a [TickerInfo]>,
         tickers_table: &'a TickersTable,
+        motion: MotionContext,
     ) -> Element<'a, Message>
     where
         F: FnOnce() -> Element<'a, Message>,
@@ -1315,6 +1365,7 @@ impl State {
             widget::toast::Manager::new(base, &self.notifications, Alignment::End, move |msg| {
                 Message::PaneEvent(pane, Event::DeleteNotification(msg))
             })
+            .motion(motion)
             .into();
 
         let on_blur = Message::PaneEvent(pane, Event::HideModal);

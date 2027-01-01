@@ -16,6 +16,7 @@ use crate::{
         },
     },
     connector, market_service,
+    notify::Notifications,
     screen::dashboard::Dashboard,
     update, window,
 };
@@ -28,9 +29,11 @@ pub(crate) fn handle(
     workspace: &mut WorkspaceState,
     modals: &mut ModalState,
     settings: &mut SettingsState,
+    notifications: &Notifications,
     now: Instant,
 ) -> Task<Message> {
     run_maintenance(market, window_state, workspace, modals, now);
+    update_motion_clock(window_state, workspace, modals, notifications, now);
     let update_task = update_check_task(settings, now);
 
     let expected_streams = expected_streams(workspace);
@@ -93,6 +96,34 @@ pub(crate) fn handle(
         .chain(cache_tasks)
         .collect::<Vec<_>>(),
     )
+}
+
+fn update_motion_clock(
+    window_state: &mut WindowState,
+    workspace: &WorkspaceState,
+    modals: &ModalState,
+    notifications: &Notifications,
+    now: Instant,
+) {
+    let dashboard = workspace.active_dashboard();
+    let has_pane_toasts = dashboard
+        .panes
+        .iter()
+        .any(|(_, pane)| !pane.notifications.is_empty())
+        || dashboard
+            .popout
+            .values()
+            .any(|(panes, _)| panes.iter().any(|(_, pane)| !pane.notifications.is_empty()));
+    let decorative_surface_active = window_state.startup_loading.is_active()
+        || modals.settings_page.open
+        || modals.command_palette.is_open()
+        || modals.market_switcher.is_open()
+        || !notifications.toasts().is_empty()
+        || has_pane_toasts;
+    let active = !workspace.effective_motion_preference().is_disabled()
+        && window_state.is_main_window_visible()
+        && decorative_surface_active;
+    window_state.advance_motion_clock(now, active);
 }
 
 fn run_maintenance(

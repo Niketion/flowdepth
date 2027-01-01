@@ -152,6 +152,7 @@ pub struct MarketPickerContext {
     pub active_market: Option<TickerInfo>,
     pub selected_tickers: Option<Vec<TickerInfo>>,
     pub base_ticker: Option<TickerInfo>,
+    pub mascot_phase: Option<f32>,
     pub highlighted: Option<usize>,
     pub max_list_height: f32,
 }
@@ -419,7 +420,11 @@ impl MarketPicker {
         let venues = column![venue_row_one, venue_row_two].spacing(4);
 
         let body: Element<'a, M> = if total_count == 0 {
-            self.empty_state(tickers, callbacks.on_clear_filters.clone())
+            self.empty_state(
+                tickers,
+                callbacks.on_clear_filters.clone(),
+                context.mascot_phase,
+            )
         } else {
             let max_list_height = context.max_list_height.max(ROW_HEIGHT);
             let total_height = total_count as f32 * ROW_STRIDE;
@@ -494,6 +499,7 @@ impl MarketPicker {
         &self,
         tickers: &'a TickersTable,
         clear_message: M,
+        mascot_phase: Option<f32>,
     ) -> Element<'a, M> {
         let catalog = tickers.indexed_catalog();
         let has_any_favorites = catalog.iter().any(|entry| entry.is_favorited);
@@ -510,8 +516,9 @@ impl MarketPicker {
             ("No matching markets", true, NeriState::Searching)
         };
 
+        let phase = if loading { mascot_phase } else { None };
         let mut content = column![
-            mascot::neri::<M>(state, 72.0),
+            mascot::neri_animated::<M>(state, 72.0, phase),
             text(label)
                 .font(style::UI_FONT_MEDIUM)
                 .size(style::text_size::BODY)
