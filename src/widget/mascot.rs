@@ -356,19 +356,30 @@ impl<Message> canvas::Program<Message> for AnimatedNeriCanvas {
         }
 
         let phase = self.phase;
+        let amplitude = (height * 0.025).clamp(1.0, 3.0);
         let offset_y = match self.state {
             NeriState::Welcome | NeriState::Connecting => {
-                (phase * std::f32::consts::TAU).sin() * 3.0
+                (phase * std::f32::consts::TAU).sin() * amplitude
             }
             NeriState::Updating | NeriState::Celebrate => {
-                -(phase * std::f32::consts::PI).sin() * 3.0
+                -(phase * std::f32::consts::PI).sin() * amplitude
             }
             _ => 0.0,
         };
 
+        let inner_size = Size::new(width, (height - 2.0 * amplitude).max(1.0));
+        let fitted = ContentFit::Contain.fit(Size::new(420.0, 265.0), inner_size);
+        let svg_rect = Rectangle::new(
+            Point::new(
+                (width - fitted.width) / 2.0,
+                amplitude + offset_y + (inner_size.height - fitted.height) / 2.0,
+            ),
+            fitted,
+        );
+
         let handle = handle(self.state, tone_for_theme(theme));
         frame.draw_svg(
-            Rectangle::new(Point::new(0.0, offset_y), Size::new(width, height)),
+            svg_rect,
             core_svg::Svg {
                 handle,
                 color: None,
@@ -378,12 +389,14 @@ impl<Message> canvas::Program<Message> for AnimatedNeriCanvas {
         );
 
         let accent = neri_accent_color(theme);
-        let scale_x = width / 420.0;
-        let scale_y = height / 265.0;
+        let origin = svg_rect.position();
+        let scale_x = svg_rect.width / 420.0;
+        let scale_y = svg_rect.height / 265.0;
 
         match self.state {
             NeriState::Welcome => {
-                let ripple_center = Point::new(224.0 * scale_x, 242.0 * scale_y);
+                let ripple_center =
+                    Point::new(origin.x + 224.0 * scale_x, origin.y + 242.0 * scale_y);
                 for index in 0..2 {
                     let ripple = (phase + index as f32 * 0.5).fract();
                     let radii = Vector::new(
@@ -416,7 +429,7 @@ impl<Message> canvas::Program<Message> for AnimatedNeriCanvas {
                                 + index as f32 * std::f32::consts::TAU / 3.0)
                                 .sin();
                     let path = canvas::Path::circle(
-                        Point::new(x * scale_x, (y + offset_y / scale_y) * scale_y),
+                        Point::new(origin.x + x * scale_x, origin.y + y * scale_y),
                         radius * scale_x,
                     );
                     frame.stroke(
@@ -428,10 +441,10 @@ impl<Message> canvas::Program<Message> for AnimatedNeriCanvas {
                 }
             }
             NeriState::Connecting => {
-                let center = Point::new(340.0 * scale_x, 46.0 * scale_y);
+                let center = Point::new(origin.x + 340.0 * scale_x, origin.y + 46.0 * scale_y);
                 for index in 0..2 {
                     let pulse = (phase + index as f32 * 0.5).fract();
-                    let radius = width * (0.028 + 0.085 * pulse);
+                    let radius = svg_rect.width * (0.028 + 0.085 * pulse);
                     let path = canvas::Path::new(|builder| {
                         builder.arc(canvas::path::Arc {
                             center,
@@ -450,8 +463,11 @@ impl<Message> canvas::Program<Message> for AnimatedNeriCanvas {
                 }
             }
             NeriState::Updating | NeriState::Celebrate => {
-                let center = Point::new(0.5 * width, 0.46 * height);
-                let radius = width * (0.17 + 0.09 * phase);
+                let center = Point::new(
+                    origin.x + 0.5 * svg_rect.width,
+                    origin.y + 0.46 * svg_rect.height,
+                );
+                let radius = svg_rect.width * (0.17 + 0.09 * phase);
                 let path = canvas::Path::circle(center, radius);
                 frame.stroke(
                     &path,

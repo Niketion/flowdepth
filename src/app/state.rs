@@ -225,3 +225,43 @@ impl WorkspaceState {
             })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn test_window_state(motion_clock: Instant) -> WindowState {
+        WindowState {
+            main_window: window::Window::new(window::Id::unique()),
+            windowing_mode: WindowingMode::SingleWindowEmbedded,
+            startup_loading: StartupLoading::new(),
+            startup_main_window_target: StartupMainWindowTarget {
+                position: window::Position::Centered,
+                size: window::default_size(),
+            },
+            main_window_width: 1280.0,
+            main_window_minimized: false,
+            motion_clock,
+            closing_startup_window: None,
+            #[cfg(target_os = "windows")]
+            closing_main_window: false,
+        }
+    }
+
+    #[test]
+    fn motion_clock_only_advances_when_decorative_motion_is_active() {
+        let initial = Instant::now();
+        let later = initial + Duration::from_millis(16);
+        let mut state = test_window_state(initial);
+
+        state.advance_motion_clock(later, false);
+        assert_eq!(state.motion_clock, initial);
+
+        state.advance_motion_clock(later, true);
+        assert_eq!(state.motion_clock, later);
+
+        state.advance_motion_clock(later + Duration::from_millis(16), false);
+        assert_eq!(state.motion_clock, later);
+    }
+}

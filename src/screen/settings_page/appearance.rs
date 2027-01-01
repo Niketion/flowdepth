@@ -20,7 +20,6 @@ const THEME_GALLERY_CARD_PADDING: f32 = 12.0;
 const THEME_GALLERY_SWATCH_HEIGHT: f32 = 26.0;
 const THEME_GALLERY_MIN_THREE_COLUMNS_WIDTH: f32 = 660.0;
 const THEME_GALLERY_MIN_TWO_COLUMNS_WIDTH: f32 = 420.0;
-const MOTION_CARD_HEIGHT: f32 = 116.0;
 const CHROME_NAV_RAIL_WIDTH: f32 = 44.0;
 const CHROME_NAV_GAP_PADDING: f32 = 24.0;
 const SETTINGS_NAV_WIDTH: f32 = 241.0;
@@ -110,7 +109,7 @@ pub(super) fn appearance_sections<'a>(
     columns: usize,
 ) -> Vec<Element<'a, AppMessage>> {
     let gallery = theme_gallery(ctx, columns);
-    let motion = motion_section(ctx);
+    let motion = motion_section(ctx, columns);
 
     vec![
         section_card(
@@ -122,15 +121,28 @@ pub(super) fn appearance_sections<'a>(
     ]
 }
 
-fn motion_section<'a>(ctx: &SettingsPageContext<'a>) -> Element<'a, AppMessage> {
+fn motion_section<'a>(ctx: &SettingsPageContext<'a>, columns: usize) -> Element<'a, AppMessage> {
     let selected = ctx.motion.preference;
-    let mut options = row![]
-        .spacing(THEME_GALLERY_GAP)
-        .width(Length::Fill)
-        .align_y(Alignment::Start);
-    for preference in MotionPreference::ALL {
-        options = options.push(motion_option_card(preference, preference == selected));
-    }
+    let cards = MotionPreference::ALL
+        .into_iter()
+        .map(|preference| motion_option_card(preference, preference == selected))
+        .collect::<Vec<_>>();
+    let options: Element<'a, AppMessage> = if columns >= 3 {
+        let mut row = row![]
+            .spacing(THEME_GALLERY_GAP)
+            .width(Length::Fill)
+            .align_y(Alignment::Start);
+        for card in cards {
+            row = row.push(card);
+        }
+        row.into()
+    } else {
+        let mut column = column![].spacing(THEME_GALLERY_GAP).width(Length::Fill);
+        for card in cards {
+            column = column.push(card);
+        }
+        column.into()
+    };
 
     let note = if ctx.os_reduced_motion {
         "Reduced motion is currently detected in your operating system settings. Choose Standard to override it."
@@ -191,7 +203,7 @@ fn motion_option_card<'a>(
 
     button(content)
         .width(Length::Fill)
-        .height(Length::Fixed(MOTION_CARD_HEIGHT))
+        .height(Length::Shrink)
         .padding(THEME_GALLERY_CARD_PADDING)
         .style(move |app_theme: &Theme, status| {
             style::controls::theme_gallery_card(app_theme, status, is_selected, false)
