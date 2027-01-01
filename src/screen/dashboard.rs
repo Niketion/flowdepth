@@ -1748,7 +1748,8 @@ impl Dashboard {
                 .values()
                 .map(|(state, _)| state.iter().count())
                 .sum::<usize>();
-        streams::market_subscriptions(&self.streams, pane_count, handles, metadata)
+        let mut cache = self.stream_cache.lock().expect("stream cache poisoned");
+        streams::market_subscriptions(&mut cache, &self.streams, pane_count, handles, metadata)
     }
 
     pub fn theme_updated(&mut self, main_window: window::Id, theme: &iced_core::Theme) {
@@ -2602,6 +2603,121 @@ mod stream_invalidation_tests {
             assert!(
                 view.latest().1.discontinuity,
                 "TickerStore must mark the first post-gap update discontinuous"
+            );
+            assert_depth_pane_discontinuity(
+                &dashboard,
+                shader,
+                price,
+                base,
+                previous_until,
+                reconnect,
+            );
+        }
+    }
+
+    #[test]
+    fn ingest_depth_discontinuous_coalesced_does_not_mark_gap_resynced_does() {
+        use exchange::depth::Depth;
+        use exchange::unit::{Price, PriceStep, Qty};
+        use std::collections::BTreeMap;
+
+        let main = window::Id::unique();
+        let info = ticker("BTCUSDT", 0.01);
+        let stream = StreamKind::Depth {
+            ticker_info: info,
+            depth_aggr: StreamTicksize::Client,
+            push_freq: exchange::PushFrequency::ServerDefault,
+        };
+        let subscription =
+            data::store::DepthSubscription::from_stream(&stream).expect("depth subscription");
+        let base = UnixMs::new(1_800_000_000_000);
+        let coalesced = base.saturating_add(120_000);
+        let reconnect = base.saturating_add(10 * 60_000);
+        let previous_until = UnixMs::new(base.as_u64() + 60_000);
+        let price =
+            Price::from_f64(100.0).round_to_side_step(true, PriceStep::from(info.min_ticksize));
+        let depth_at = |qty: f64| {
+            let mut bids = BTreeMap::new();
+            bids.insert(Price::from_f64(100.0), Qty::from_f64(qty));
+            std::sync::Arc::new(Depth {
+                bids,
+                asks: BTreeMap::new(),
+            })
+        };
+
+        for shader in [false, true] {
+            let mut dashboard = Dashboard::from_config(
+                Configuration::Pane(depth_pane_with_stream(shader, info, stream)),
+                Vec::new(),
+                uuid::Uuid::new_v4(),
+            );
+            let _ = dashboard.ingest_depth(&stream, base, &depth_at(2.0), main);
+
+            let _ = dashboard.ingest_depth_discontinuous(
+                &stream,
+                coalesced,
+                &depth_at(5.0),
+                exchange::DepthDiscontinuityReason::Coalesced,
+                main,
+            );
+
+            let view = dashboard
+                .market
+                .store()
+                .depth_history(subscription)
+                .expect("store depth history");
+            let (_, latest) = view.latest();
+            assert!(
+                !latest.discontinuity,
+                "Coalesced snapshot must not mark a discontinuity in TickerStore"
+            );
+            assert_eq!(
+                latest.time, coalesced,
+                "Coalesced snapshot must still be ingested"
+            );
+            match &dashboard.panes.iter().next().expect("main pane").1.content {
+                pane::Content::Heatmap {
+                    chart: Some(chart), ..
+                } if !shader => {
+                    assert!(
+                        chart.depth_discontinuities().is_empty(),
+                        "Coalesced snapshot must not mark the Heatmap discontinuous"
+                    );
+                }
+                pane::Content::ShaderHeatmap {
+                    chart: Some(chart), ..
+                } if shader => {
+                    assert!(
+                        chart.depth_discontinuities().is_empty(),
+                        "Coalesced snapshot must not mark the ShaderHeatmap discontinuous"
+                    );
+                }
+                _ => panic!("unexpected depth pane content for shader={shader}"),
+            }
+        }
+
+        for shader in [false, true] {
+            let mut dashboard = Dashboard::from_config(
+                Configuration::Pane(depth_pane_with_stream(shader, info, stream)),
+                Vec::new(),
+                uuid::Uuid::new_v4(),
+            );
+            let _ = dashboard.ingest_depth(&stream, base, &depth_at(2.0), main);
+            let _ = dashboard.ingest_depth_discontinuous(
+                &stream,
+                reconnect,
+                &depth_at(2.0),
+                exchange::DepthDiscontinuityReason::Resynced,
+                main,
+            );
+            let view = dashboard
+                .market
+                .store()
+                .depth_history(subscription)
+                .expect("store depth history");
+            assert!(
+                view.latest().1.discontinuity,
+                "Resynced snapshot must mark TickerStore discontinuous"
             );
             assert_depth_pane_discontinuity(
                 &dashboard,

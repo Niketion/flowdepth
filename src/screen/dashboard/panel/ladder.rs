@@ -849,7 +849,7 @@ impl Ladder {
         if col_width <= 0.0 {
             return;
         }
-        let bar_width = ((value / scale_value_max) * col_width).min(col_width);
+        let bar_width = (value / scale_value_max).clamp(0.0, 1.0) * col_width;
         if bar_width <= 0.0 {
             return;
         }
@@ -969,6 +969,7 @@ impl Ladder {
 
         let mut visible: Vec<VisibleRow> = Vec::new();
         let mut maxima = Maxima::default();
+        let mut visible_quantities: Vec<f32> = Vec::new();
 
         let header_height = Self::header_height(bounds.height);
         let footer_height = Self::footer_height(bounds.height);
@@ -1017,7 +1018,7 @@ impl Ladder {
                 continue;
             }
 
-            maxima.vis_max_order_qty = maxima.vis_max_order_qty.max(order_qty.to_f32_lossy());
+            visible_quantities.push(order_qty.to_f32_lossy());
 
             let row = if is_bid {
                 DomRow::Bid {
@@ -1037,6 +1038,7 @@ impl Ladder {
             });
         }
 
+        maxima.vis_max_order_qty = robust_depth_bar_scale(&visible_quantities);
         visible.sort_by(|a, b| a.y.total_cmp(&b.y));
         (visible, maxima)
     }
@@ -1073,6 +1075,31 @@ impl DepthImbalance {
     fn signed_percent(self) -> i16 {
         i16::from(self.bid_percent) - i16::from(self.ask_percent)
     }
+}
+
+/// Robust depth bar scale for visible DOM rows.
+///
+/// Uses the 90th percentile of finite positive quantities so one outlier wall
+/// at the viewport edge cannot collapse the rest of the ladder bars.
+fn robust_depth_bar_scale(quantities: &[f32]) -> f32 {
+    let mut positive: Vec<f32> = quantities
+        .iter()
+        .copied()
+        .filter(|qty| qty.is_finite() && *qty > 0.0)
+        .collect();
+    if positive.is_empty() {
+        return 0.0;
+    }
+    positive.sort_by(f32::total_cmp);
+    let len = positive.len();
+    if len <= 4 {
+        return positive[len - 1];
+    }
+    let mut idx = ((len - 1) * 90) / 100;
+    if len >= 6 {
+        idx = idx.min(len - 2);
+    }
+    positive[idx]
 }
 
 fn visible_depth_imbalance(bid_depth: f64, ask_depth: f64) -> Option<DepthImbalance> {
@@ -1340,5 +1367,37 @@ mod tests {
             format_spread(Some(Price::from_f64(1.25)), min_tick, Some(0.0)),
             Some("Spread: 1.25".to_string())
         );
+    }
+
+    #[test]
+    fn robust_depth_bar_scale_keeps_normal_bars_visible_beside_outlier_wall() {
+        let normal = [1.0f32, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9];
+        let col_width = 80.0f32;
+        let base_scale = robust_depth_bar_scale(&normal);
+        assert!(base_scale > 0.0);
+
+        let mut with_wall = normal.to_vec();
+        with_wall.push(38.0); // 20x the largest normal row
+        let scale = robust_depth_bar_scale(&with_wall);
+        assert!(scale < 38.0);
+        assert!(scale <= base_scale * 1.1);
+
+        for qty in normal {
+            let width = (qty / scale).clamp(0.0, 1.0) * col_width;
+            assert!(
+                width >= col_width * 0.30,
+                "normal bar collapsed to {width}px"
+            );
+        }
+        let wall_width = (38.0 / scale).clamp(0.0, 1.0) * col_width;
+        assert!((wall_width - col_width).abs() <= f32::EPSILON);
+        assert!(wall_width <= col_width);
+
+        assert_eq!(robust_depth_bar_scale(&[]), 0.0);
+        assert_eq!(
+            robust_depth_bar_scale(&[0.0, -1.0, f32::NAN, f32::INFINITY]),
+            0.0
+        );
+        assert_eq!(robust_depth_bar_scale(&[2.0, 1.0, 3.0]), 3.0);
     }
 }

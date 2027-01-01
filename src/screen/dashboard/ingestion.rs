@@ -534,22 +534,33 @@ pub(super) fn ingest_depth_discontinuous(
         fetcher::format_stream(stream),
         fetcher::format_time_short(update_t)
     );
-    market.mark_depth_discontinuity(stream);
-    for key in stream_index.subscribers(stream) {
-        let Some(pane_state) = pane_state_mut_for_key(panes, popout, *key) else {
-            continue;
-        };
-        if !pane_state.matches_stream(stream) {
-            continue;
+    match reason {
+        exchange::DepthDiscontinuityReason::Coalesced => {
+            log::trace!(
+                "DATA DepthCoalesced | stream={} update_t={} action=ingest_without_gap",
+                fetcher::format_stream(stream),
+                fetcher::format_time_short(update_t)
+            );
         }
-        match &mut pane_state.content {
-            pane::Content::Heatmap {
-                chart: Some(chart), ..
-            } => chart.mark_depth_discontinuity(),
-            pane::Content::ShaderHeatmap {
-                chart: Some(chart), ..
-            } => chart.mark_depth_discontinuity(),
-            _ => {}
+        exchange::DepthDiscontinuityReason::Resynced => {
+            market.mark_depth_discontinuity(stream);
+            for key in stream_index.subscribers(stream) {
+                let Some(pane_state) = pane_state_mut_for_key(panes, popout, *key) else {
+                    continue;
+                };
+                if !pane_state.matches_stream(stream) {
+                    continue;
+                }
+                match &mut pane_state.content {
+                    pane::Content::Heatmap {
+                        chart: Some(chart), ..
+                    } => chart.mark_depth_discontinuity(),
+                    pane::Content::ShaderHeatmap {
+                        chart: Some(chart), ..
+                    } => chart.mark_depth_discontinuity(),
+                    _ => {}
+                }
+            }
         }
     }
     ingest_depth(

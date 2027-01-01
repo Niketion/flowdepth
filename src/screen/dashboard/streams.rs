@@ -1,6 +1,6 @@
 use crate::connector::gex::GexConsumer;
 use exchange::{
-    PushFrequency, TickerInfo,
+    PushFrequency, TickerInfo, Timeframe,
     adapter::{
         AdapterHandles, Exchange, MAX_KLINE_STREAMS_PER_STREAM, MAX_TRADE_TICKERS_PER_STREAM,
         StreamConfig, StreamKind, StreamTicksize, UniqueStreams,
@@ -39,22 +39,46 @@ pub(super) fn all_unique_streams(
 }
 
 pub(super) fn market_subscriptions(
+    cache: &mut StreamCache,
     streams: &UniqueStreams,
     pane_count: usize,
     handles: &AdapterHandles,
     metadata: impl Fn(&exchange::Ticker) -> Option<TickerInfo>,
 ) -> Subscription<exchange::Event> {
-    log::debug!("STREAM RebuildSubscriptions | panes={pane_count}");
-    let unique_streams = streams
-        .combined_used()
-        .flat_map(|(exchange, specs)| {
-            let mut subs = vec![];
+    let plan =
+        cache.subscription_plan(|| CachedSubscriptionPlan::build(streams, pane_count, &metadata));
+    plan.to_subscription(handles)
+}
+
+#[derive(Debug, Default)]
+struct ExchangeSubscriptionPlan {
+    depth_configs: Vec<StreamConfig<TickerInfo>>,
+    trade_chunks: Vec<StreamConfig<Vec<TickerInfo>>>,
+    kline_chunks: Vec<StreamConfig<Vec<(TickerInfo, Timeframe)>>>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct CachedSubscriptionPlan {
+    exchanges: Vec<ExchangeSubscriptionPlan>,
+}
+
+impl CachedSubscriptionPlan {
+    fn build(
+        streams: &UniqueStreams,
+        pane_count: usize,
+        metadata: &impl Fn(&exchange::Ticker) -> Option<TickerInfo>,
+    ) -> Self {
+        log::debug!("STREAM RebuildSubscriptions | panes={pane_count}");
+        let mut plan = Self::default();
+        let mut has_any = false;
+        for (exchange, specs) in streams.combined_used() {
+            has_any = true;
             // Each socket sends one subscription request. Bybit Spot caps it at ten topics.
             let (trade_limit, kline_limit) = match exchange {
                 Exchange::BybitSpot => (10, 10),
                 _ => (MAX_TRADE_TICKERS_PER_STREAM, MAX_KLINE_STREAMS_PER_STREAM),
             };
-            let trade_tickers = specs.trade_tickers(&metadata).collect::<Vec<_>>();
+            let trade_tickers = specs.trade_tickers(metadata).collect::<Vec<_>>();
             log::debug!(
                 "STREAM SubscriptionGroup | exchange={exchange:?} depth={} trade={} kline={}",
                 specs.depth.len(),
@@ -62,91 +86,109 @@ pub(super) fn market_subscriptions(
                 specs.kline.len()
             );
 
-            if !specs.depth.is_empty() {
-                let depth_subs = specs
-                    .depth
-                    .iter()
-                    .map(|(ticker, aggr, push_freq)| {
-                        let tick_mltp = match aggr {
-                            StreamTicksize::Client => None,
-                            StreamTicksize::ServerSide(tick_mltp) => Some(*tick_mltp),
-                        };
+            let depth_configs = specs
+                .depth
+                .iter()
+                .map(|(ticker, aggr, push_freq)| {
+                    let tick_mltp = match aggr {
+                        StreamTicksize::Client => None,
+                        StreamTicksize::ServerSide(tick_mltp) => Some(*tick_mltp),
+                    };
+                    StreamConfig::new(*ticker, ticker.exchange(), tick_mltp, *push_freq)
+                })
+                .collect::<Vec<_>>();
 
-                        let config =
-                            StreamConfig::new(*ticker, ticker.exchange(), tick_mltp, *push_freq);
+            let trade_chunks = trade_tickers
+                .chunks(trade_limit)
+                .enumerate()
+                .map(|(idx, tickers)| {
+                    log::debug!(
+                        "STREAM TradeChunk | exchange={exchange:?} idx={idx} size={}",
+                        tickers.len()
+                    );
+                    StreamConfig::new(
+                        tickers.to_vec(),
+                        exchange,
+                        None,
+                        PushFrequency::ServerDefault,
+                    )
+                })
+                .collect::<Vec<_>>();
 
-                        let data = (handles.clone(), config);
-                        Subscription::run_with(data, |data| data.0.depth_stream(&data.1))
-                    })
-                    .collect::<Vec<_>>();
+            let kline_chunks = specs
+                .kline
+                .chunks(kline_limit)
+                .enumerate()
+                .map(|(idx, streams)| {
+                    log::debug!(
+                        "STREAM KlineChunk | exchange={exchange:?} idx={idx} size={}",
+                        streams.len()
+                    );
+                    StreamConfig::new(
+                        streams.to_vec(),
+                        exchange,
+                        None,
+                        PushFrequency::ServerDefault,
+                    )
+                })
+                .collect::<Vec<_>>();
 
-                if !depth_subs.is_empty() {
-                    subs.push(Subscription::batch(depth_subs));
-                }
-            }
-
-            if !trade_tickers.is_empty() {
-                let trade_subs = trade_tickers
-                    .chunks(trade_limit)
-                    .enumerate()
-                    .map(|(idx, tickers)| {
-                        log::debug!(
-                            "STREAM TradeChunk | exchange={exchange:?} idx={idx} size={}",
-                            tickers.len()
-                        );
-                        let config = StreamConfig::new(
-                            tickers.to_vec(),
-                            exchange,
-                            None,
-                            PushFrequency::ServerDefault,
-                        );
-
-                        let data = (handles.clone(), config);
-                        Subscription::run_with(data, |data| data.0.trade_stream(&data.1))
-                    })
-                    .collect::<Vec<_>>();
-
-                if !trade_subs.is_empty() {
-                    subs.push(Subscription::batch(trade_subs));
-                }
-            }
-
-            if !specs.kline.is_empty() {
-                let kline_subs = specs
-                    .kline
-                    .chunks(kline_limit)
-                    .enumerate()
-                    .map(|(idx, streams)| {
-                        log::debug!(
-                            "STREAM KlineChunk | exchange={exchange:?} idx={idx} size={}",
-                            streams.len()
-                        );
-                        let config = StreamConfig::new(
-                            streams.to_vec(),
-                            exchange,
-                            None,
-                            PushFrequency::ServerDefault,
-                        );
-
-                        let data = (handles.clone(), config);
-                        Subscription::run_with(data, |data| data.0.kline_stream(&data.1))
-                    })
-                    .collect::<Vec<_>>();
-
-                if !kline_subs.is_empty() {
-                    subs.push(Subscription::batch(kline_subs));
-                }
-            }
-
-            subs
-        })
-        .collect::<Vec<Subscription<exchange::Event>>>();
-
-    if unique_streams.is_empty() && pane_count > 0 {
-        log::debug!("STREAM EmptySubscriptions | panes={pane_count} reason=no_unique_streams");
+            plan.exchanges.push(ExchangeSubscriptionPlan {
+                depth_configs,
+                trade_chunks,
+                kline_chunks,
+            });
+        }
+        if !has_any && pane_count > 0 {
+            log::debug!("STREAM EmptySubscriptions | panes={pane_count} reason=no_unique_streams");
+        }
+        plan
     }
 
-    Subscription::batch(unique_streams)
+    fn to_subscription(&self, handles: &AdapterHandles) -> Subscription<exchange::Event> {
+        let batches = self
+            .exchanges
+            .iter()
+            .map(|specs| {
+                let mut subs = Vec::new();
+                if !specs.depth_configs.is_empty() {
+                    let depth_subs = specs
+                        .depth_configs
+                        .iter()
+                        .map(|config| {
+                            let data = (handles.clone(), config.clone());
+                            Subscription::run_with(data, |data| data.0.depth_stream(&data.1))
+                        })
+                        .collect::<Vec<_>>();
+                    subs.push(Subscription::batch(depth_subs));
+                }
+                if !specs.trade_chunks.is_empty() {
+                    let trade_subs = specs
+                        .trade_chunks
+                        .iter()
+                        .map(|config| {
+                            let data = (handles.clone(), config.clone());
+                            Subscription::run_with(data, |data| data.0.trade_stream(&data.1))
+                        })
+                        .collect::<Vec<_>>();
+                    subs.push(Subscription::batch(trade_subs));
+                }
+                if !specs.kline_chunks.is_empty() {
+                    let kline_subs = specs
+                        .kline_chunks
+                        .iter()
+                        .map(|config| {
+                            let data = (handles.clone(), config.clone());
+                            Subscription::run_with(data, |data| data.0.kline_stream(&data.1))
+                        })
+                        .collect::<Vec<_>>();
+                    subs.push(Subscription::batch(kline_subs));
+                }
+                Subscription::batch(subs)
+            })
+            .collect::<Vec<Subscription<exchange::Event>>>();
+        Subscription::batch(batches)
+    }
 }
 
 #[derive(Debug)]
@@ -190,6 +232,7 @@ pub(super) struct StreamCache {
     market_streams: Cached<Vec<StreamKind>>,
     gex_consumers: Cached<Vec<GexConsumer>>,
     market_policy: Cached<crate::connector::market::MarketPolicy>,
+    subscription_plan: Cached<CachedSubscriptionPlan>,
 }
 
 impl StreamCache {
@@ -197,6 +240,7 @@ impl StreamCache {
         self.market_streams.invalidate();
         self.gex_consumers.invalidate();
         self.market_policy.invalidate();
+        self.subscription_plan.invalidate();
     }
 
     pub(super) fn invalidate_gex_consumers(&mut self) {
@@ -235,6 +279,13 @@ impl StreamCache {
         compute: impl FnOnce() -> crate::connector::market::MarketPolicy,
     ) -> crate::connector::market::MarketPolicy {
         self.market_policy.get_or_compute_cloned(compute)
+    }
+
+    pub(super) fn subscription_plan(
+        &mut self,
+        compute: impl FnOnce() -> CachedSubscriptionPlan,
+    ) -> &CachedSubscriptionPlan {
+        self.subscription_plan.get_or_compute(compute)
     }
 }
 
@@ -329,5 +380,43 @@ mod tests {
             });
         }
         assert_eq!((market_calls, gex_calls), (2, 3));
+    }
+
+    #[test]
+    fn subscription_plan_recomputes_only_after_invalidate_all() {
+        let mut cache = StreamCache::default();
+        let streams = UniqueStreams::from([trades_stream()].iter());
+        let metadata = |_: &exchange::Ticker| -> Option<TickerInfo> { None };
+        let mut calls = 0;
+
+        {
+            let plan = cache.subscription_plan(|| {
+                calls += 1;
+                CachedSubscriptionPlan::build(&streams, 1, &metadata)
+            });
+            assert_eq!(plan.exchanges.len(), 1);
+            assert_eq!(plan.exchanges[0].trade_chunks.len(), 1);
+        }
+        assert_eq!(calls, 1);
+
+        {
+            let plan = cache.subscription_plan(|| {
+                calls += 1;
+                CachedSubscriptionPlan::default()
+            });
+            assert_eq!(plan.exchanges.len(), 1);
+            assert_eq!(plan.exchanges[0].trade_chunks.len(), 1);
+        }
+        assert_eq!(calls, 1);
+
+        cache.invalidate_all();
+        {
+            let plan = cache.subscription_plan(|| {
+                calls += 1;
+                CachedSubscriptionPlan::default()
+            });
+            assert!(plan.exchanges.is_empty());
+        }
+        assert_eq!(calls, 2);
     }
 }

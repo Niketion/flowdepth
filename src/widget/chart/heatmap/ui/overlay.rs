@@ -364,7 +364,8 @@ impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
 
                         if end_px_x.is_finite() && (0.0..=vw_px).contains(&end_px_x) {
                             let tx = (end_px_x - OVERLAY_LABEL_PAD_PX).clamp(0.0, vw_px);
-                            let ty = OVERLAY_LABEL_PAD_PX;
+                            let legend = self.intensity_legend_rect(bounds);
+                            let ty = volume_profile_label_y(tx, OVERLAY_LABEL_PAD_PX, legend);
 
                             frame.fill_text(canvas::Text {
                                 content: abbr_large_numbers(f64::from(qty)),
@@ -999,10 +1000,49 @@ impl<'a> OverlayCanvas<'a> {
         });
     }
 
-    fn draw_intensity_legend(&self, frame: &mut canvas::Frame, bounds: Rectangle, theme: &Theme) {
+    fn intensity_legend_rect(&self, bounds: Rectangle) -> Option<Rectangle> {
         if bounds.width < 180.0 || bounds.height < 56.0 || self.depth_grid.tex_w() == 0 {
-            return;
+            return None;
         }
+
+        let denom = self.scene.params.depth_denom();
+        let max_label = if denom.is_finite() && denom > 0.0 {
+            Some(format!("Max {}", abbr_large_numbers(f64::from(denom))))
+        } else {
+            None
+        };
+
+        let text_w = |s: &str| s.chars().count() as f32 * LEGEND_TEXT_SIZE * LEGEND_CHAR_W_RATIO;
+        let entries = ["Bid", "Ask"];
+        let mut content_w = 0.0;
+        for (idx, label) in entries.iter().enumerate() {
+            if idx > 0 {
+                content_w += LEGEND_GAP_PX * 2.0;
+            }
+            content_w += LEGEND_SWATCH_PX + LEGEND_GAP_PX + text_w(label);
+        }
+        if let Some(max_label) = max_label.as_deref() {
+            content_w += LEGEND_GAP_PX * 2.0 + text_w(max_label);
+        }
+
+        let card_w = content_w + LEGEND_PAD_PX * 2.0;
+        let card_h = LEGEND_ROW_H_PX + LEGEND_PAD_PX * 2.0;
+        if card_w > bounds.width - LEGEND_MARGIN_PX * 2.0
+            || card_h > bounds.height - LEGEND_MARGIN_PX * 2.0
+        {
+            return None;
+        }
+
+        Some(Rectangle::new(
+            Point::new(LEGEND_MARGIN_PX, LEGEND_MARGIN_PX),
+            iced::Size::new(card_w, card_h),
+        ))
+    }
+
+    fn draw_intensity_legend(&self, frame: &mut canvas::Frame, bounds: Rectangle, theme: &Theme) {
+        let Some(card) = self.intensity_legend_rect(bounds) else {
+            return;
+        };
 
         let tokens = UiTokens::from_theme(theme);
         let palette = HeatmapPalette::from_theme_and_scheme(theme, self.color_scheme);
@@ -1018,29 +1058,6 @@ impl<'a> OverlayCanvas<'a> {
 
         let text_w = |s: &str| s.chars().count() as f32 * LEGEND_TEXT_SIZE * LEGEND_CHAR_W_RATIO;
         let entries = [("Bid", bid_color), ("Ask", ask_color)];
-        let mut content_w = 0.0;
-        for (idx, (label, _)) in entries.iter().enumerate() {
-            if idx > 0 {
-                content_w += LEGEND_GAP_PX * 2.0;
-            }
-            content_w += LEGEND_SWATCH_PX + LEGEND_GAP_PX + text_w(label);
-        }
-        if let Some(max_label) = max_label.as_deref() {
-            content_w += LEGEND_GAP_PX * 2.0 + text_w(max_label);
-        }
-
-        let card_w = content_w + LEGEND_PAD_PX * 2.0;
-        let card_h = LEGEND_ROW_H_PX + LEGEND_PAD_PX * 2.0;
-        if card_w > bounds.width - LEGEND_MARGIN_PX * 2.0
-            || card_h > bounds.height - LEGEND_MARGIN_PX * 2.0
-        {
-            return;
-        }
-
-        let card = Rectangle::new(
-            Point::new(LEGEND_MARGIN_PX, LEGEND_MARGIN_PX),
-            iced::Size::new(card_w, card_h),
-        );
         frame.fill_rectangle(
             card.position(),
             card.size(),
@@ -1298,6 +1315,22 @@ impl<'a> OverlayCanvas<'a> {
     }
 }
 
+/// Returns the Volume Profile denom label Y position, moved below the
+/// intensity legend when their horizontal spans overlap.
+fn volume_profile_label_y(tx: f32, base_ty: f32, legend: Option<Rectangle>) -> f32 {
+    let Some(legend) = legend else {
+        return base_ty;
+    };
+    let overlaps_horizontally = tx >= legend.x - 4.0 && tx <= legend.x + legend.width + 6.0;
+    let overlaps_vertically =
+        base_ty < legend.y + legend.height && base_ty + OVERLAY_SCALE_LABEL_TEXT_SIZE > legend.y;
+    if overlaps_horizontally && overlaps_vertically {
+        legend.y + legend.height + 4.0
+    } else {
+        base_ty
+    }
+}
+
 fn draw_card_border(frame: &mut canvas::Frame, rect: Rectangle, color: iced::Color) {
     if rect.width < 2.0 || rect.height < 2.0 {
         return;
@@ -1347,4 +1380,33 @@ fn viridis_color(t: f32) -> iced::Color {
     }
 
     iced::Color::from_rgb(color[0], color[1], color[2])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn volume_profile_label_shifts_below_intensity_legend_on_overlap() {
+        let legend = Rectangle::new(
+            Point::new(LEGEND_MARGIN_PX, LEGEND_MARGIN_PX),
+            iced::Size::new(120.0, LEGEND_ROW_H_PX + LEGEND_PAD_PX * 2.0),
+        );
+
+        let overlap_tx = legend.x + 10.0;
+        assert_eq!(
+            volume_profile_label_y(overlap_tx, OVERLAY_LABEL_PAD_PX, Some(legend)),
+            legend.y + legend.height + 4.0
+        );
+
+        let clear_tx = legend.x + legend.width + 40.0;
+        assert_eq!(
+            volume_profile_label_y(clear_tx, OVERLAY_LABEL_PAD_PX, Some(legend)),
+            OVERLAY_LABEL_PAD_PX
+        );
+        assert_eq!(
+            volume_profile_label_y(overlap_tx, OVERLAY_LABEL_PAD_PX, None),
+            OVERLAY_LABEL_PAD_PX
+        );
+    }
 }
