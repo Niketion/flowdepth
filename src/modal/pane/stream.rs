@@ -128,6 +128,7 @@ pub enum SelectedTab {
 pub enum Action {
     BasisSelected(Basis),
     TicksizeSelected(TickMultiplier),
+    AutoTicksizeSelected,
     TabSelected(SelectedTab),
 }
 
@@ -137,6 +138,7 @@ pub enum Message {
     TabSelected(SelectedTab),
     TicksizeInputChanged(String),
     TicksizeSelected(TickMultiplier),
+    AutoTicksizeSelected,
     TickCountInputChanged(String),
 }
 
@@ -148,6 +150,8 @@ pub struct Modifier {
     price_step: Option<PriceStep>,
     min_ticksize: Option<MinTicksize>,
     exchange: Option<Exchange>,
+    #[serde(default)]
+    auto_ticksize: bool,
 }
 
 impl Modifier {
@@ -161,6 +165,27 @@ impl Modifier {
             price_step: None,
             min_ticksize: None,
             exchange: None,
+            auto_ticksize: false,
+        }
+    }
+
+    pub fn with_auto_ticksize(mut self, enabled: bool) -> Self {
+        self.set_auto_ticksize(enabled);
+        self
+    }
+
+    pub fn set_auto_ticksize(&mut self, enabled: bool) {
+        self.auto_ticksize = enabled;
+        if enabled
+            && let ViewMode::TicksizeSelection {
+                raw_input_buf,
+                parsed_input,
+                is_input_valid,
+            } = &mut self.view_mode
+        {
+            *raw_input_buf = NumericInput::default();
+            *parsed_input = None;
+            *is_input_valid = true;
         }
     }
 
@@ -176,13 +201,14 @@ impl Modifier {
         multiplier: TickMultiplier,
         exchange: Option<Exchange>,
     ) -> Self {
+        let prefill_custom = multiplier.is_custom() && !self.auto_ticksize;
         self.view_mode = ViewMode::TicksizeSelection {
-            raw_input_buf: if multiplier.is_custom() {
+            raw_input_buf: if prefill_custom {
                 NumericInput::from_tick_multiplier(multiplier)
             } else {
                 NumericInput::default()
             },
-            parsed_input: if multiplier.is_custom() {
+            parsed_input: if prefill_custom {
                 Some(multiplier)
             } else {
                 None
@@ -253,6 +279,7 @@ impl Modifier {
                 }
             },
             Message::TicksizeSelected(new_ticksize) => {
+                self.auto_ticksize = false;
                 if let ViewMode::TicksizeSelection {
                     ref mut raw_input_buf,
                     ref mut parsed_input,
@@ -268,6 +295,20 @@ impl Modifier {
                     };
                 }
                 Some(Action::TicksizeSelected(new_ticksize))
+            }
+            Message::AutoTicksizeSelected => {
+                if let ViewMode::TicksizeSelection {
+                    ref mut raw_input_buf,
+                    ref mut parsed_input,
+                    ref mut is_input_valid,
+                } = self.view_mode
+                {
+                    *raw_input_buf = NumericInput::default();
+                    *parsed_input = None;
+                    *is_input_valid = true;
+                }
+                self.auto_ticksize = true;
+                Some(Action::AutoTicksizeSelected)
             }
             Message::TicksizeInputChanged(value_str) => {
                 if let ViewMode::TicksizeSelection {
@@ -548,6 +589,14 @@ impl Modifier {
                     let allows_custom_tsizes = exchange.is_depth_client_aggr()
                         || matches!(kind, ModifierKind::Footprint(_, _));
 
+                    if matches!(kind, ModifierKind::Footprint(_, _)) {
+                        ticksizes_column = ticksizes_column.push(create_button(
+                            text("Auto"),
+                            Some(Message::AutoTicksizeSelected),
+                            self.auto_ticksize,
+                        ));
+                    }
+
                     let allowed_tm = if allows_custom_tsizes {
                         TickMultiplier::ALL.to_vec()
                     } else {
@@ -556,7 +605,11 @@ impl Modifier {
 
                     let tick_multiplier_grid = modifiers_grid(
                         &allowed_tm,
-                        Some(ticksize),
+                        if self.auto_ticksize {
+                            None
+                        } else {
+                            Some(ticksize)
+                        },
                         Message::TicksizeSelected,
                         &create_button,
                         3,
@@ -583,16 +636,19 @@ impl Modifier {
                     ticksizes_column = ticksizes_column.push(tick_multiplier_grid);
 
                     if let Some(price_step) = self.price_step {
+                        let step_caption = if self.auto_ticksize {
+                            format!("Base step: {} (auto)", price_step.to_ui_string())
+                        } else {
+                            format!("Step: {}", price_step.to_ui_string())
+                        };
                         ticksizes_column = ticksizes_column.push(
                             row![
                                 iced::widget::space::horizontal(),
-                                text(format!("Step: {}", price_step.to_ui_string())).style(
-                                    |theme: &iced::Theme| {
-                                        iced::widget::text::Style {
-                                            color: Some(theme.palette().background.strongest.color),
-                                        }
+                                text(step_caption).style(|theme: &iced::Theme| {
+                                    iced::widget::text::Style {
+                                        color: Some(theme.palette().background.strongest.color),
                                     }
-                                ),
+                                }),
                             ]
                             .padding(padding::top(8).right(4)),
                         );
@@ -794,5 +850,69 @@ impl From<&ModifierKind> for SelectedTab {
                 },
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn footprint_kind() -> ModifierKind {
+        ModifierKind::Footprint(Basis::Time(Timeframe::M5), TickMultiplier(10))
+    }
+
+    fn custom_input_state(modifier: &Modifier) -> (bool, bool, bool) {
+        let ViewMode::TicksizeSelection {
+            raw_input_buf,
+            parsed_input,
+            is_input_valid,
+        } = modifier.view_mode
+        else {
+            panic!("expected ticksize selection view");
+        };
+        (
+            raw_input_buf.is_empty(),
+            parsed_input.is_none(),
+            is_input_valid,
+        )
+    }
+
+    #[test]
+    fn auto_ticksize_clears_custom_input_and_static_selection_disables_auto() {
+        let auto_first = Modifier::new(footprint_kind())
+            .with_auto_ticksize(true)
+            .with_ticksize_view(
+                PriceStep { units: 100 },
+                None,
+                TickMultiplier(7),
+                Some(Exchange::BinanceLinear),
+            );
+        assert!(auto_first.auto_ticksize);
+        assert_eq!(custom_input_state(&auto_first), (true, true, true));
+
+        let auto_last = Modifier::new(footprint_kind())
+            .with_ticksize_view(
+                PriceStep { units: 100 },
+                None,
+                TickMultiplier(7),
+                Some(Exchange::BinanceLinear),
+            )
+            .with_auto_ticksize(true);
+        assert!(auto_last.auto_ticksize);
+        assert_eq!(custom_input_state(&auto_last), (true, true, true));
+
+        let mut modifier = auto_first;
+        let action = modifier.update(Message::TicksizeSelected(TickMultiplier(50)));
+        assert!(matches!(
+            action,
+            Some(Action::TicksizeSelected(tm)) if tm == TickMultiplier(50)
+        ));
+        assert!(!modifier.auto_ticksize);
+
+        modifier.update(Message::TicksizeInputChanged("75".to_string()));
+        let action = modifier.update(Message::AutoTicksizeSelected);
+        assert!(matches!(action, Some(Action::AutoTicksizeSelected)));
+        assert!(modifier.auto_ticksize);
+        assert_eq!(custom_input_state(&modifier), (true, true, true));
     }
 }

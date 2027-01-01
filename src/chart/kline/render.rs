@@ -207,6 +207,7 @@ impl KlineChart {
                     kline,
                     trades,
                     region,
+                    self.visual_config.footprint_auto_grouping,
                 );
             },
         );

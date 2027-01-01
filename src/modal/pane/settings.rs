@@ -1031,6 +1031,26 @@ pub fn kline_cfg_view<'a>(
                 TooltipPosition::Top,
             );
 
+            let footprint_auto_grouping_checkbox = tooltip(
+                checkbox(cfg.footprint_auto_grouping)
+                    .style(style::controls::checkbox)
+                    .label("Auto-group rows by zoom")
+                    .on_toggle(move |value| {
+                        Message::VisualConfigChanged(
+                            pane,
+                            VisualConfig::Kline(Box::new(data::chart::kline::Config {
+                                footprint_auto_grouping: value,
+                                ..cfg
+                            })),
+                            false,
+                        )
+                    }),
+                Some(
+                    "Group rows to stay readable at any zoom. Turn off to keep the exact static tick multiplier.",
+                ),
+                TooltipPosition::Top,
+            );
+
             let scaling = {
                 let picklist = pick_list(
                     data::chart::kline::ClusterScaling::ALL,
@@ -1087,6 +1107,7 @@ pub fn kline_cfg_view<'a>(
                 market_source_section(pane, market_source, workspace_market, false),
                 display_readout_section,
                 column![text("Footprint summary").size(crate::style::text_size::SECTION), footprint_summary_checkbox].spacing(8),
+                column![text("Footprint rows").size(crate::style::text_size::SECTION), footprint_auto_grouping_checkbox].spacing(8),
                 column![text("Cluster type").size(crate::style::text_size::SECTION), cluster_picklist].spacing(8),
                 ; spacing = 12, align_x = Alignment::Start
             ];

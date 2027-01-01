@@ -353,8 +353,13 @@ impl State {
                     modifier.tab = tab;
                 }
                 modal::stream::Action::TicksizeSelected(tm) => {
+                    modifier.set_auto_ticksize(false);
                     modifier.update_kind_with_multiplier(tm);
                     effect = self.apply_stream_ticksize(tm);
+                }
+                modal::stream::Action::AutoTicksizeSelected => {
+                    modifier.set_auto_ticksize(true);
+                    self.apply_footprint_auto_grouping(true);
                 }
                 modal::stream::Action::BasisSelected(new_basis) => {
                     modifier.update_kind_with_basis(new_basis);
@@ -367,12 +372,29 @@ impl State {
         effect
     }
 
+    fn apply_footprint_auto_grouping(&mut self, enabled: bool) {
+        if let Content::Kline { chart: Some(c), .. } = &mut self.content
+            && matches!(c.kind(), data::chart::KlineChartKind::Footprint { .. })
+        {
+            let mut cfg = c.visual_config();
+            cfg.footprint_auto_grouping = enabled;
+            c.set_visual_config(cfg);
+            self.settings.visual_config = Some(VisualConfig::Kline(Box::new(cfg)));
+        }
+    }
+
     fn apply_stream_ticksize(&mut self, tm: TickMultiplier) -> Option<Effect> {
         self.settings.tick_multiply = Some(tm);
 
         if let Some(ticker) = self.stream_pair() {
             match &mut self.content {
                 Content::Kline { chart: Some(c), .. } => {
+                    if matches!(c.kind(), data::chart::KlineChartKind::Footprint { .. }) {
+                        let mut cfg = c.visual_config();
+                        cfg.footprint_auto_grouping = false;
+                        c.set_visual_config(cfg);
+                        self.settings.visual_config = Some(VisualConfig::Kline(Box::new(cfg)));
+                    }
                     c.change_tick_size(tm.multiply_with_min_tick_step(ticker));
                     c.reset_request_handler();
                 }

@@ -982,6 +982,9 @@ pub struct Config {
     pub show_footprint_summary: bool,
     // Whether to show a small candle next to footprint table clusters.
     pub show_footprint_table_candle: bool,
+    // Whether footprint rows group adaptively by zoom. When false, the exact
+    // static tick multiplier is used without grouping.
+    pub footprint_auto_grouping: bool,
     // Optional main-chart order-flow bubbles for regular candlesticks.
     pub volume_bubbles: VolumeBubbleConfig,
     /// Session volume profile overlay for regular candlesticks.
@@ -1008,6 +1011,7 @@ impl Default for Config {
             data_labels_always_visible: false,
             show_footprint_summary: false,
             show_footprint_table_candle: true,
+            footprint_auto_grouping: true,
             volume_bubbles: VolumeBubbleConfig::default(),
             session_volume_profile: SessionVolumeProfileConfig::default(),
             vwap: VwapConfig::default(),
@@ -2247,5 +2251,30 @@ mod volume_bubble_tests {
         );
         assert_eq!(decoded.fixed_range_volume_profile.width_percent, 35.0);
         assert!(decoded.fixed_range_volume_profile.show_poc);
+    }
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+
+    #[test]
+    fn footprint_auto_grouping_defaults_true_and_round_trips_false() {
+        let legacy: Config = serde_json::from_str("{}").unwrap();
+        assert!(legacy.footprint_auto_grouping);
+        assert!(Config::default().footprint_auto_grouping);
+
+        let legacy_with_fields: Config =
+            serde_json::from_str(r#"{"show_footprint_summary":true}"#).unwrap();
+        assert!(legacy_with_fields.footprint_auto_grouping);
+        assert!(legacy_with_fields.show_footprint_summary);
+
+        let configured = Config {
+            footprint_auto_grouping: false,
+            ..Config::default()
+        };
+        let json = serde_json::to_string(&configured).unwrap();
+        let decoded: Config = serde_json::from_str(&json).unwrap();
+        assert!(!decoded.footprint_auto_grouping);
     }
 }

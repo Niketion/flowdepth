@@ -939,6 +939,63 @@ fn toggling_trade_indicator_reconciles_trade_stream() {
 }
 
 #[test]
+fn footprint_header_modifier_reflects_auto_and_static_tick_multiplier() {
+    use crate::modal::pane::stream::{Message as StreamMessage, Modifier, ModifierKind};
+
+    let mut state = State::default();
+    state.set_content_and_streams(vec![ticker()], ContentKind::FootprintChart);
+
+    let footprint_config = |state: &State| {
+        let Content::Kline { chart: Some(c), .. } = &state.content else {
+            panic!("expected footprint chart");
+        };
+        c.visual_config()
+    };
+
+    assert!(footprint_config(&state).footprint_auto_grouping);
+    let labels = state.header_modifier_labels();
+    assert_eq!(labels.len(), 2);
+    assert_eq!(labels.last().map(String::as_str), Some("Auto"));
+
+    let basis = Basis::Time(Timeframe::M5);
+    let kind = ModifierKind::Footprint(basis, exchange::TickMultiplier(10));
+    state.modal = Some(Modal::StreamModifier(Modifier::new(kind)));
+    let _ = state.update(Event::StreamModifierChanged(
+        StreamMessage::TicksizeSelected(exchange::TickMultiplier(50)),
+    ));
+    assert!(!footprint_config(&state).footprint_auto_grouping);
+    assert_eq!(
+        state
+            .settings
+            .visual_config
+            .as_ref()
+            .and_then(VisualConfig::kline)
+            .map(|cfg| cfg.footprint_auto_grouping),
+        Some(false)
+    );
+    let labels = state.header_modifier_labels();
+    assert_eq!(labels.len(), 2);
+    assert_eq!(labels.last().map(String::as_str), Some("50x"));
+
+    let _ = state.update(Event::StreamModifierChanged(
+        StreamMessage::AutoTicksizeSelected,
+    ));
+    assert!(footprint_config(&state).footprint_auto_grouping);
+    assert_eq!(
+        state
+            .settings
+            .visual_config
+            .as_ref()
+            .and_then(VisualConfig::kline)
+            .map(|cfg| cfg.footprint_auto_grouping),
+        Some(true)
+    );
+    let labels = state.header_modifier_labels();
+    assert_eq!(labels.len(), 2);
+    assert_eq!(labels.last().map(String::as_str), Some("Auto"));
+}
+
+#[test]
 fn footprint_basis_change_keeps_trade_stream() {
     use crate::modal::pane::stream::ModifierKind;
 

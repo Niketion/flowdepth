@@ -843,7 +843,7 @@ impl State {
         count
     }
 
-    fn header_modifier_labels(&self) -> Vec<String> {
+    pub(super) fn header_modifier_labels(&self) -> Vec<String> {
         match &self.content {
             Content::Comparison(Some(c)) => vec![Basis::Time(c.timeframe).to_string()],
             Content::Ladder(Some(_)) => {
@@ -870,7 +870,12 @@ impl State {
                 ..
             } => {
                 let tick_multiply = self.settings.tick_multiply.unwrap_or(TickMultiplier(10));
-                vec![c.basis().to_string(), tick_multiply.to_string()]
+                let trailing = if c.visual_config().footprint_auto_grouping {
+                    "Auto".to_string()
+                } else {
+                    tick_multiply.to_string()
+                };
+                vec![c.basis().to_string(), trailing]
             }
             _ => Vec::new(),
         }
@@ -972,6 +977,7 @@ impl State {
                     modifier,
                     ModifierKind::Orderbook(basis, tick_multiply),
                     exchange,
+                    false,
                 )]
             }
             Content::Heatmap {
@@ -997,6 +1003,7 @@ impl State {
                         modifier,
                         ModifierKind::Heatmap(basis, tick_multiply),
                         exchange,
+                        false,
                     ),
                 ]
             }
@@ -1023,6 +1030,7 @@ impl State {
                         modifier,
                         ModifierKind::Heatmap(basis, tick_multiply),
                         exchange,
+                        false,
                     ),
                 ]
             }
@@ -1046,6 +1054,7 @@ impl State {
             } => {
                 let basis = c.basis();
                 let tick_multiply = self.settings.tick_multiply.unwrap_or(TickMultiplier(10));
+                let auto_grouping = c.visual_config().footprint_auto_grouping;
                 row![
                     basis_modifier(
                         id,
@@ -1061,6 +1070,7 @@ impl State {
                         modifier,
                         ModifierKind::Footprint(basis, tick_multiply),
                         exchange,
+                        auto_grouping,
                     ),
                 ]
             }
@@ -1424,14 +1434,13 @@ fn ticksize_modifier<'a>(
     modifier: Option<modal::stream::Modifier>,
     kind: ModifierKind,
     exchange: Option<exchange::adapter::Exchange>,
+    auto_grouping: bool,
 ) -> Element<'a, Message> {
-    let modifier_modal =
-        Modal::StreamModifier(modal::stream::Modifier::new(kind).with_ticksize_view(
-            price_step,
-            min_ticksize,
-            multiplier,
-            exchange,
-        ));
+    let modifier_modal = Modal::StreamModifier(
+        modal::stream::Modifier::new(kind)
+            .with_ticksize_view(price_step, min_ticksize, multiplier, exchange)
+            .with_auto_ticksize(auto_grouping),
+    );
 
     let is_active = modifier.is_some_and(|m| {
         matches!(
@@ -1440,8 +1449,14 @@ fn ticksize_modifier<'a>(
         )
     });
 
+    let label = if auto_grouping {
+        "Auto".to_string()
+    } else {
+        multiplier.to_string()
+    };
+
     button(
-        text(multiplier.to_string())
+        text(label)
             .align_y(Alignment::Center)
             .wrapping(iced::widget::text::Wrapping::None),
     )
