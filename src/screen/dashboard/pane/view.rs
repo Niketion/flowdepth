@@ -20,7 +20,11 @@ use crate::{
         tickers_table::TickersTable,
     },
     style::{self, icons::UiIcon},
-    widget::{self, chart::heatmap::HeatmapShader},
+    widget::{
+        self,
+        chart::heatmap::HeatmapShader,
+        mascot::{self, NeriState},
+    },
     window::{self, Window},
 };
 use data::{
@@ -465,9 +469,20 @@ impl State {
         workspace_market: Option<TickerInfo>,
     ) -> Element<'a, Message> {
         if unsupported {
-            let base = center(text(
-                "GEX data is currently available for BTC, ETH, SOL, XAUT via GLD, and NQ/NAS100 via NDX.",
-            ))
+            let base = center(
+                container(mascot::empty_state_card(
+                    NeriState::Repairing,
+                    120.0,
+                    "GEX unavailable for this asset",
+                    Some(
+                        "GEX data is currently available for BTC, ETH, SOL, XAUT via GLD, and NQ/NAS100 via NDX."
+                            .to_string(),
+                    ),
+                    Vec::new(),
+                ))
+                .width(Length::Fill.max(380.0))
+                .padding([style::spacing::LG, style::spacing::MD]),
+            )
             .into();
             self.compose_stack_view(
                 base,

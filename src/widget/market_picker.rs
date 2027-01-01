@@ -1,6 +1,7 @@
 use crate::screen::dashboard::tickers_table::{IndexedMarketEntry, TickersTable};
 use crate::screen::shell::{format_mark_price, format_price_change};
 use crate::style::{self, UiTokens};
+use crate::widget::mascot::{self, NeriState};
 use exchange::{Ticker, TickerInfo, adapter::Venue, options::OptionsUnderlying};
 use iced::widget::scrollable::AbsoluteOffset;
 use iced::widget::{Id, Space, button, column, container, row, scrollable, text, text_input};
@@ -501,21 +502,22 @@ impl MarketPicker {
             && self.query_lower.is_empty()
             && !has_any_favorites;
 
-        let (label, show_clear) = if loading {
-            ("Loading markets...", false)
+        let (label, show_clear, state) = if loading {
+            ("Loading markets...", false, NeriState::Connecting)
         } else if no_favorites {
-            ("No favorite markets yet", false)
+            ("No favorite markets yet", false, NeriState::Searching)
         } else {
-            ("No matching markets", true)
+            ("No matching markets", true, NeriState::Searching)
         };
 
         let mut content = column![
+            mascot::neri::<M>(state, 72.0),
             text(label)
                 .font(style::UI_FONT_MEDIUM)
                 .size(style::text_size::BODY)
                 .style(style::secondary_text)
         ]
-        .spacing(8)
+        .spacing(style::spacing::SM)
         .align_x(Alignment::Center);
 
         if show_clear {
@@ -533,7 +535,8 @@ impl MarketPicker {
 
         container(content)
             .width(Length::Fill)
-            .height(Length::Fixed(96.0))
+            .height(Length::Fixed(144.0))
+            .padding([style::spacing::LG, style::spacing::MD])
             .align_x(Alignment::Center)
             .align_y(Alignment::Center)
             .into()
