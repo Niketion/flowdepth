@@ -276,16 +276,16 @@ impl<'a> canvas::Program<Message> for AxisXLabelCanvas<'a> {
                 let world_x = ((rel as f64) - phase) * col_f;
                 let x_px = world_to_screen_x(world_x);
 
-                if x_px >= -draw_margin_px && x_px <= (vw + draw_margin_px) {
-                    let t_ms = b.saturating_mul(aggr_time_ms);
+                let t_ms = b.saturating_mul(aggr_time_ms);
 
-                    if let Some(label) = self
-                        .timezone
-                        .format_with_kind(t_ms, TimeLabelKind::Custom(fmt))
-                    {
-                        let tick_label_w = approx_text_width_px(label.chars().count());
-                        let tick_half = 0.5 * tick_label_w;
+                if let Some(label) = self
+                    .timezone
+                    .format_with_kind(t_ms, TimeLabelKind::Custom(fmt))
+                {
+                    let tick_label_w = approx_text_width_px(label.chars().count());
+                    let tick_half = 0.5 * tick_label_w;
 
+                    if tick_label_fits(x_px, tick_half, vw) {
                         if let Some(cursor_label) = cursor_label.as_ref() {
                             let cursor_half = 0.5 * cursor_label.width;
                             if (x_px + tick_half + TICK_CURSOR_GAP_PX)
@@ -326,8 +326,10 @@ impl<'a> canvas::Program<Message> for AxisXLabelCanvas<'a> {
                 && !cursor_label.text.is_empty()
             {
                 let bg = tokens.overlay_bg;
+                let pill_x = (cursor_label.x_px - 0.5 * cursor_label.width)
+                    .clamp(2.0, (vw - cursor_label.width - 2.0).max(2.0));
                 let pill = iced::Rectangle {
-                    x: cursor_label.x_px - 0.5 * cursor_label.width,
+                    x: pill_x,
                     y: y - 0.5 * cursor_label.height,
                     width: cursor_label.width,
                     height: cursor_label.height,
@@ -349,7 +351,7 @@ impl<'a> canvas::Program<Message> for AxisXLabelCanvas<'a> {
                 );
                 frame.fill_text(canvas::Text {
                     content: cursor_label.text,
-                    position: iced::Point::new(cursor_label.x_px, y),
+                    position: iced::Point::new(pill_x + 0.5 * cursor_label.width, y),
                     color: readable_text_on(bg, tokens.text_primary, 4.5),
                     size: AXIS_TEXT_SIZE.into(),
                     font: crate::style::AZERET_MONO,
@@ -378,6 +380,10 @@ impl<'a> canvas::Program<Message> for AxisXLabelCanvas<'a> {
             iced_core::mouse::Interaction::default()
         }
     }
+}
+
+fn tick_label_fits(x_px: f32, tick_half: f32, viewport_width: f32) -> bool {
+    x_px - tick_half >= 2.0 && x_px + tick_half <= viewport_width - 2.0
 }
 
 fn pick_time_format(visible_span_ms: i64) -> &'static str {
@@ -428,4 +434,30 @@ fn bucket_bounds(
         latest_bucket.saturating_add(u_min),
         latest_bucket.saturating_add(u_max),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tick_label_fits;
+
+    #[test]
+    fn edge_tick_label_filtering_keeps_labels_inside_horizontal_bounds() {
+        let vw = 120.0;
+        let half = 10.0;
+
+        assert!(tick_label_fits(12.0, half, vw));
+        assert!(tick_label_fits(108.0, half, vw));
+        assert!(!tick_label_fits(11.9, half, vw));
+        assert!(!tick_label_fits(108.1, half, vw));
+        assert!(!tick_label_fits(-4.0, half, vw));
+        assert!(!tick_label_fits(130.0, half, vw));
+
+        for step in 0..=120 {
+            let x = step as f32;
+            if tick_label_fits(x, half, vw) {
+                assert!(x - half >= 2.0);
+                assert!(x + half <= vw - 2.0);
+            }
+        }
+    }
 }

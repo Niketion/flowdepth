@@ -8,7 +8,8 @@ use data::news::{Article, effective_assets, evidence};
 use iced::{
     Element, Length,
     widget::{
-        button, checkbox, column, container, radio, responsive, row, scrollable, text, text_input,
+        button, checkbox, column, container, radio, responsive, row, rule, scrollable, text,
+        text_input,
     },
 };
 
@@ -60,23 +61,27 @@ impl NewsTracker {
         ]
         .spacing(style::spacing::XXS)
         .align_y(iced::Alignment::Center);
-        let controls = container(
-            row![
-                transport,
-                visual::named_toggle(
-                    NewsIcon::News,
-                    health,
-                    Message::ToggleSources,
-                    self.sources_open
-                )
-            ]
-            .spacing(style::spacing::SM)
-            .align_y(iced::Alignment::Center)
-            .wrap(),
-        )
-        .padding([style::spacing::XS, style::spacing::SM])
-        .width(Length::Fill)
-        .style(elevated_panel_style);
+        let controls = column![
+            container(
+                row![
+                    transport,
+                    visual::named_toggle(
+                        NewsIcon::News,
+                        health,
+                        Message::ToggleSources,
+                        self.sources_open
+                    )
+                ]
+                .spacing(style::spacing::SM)
+                .align_y(iced::Alignment::Center)
+                .wrap(),
+            )
+            .padding([style::spacing::XXS, style::spacing::XXS])
+            .width(Length::Fill),
+            rule::horizontal(1.0).style(style::split_ruler),
+        ]
+        .spacing(style::spacing::XS)
+        .width(Length::Fill);
         let selected = self
             .selected
             .as_ref()
@@ -398,7 +403,7 @@ impl NewsTracker {
         let mut sections: Vec<Element<'a, Message>> = vec![info.into()];
         let mut tape = column![].spacing(0);
         let count = visible.len();
-        let row_padding_y = if self.config.comfortable { 9.0 } else { 5.0 };
+        let row_padding_y = if self.config.comfortable { 8.0 } else { 4.0 };
         for article in visible {
             let timestamp = chrono::DateTime::from_timestamp(article.published, 0)
                 .map(|t| {
@@ -491,7 +496,8 @@ impl NewsTracker {
             let row_button = button(
                 container(cells)
                     .padding([row_padding_y, style::spacing::SM])
-                    .width(Length::Fill),
+                    .width(Length::Fill)
+                    .align_y(iced::Alignment::Center),
             )
             .padding(0)
             .width(Length::Fill)
@@ -533,11 +539,17 @@ impl NewsTracker {
         }
         let list: Element<_> = column![
             table_header(show_source, show_time),
-            scrollable(tape)
-                .id(self.scroll_id.clone())
-                .on_scroll(|viewport| Message::Scrolled(viewport.relative_offset().y > 0.01))
-                .height(Length::Fill)
-                .style(style::scroll_bar),
+            container(
+                scrollable(tape)
+                    .id(self.scroll_id.clone())
+                    .on_scroll(|viewport| Message::Scrolled(viewport.relative_offset().y > 0.01))
+                    .height(Length::Fill)
+                    .style(style::scroll_bar),
+            )
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(0)
+            .clip(true),
         ]
         .width(Length::Fill)
         .height(Length::Fill)
@@ -548,6 +560,7 @@ impl NewsTracker {
                     .width(Length::FillPortion(3))
                     .height(Length::Fill)
                     .padding(0)
+                    .clip(true)
                     .style(elevated_panel_style),
                 self.view_article_detail(article)
                     .width(Length::FillPortion(2))
@@ -560,6 +573,7 @@ impl NewsTracker {
                 .padding(0)
                 .width(Length::Fill)
                 .height(Length::Fill)
+                .clip(true)
                 .style(elevated_panel_style)
                 .into()
         });

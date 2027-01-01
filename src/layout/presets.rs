@@ -175,6 +175,76 @@ pub fn default_ticker() -> TickerInfo {
     )
 }
 
+fn split_comparison_symbol(symbol: &str) -> Option<(String, &'static str)> {
+    let upper = symbol.to_ascii_uppercase();
+    let stripped = upper
+        .strip_suffix("-SWAP")
+        .or_else(|| upper.strip_suffix("-PERP"))
+        .unwrap_or(&upper);
+    let (base, quote) = if let Some((base, quote)) = stripped.rsplit_once('-') {
+        (base, quote)
+    } else {
+        let quote = ["USDT", "USDC", "USD"]
+            .into_iter()
+            .find(|quote| stripped.ends_with(quote))?;
+        (&stripped[..stripped.len() - quote.len()], quote)
+    };
+    let quote = match quote {
+        "USDT" => "USDT",
+        "USDC" => "USDC",
+        "USD" => "USD",
+        _ => return None,
+    };
+    if base.is_empty() {
+        return None;
+    }
+    Some((base.to_owned(), quote))
+}
+
+/// Picks a compatible secondary comparison series on the same exchange for
+/// newly instantiated workspace templates. Saved user panes are untouched.
+pub fn comparison_secondary_ticker(primary: Ticker) -> Option<Ticker> {
+    let exchange = primary.exchange;
+    if matches!(exchange, Exchange::HyperliquidLinear) {
+        let display = primary.display_as_str().to_ascii_uppercase();
+        let base = ["USDT", "USDC", "USD"]
+            .into_iter()
+            .find_map(|quote| display.strip_suffix(quote))
+            .unwrap_or(display.as_str())
+            .trim_end_matches('-');
+        if base.is_empty() {
+            return None;
+        }
+        let target_base = if base.starts_with("BTC") {
+            "ETH"
+        } else {
+            "BTC"
+        };
+        return Some(Ticker::new(target_base, exchange));
+    }
+
+    let raw = primary.to_full_symbol_and_type().0;
+    let (base, quote) = split_comparison_symbol(&raw)?;
+    let target_base = if base.starts_with("BTC") {
+        "ETH"
+    } else {
+        "BTC"
+    };
+    let symbol = match exchange {
+        Exchange::BinanceLinear
+        | Exchange::BinanceSpot
+        | Exchange::BybitLinear
+        | Exchange::BybitSpot => format!("{target_base}{quote}"),
+        Exchange::OkexLinear => format!("{target_base}-{quote}-SWAP"),
+        Exchange::OkexSpot => format!("{target_base}-{quote}"),
+        // Hyperliquid spot markets use opaque @index market ids, so a
+        // compatible secondary series cannot be derived from the symbol.
+        Exchange::HyperliquidSpot => return None,
+        _ => return None,
+    };
+    Some(Ticker::new(&symbol, exchange))
+}
+
 fn split(axis: Axis, ratio: f32, a: Pane, b: Pane) -> Pane {
     Pane::Split {
         axis,
@@ -230,7 +300,16 @@ fn streams_for(setup: &PaneSetup, kind: ContentKind) -> Vec<PersistStreamKind> {
             vec![depth(), trades()]
         }
         ContentKind::TimeAndSales => vec![trades()],
-        ContentKind::ComparisonChart => vec![kline(timeframe(Timeframe::M15))],
+        ContentKind::ComparisonChart => {
+            let mut streams = vec![kline(timeframe(Timeframe::M15))];
+            if let Some(secondary) = comparison_secondary_ticker(ticker) {
+                streams.push(PersistStreamKind::Kline {
+                    ticker: secondary,
+                    timeframe: timeframe(Timeframe::M15),
+                });
+            }
+            streams
+        }
         ContentKind::GexChart | ContentKind::NewsTracker | ContentKind::Starter => Vec::new(),
     }
 }
@@ -804,9 +883,21 @@ mod tests {
                             ..
                         } => {
                             assert_eq!(settings.market_source, MarketSource::Workspace);
+                            let secondary = comparison_secondary_ticker(ticker.ticker);
+                            let stream_tickers: Vec<Ticker> =
+                                stream_type.iter().map(PersistStreamKind::ticker).collect();
+                            assert_eq!(stream_tickers.first().copied(), Some(ticker.ticker));
+                            assert_eq!(stream_tickers.get(1).copied(), secondary);
+                            assert!(stream_tickers.len() <= 2);
                             assert!(stream_type.iter().all(|stream| match stream {
-                                PersistStreamKind::Kline { ticker: t, .. }
-                                | PersistStreamKind::Trades { ticker: t } => *t == ticker.ticker,
+                                PersistStreamKind::Kline {
+                                    ticker: stream_ticker,
+                                    ..
+                                } => {
+                                    *stream_ticker == ticker.ticker
+                                        || Some(*stream_ticker) == secondary
+                                }
+                                PersistStreamKind::Trades { ticker: t } => *t == ticker.ticker,
                                 PersistStreamKind::Depth(depth)
                                 | PersistStreamKind::DepthAndTrades(depth) => {
                                     depth.ticker == ticker.ticker
@@ -824,6 +915,78 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn comparison_secondary_ticker_pairs_btc_and_eth_on_supported_exchanges() {
+        let btc = Ticker::new("BTCUSDT", Exchange::BinanceLinear);
+        assert_eq!(
+            comparison_secondary_ticker(btc),
+            Some(Ticker::new("ETHUSDT", Exchange::BinanceLinear))
+        );
+        let eth = Ticker::new("ETHUSDT", Exchange::BinanceLinear);
+        assert_eq!(
+            comparison_secondary_ticker(eth),
+            Some(Ticker::new("BTCUSDT", Exchange::BinanceLinear))
+        );
+        let sol = Ticker::new("SOLUSDC", Exchange::BinanceSpot);
+        assert_eq!(
+            comparison_secondary_ticker(sol),
+            Some(Ticker::new("BTCUSDC", Exchange::BinanceSpot))
+        );
+        let btc_usdc = Ticker::new("BTCUSDC", Exchange::BybitSpot);
+        assert_eq!(
+            comparison_secondary_ticker(btc_usdc),
+            Some(Ticker::new("ETHUSDC", Exchange::BybitSpot))
+        );
+        let okx_spot = Ticker::new("BTC-USDT", Exchange::OkexSpot);
+        assert_eq!(
+            comparison_secondary_ticker(okx_spot),
+            Some(Ticker::new("ETH-USDT", Exchange::OkexSpot))
+        );
+        let okx_swap = Ticker::new("BTC-USDT-SWAP", Exchange::OkexLinear);
+        assert_eq!(
+            comparison_secondary_ticker(okx_swap),
+            Some(Ticker::new("ETH-USDT-SWAP", Exchange::OkexLinear))
+        );
+        let hl_perp = Ticker::new("BTC", Exchange::HyperliquidLinear);
+        assert_eq!(
+            comparison_secondary_ticker(hl_perp),
+            Some(Ticker::new("ETH", Exchange::HyperliquidLinear))
+        );
+        let doge = Ticker::new("DOGEUSDT", Exchange::BinanceLinear);
+        assert_eq!(
+            comparison_secondary_ticker(doge),
+            Some(Ticker::new("BTCUSDT", Exchange::BinanceLinear))
+        );
+        assert_eq!(
+            comparison_secondary_ticker(Ticker::new("BTCUSDT", Exchange::MexcLinear)),
+            None
+        );
+        assert_eq!(
+            comparison_secondary_ticker(Ticker::new("BTCEUR", Exchange::BinanceSpot)),
+            None
+        );
+    }
+
+    #[test]
+    fn preset_comparison_panes_initialize_primary_and_secondary_series() {
+        let dashboard = WorkspacePreset::MarketStructure.build_dashboard(Some(market("BTCUSDT")));
+        let panes = leaves(&dashboard);
+        let Some(Pane::ComparisonChart { stream_type, .. }) = panes
+            .iter()
+            .find(|pane| matches!(pane, Pane::ComparisonChart { .. }))
+        else {
+            panic!("preset comparison pane missing");
+        };
+        let tickers: Vec<Ticker> = stream_type.iter().map(PersistStreamKind::ticker).collect();
+        assert_eq!(
+            tickers,
+            vec![
+                Ticker::new("BTCUSDT", Exchange::BinanceLinear),
+                Ticker::new("ETHUSDT", Exchange::BinanceLinear),
+            ]
+        );
     }
 
     #[test]

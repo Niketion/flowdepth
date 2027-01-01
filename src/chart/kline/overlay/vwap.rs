@@ -7,13 +7,14 @@ use exchange::UnixMs;
 use exchange::unit::Price;
 use iced::theme::Palette;
 use iced::widget::canvas::{self, Path, Stroke};
-use iced::{Alignment, Color, Point, Size};
+use iced::{Alignment, Color, Point, Rectangle, Size};
 
 const VWAP_LABEL: &str = "VWAP";
-const VWAP_LABEL_SIZE: f32 = 7.0;
-const VWAP_LABEL_PAD_X: f32 = 4.0;
-const VWAP_LABEL_PAD_Y: f32 = 2.5;
-const VWAP_LABEL_LINE_GAP: f32 = 4.0;
+const VWAP_LABEL_SIZE: f32 = 9.0;
+const VWAP_LABEL_PAD_X: f32 = 5.0;
+const VWAP_LABEL_PAD_Y: f32 = 3.0;
+const VWAP_LABEL_LINE_GAP: f32 = 5.0;
+const VWAP_LABEL_BOUNDS_INSET: f32 = 2.0;
 
 fn vwap_label_pill(anchor: Point) -> (Point, Size) {
     let text_width = VWAP_LABEL.chars().count() as f32 * VWAP_LABEL_SIZE * 0.66;
@@ -24,6 +25,24 @@ fn vwap_label_pill(anchor: Point) -> (Point, Size) {
     (
         Point::new(right - pill_width, bottom - pill_height),
         Size::new(pill_width, pill_height),
+    )
+}
+
+/// Keeps the label pill fully inside the visible plot so it never overlaps the
+/// right price axis or clips at the top and bottom edges.
+fn clamp_vwap_label_pill(
+    origin: Point,
+    size: Size,
+    bounds: Rectangle,
+    inset: f32,
+) -> (Point, Size) {
+    let min_x = bounds.x + inset;
+    let max_x = (bounds.x + bounds.width - inset - size.width).max(min_x);
+    let min_y = bounds.y + inset;
+    let max_y = (bounds.y + bounds.height - inset - size.height).max(min_y);
+    (
+        Point::new(origin.x.clamp(min_x, max_x), origin.y.clamp(min_y, max_y)),
+        size,
     )
 }
 
@@ -96,6 +115,7 @@ pub(crate) fn draw_vwap_overlay<X, Y>(
     earliest: u64,
     latest: u64,
     mapping: &ChartMapping<X, Y>,
+    plot_bounds: Rectangle,
     config: &VwapConfig,
     palette: &Palette,
 ) where
@@ -138,9 +158,15 @@ pub(crate) fn draw_vwap_overlay<X, Y>(
         {
             let anchor = Point::new(mapping.x(last.time), mapping.y(last.value));
             let (origin, pill_size) = vwap_label_pill(anchor);
-            frame.fill(
-                &Path::rounded_rectangle(origin, pill_size, radius::XS.into()),
-                tokens.panel_bg.scale_alpha(0.85),
+            let (origin, pill_size) =
+                clamp_vwap_label_pill(origin, pill_size, plot_bounds, VWAP_LABEL_BOUNDS_INSET);
+            let pill_path = Path::rounded_rectangle(origin, pill_size, radius::XS.into());
+            frame.fill(&pill_path, tokens.panel_bg.scale_alpha(0.92));
+            frame.stroke(
+                &pill_path,
+                Stroke::default()
+                    .with_color(vwap_color.scale_alpha(0.45))
+                    .with_width(1.0),
             );
             draw_cluster_text(
                 frame,
@@ -155,11 +181,16 @@ pub(crate) fn draw_vwap_overlay<X, Y>(
                 Alignment::Center,
             );
             if config.show_bands {
-                let label_x = anchor.x - VWAP_LABEL_LINE_GAP;
+                let min_band_x = plot_bounds.x + 16.0;
+                let max_band_x = (plot_bounds.x + plot_bounds.width - 2.0).max(min_band_x);
+                let band_x = (anchor.x - VWAP_LABEL_LINE_GAP).clamp(min_band_x, max_band_x);
+                let min_band_y = plot_bounds.y + VWAP_LABEL_SIZE;
+                let max_band_y =
+                    (plot_bounds.y + plot_bounds.height - VWAP_LABEL_SIZE).max(min_band_y);
                 draw_cluster_text(
                     frame,
                     "+σ",
-                    Point::new(label_x, mapping.y(last.upper)),
+                    Point::new(band_x, mapping.y(last.upper).clamp(min_band_y, max_band_y)),
                     VWAP_LABEL_SIZE,
                     band_color,
                     Alignment::End,
@@ -168,7 +199,7 @@ pub(crate) fn draw_vwap_overlay<X, Y>(
                 draw_cluster_text(
                     frame,
                     "-σ",
-                    Point::new(label_x, mapping.y(last.lower)),
+                    Point::new(band_x, mapping.y(last.lower).clamp(min_band_y, max_band_y)),
                     VWAP_LABEL_SIZE,
                     band_color,
                     Alignment::End,
@@ -225,5 +256,31 @@ mod tests {
         assert!(origin.x + size.width <= anchor.x - VWAP_LABEL_LINE_GAP + f32::EPSILON);
         assert!(origin.y + size.height <= anchor.y - VWAP_LABEL_LINE_GAP + f32::EPSILON);
         assert!(size.width > 0.0 && size.height > 0.0);
+    }
+
+    #[test]
+    fn vwap_label_pill_stays_inside_plot_bounds() {
+        const { assert!(VWAP_LABEL_SIZE >= 9.0) };
+
+        let bounds = Rectangle::new(Point::new(0.0, 0.0), Size::new(200.0, 100.0));
+        for anchor in [
+            Point::new(4.0, 4.0),
+            Point::new(198.0, 2.0),
+            Point::new(2.0, 98.0),
+            Point::new(100.0, 50.0),
+        ] {
+            let (origin, size) = vwap_label_pill(anchor);
+            let (origin, size) =
+                clamp_vwap_label_pill(origin, size, bounds, VWAP_LABEL_BOUNDS_INSET);
+            assert!(origin.x >= bounds.x + VWAP_LABEL_BOUNDS_INSET - f32::EPSILON);
+            assert!(origin.y >= bounds.y + VWAP_LABEL_BOUNDS_INSET - f32::EPSILON);
+            assert!(
+                origin.x + size.width <= bounds.x + bounds.width - VWAP_LABEL_BOUNDS_INSET + 0.001
+            );
+            assert!(
+                origin.y + size.height
+                    <= bounds.y + bounds.height - VWAP_LABEL_BOUNDS_INSET + 0.001
+            );
+        }
     }
 }

@@ -1019,7 +1019,21 @@ mod tests {
         }
     }
 
-    fn collect_workspace_stream_tickers(pane: &data::Pane, out: &mut Vec<Ticker>) {
+    struct WorkspacePaneTickers {
+        is_comparison: bool,
+        tickers: Vec<Ticker>,
+    }
+
+    fn stream_ticker(stream: &data::stream::PersistStreamKind) -> Ticker {
+        match stream {
+            data::stream::PersistStreamKind::Kline { ticker, .. }
+            | data::stream::PersistStreamKind::Trades { ticker } => *ticker,
+            data::stream::PersistStreamKind::Depth(depth)
+            | data::stream::PersistStreamKind::DepthAndTrades(depth) => depth.ticker,
+        }
+    }
+
+    fn collect_workspace_stream_tickers(pane: &data::Pane, out: &mut Vec<WorkspacePaneTickers>) {
         use data::layout::pane::MarketSource;
         match pane {
             data::Pane::Split { a, b, .. } => {
@@ -1041,11 +1055,6 @@ mod tests {
                 settings,
                 ..
             }
-            | data::Pane::ComparisonChart {
-                stream_type,
-                settings,
-                ..
-            }
             | data::Pane::TimeAndSales {
                 stream_type,
                 settings,
@@ -1057,18 +1066,22 @@ mod tests {
                 ..
             } => {
                 if settings.market_source == MarketSource::Workspace {
-                    for stream in stream_type {
-                        match stream {
-                            data::stream::PersistStreamKind::Kline { ticker, .. }
-                            | data::stream::PersistStreamKind::Trades { ticker } => {
-                                out.push(*ticker);
-                            }
-                            data::stream::PersistStreamKind::Depth(depth)
-                            | data::stream::PersistStreamKind::DepthAndTrades(depth) => {
-                                out.push(depth.ticker);
-                            }
-                        }
-                    }
+                    out.push(WorkspacePaneTickers {
+                        is_comparison: false,
+                        tickers: stream_type.iter().map(stream_ticker).collect(),
+                    });
+                }
+            }
+            data::Pane::ComparisonChart {
+                stream_type,
+                settings,
+                ..
+            } => {
+                if settings.market_source == MarketSource::Workspace {
+                    out.push(WorkspacePaneTickers {
+                        is_comparison: true,
+                        tickers: stream_type.iter().map(stream_ticker).collect(),
+                    });
                 }
             }
             data::Pane::GexChart {
@@ -1079,7 +1092,10 @@ mod tests {
                 if settings.market_source == MarketSource::Workspace
                     && let Some(info) = liquidity_reference
                 {
-                    out.push(info.ticker);
+                    out.push(WorkspacePaneTickers {
+                        is_comparison: false,
+                        tickers: vec![info.ticker],
+                    });
                 }
             }
             data::Pane::NewsTracker { .. } | data::Pane::Starter { .. } => {}
@@ -1817,7 +1833,20 @@ mod tests {
         let mut followed = Vec::new();
         collect_workspace_stream_tickers(&data_dashboard.pane, &mut followed);
         assert!(!followed.is_empty());
-        assert!(followed.iter().all(|ticker| *ticker == eth.ticker));
+        let btc = ticker_info("BTCUSDT");
+        let expected_secondary = crate::layout::presets::comparison_secondary_ticker(eth.ticker);
+        assert_eq!(expected_secondary, Some(btc.ticker));
+        let mut comparison_seen = 0usize;
+        for pane in &followed {
+            if pane.is_comparison {
+                assert_eq!(pane.tickers, vec![eth.ticker, btc.ticker]);
+                comparison_seen += 1;
+            } else {
+                assert!(!pane.tickers.is_empty());
+                assert!(pane.tickers.iter().all(|ticker| *ticker == eth.ticker));
+            }
+        }
+        assert_eq!(comparison_seen, 1);
     }
 
     #[test]

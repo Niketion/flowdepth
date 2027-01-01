@@ -1176,21 +1176,21 @@ fn derive_flow_summary(flow: Option<&DeriveMakerGammaFlow>) -> (String, String) 
     )
 }
 
-fn kpi_tile_style(theme: &Theme) -> container::Style {
+fn kpi_strip_style(theme: &Theme) -> container::Style {
     let tokens = style::UiTokens::from_theme(theme);
     container::Style {
         text_color: Some(tokens.text_primary),
         background: Some(Background::Color(tokens.elevated_bg)),
         border: Border {
-            color: tokens.border_default,
+            color: tokens.border_subtle,
             width: 1.0,
-            radius: style::radius::MD.into(),
+            radius: style::radius::SM.into(),
         },
         ..Default::default()
     }
 }
 
-fn kpi_pill<'a>(
+fn kpi_cell<'a>(
     label: &'static str,
     value: String,
     value_semantic: Option<Semantic>,
@@ -1220,8 +1220,14 @@ fn kpi_pill<'a>(
     )
     .width(Length::FillPortion(1))
     .padding([style::spacing::XS, style::spacing::SM])
-    .style(kpi_tile_style)
     .into()
+}
+
+fn kpi_divider<'a>() -> Element<'a, gex::Message> {
+    container(rule::vertical(1.0).style(style::split_ruler))
+        .width(Length::Fixed(1.0))
+        .height(Length::Fixed(26.0))
+        .into()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1332,7 +1338,15 @@ fn summary_strip<'a>(
                 Some(Semantic::Danger),
             ),
             summary_cell("Net Γ", format_exposure(totals.net), net_semantic),
-            summary_cell("Spot", spot_value, None),
+            summary_cell(
+                if snapshot.proxy.is_some() {
+                    "Options Spot"
+                } else {
+                    "Deribit Spot"
+                },
+                spot_value,
+                None,
+            ),
         ]
         .spacing(style::spacing::SM)
         .width(Length::Fill)
@@ -1480,31 +1494,37 @@ fn header_view<'a>(
                 None
             }
         });
-    let kpi_strip = row![
-        kpi_pill(
-            "Net GEX",
-            format_net_gex(snapshot.net_gex_1pct),
-            net_semantic,
-        ),
-        kpi_pill(
-            "Gamma Flip",
-            format_level(snapshot.gamma_flip),
-            Some(Semantic::Warning),
-        ),
-        kpi_pill(
-            "Call Wall",
-            format_level(snapshot.call_wall),
-            Some(Semantic::Success),
-        ),
-        kpi_pill(
-            "Put Wall",
-            format_level(snapshot.put_wall),
-            Some(Semantic::Danger),
-        ),
-    ]
-    .spacing(style::spacing::XS)
+    let kpi_strip = container(
+        row![
+            kpi_cell(
+                "Net GEX",
+                format_net_gex(snapshot.net_gex_1pct),
+                net_semantic,
+            ),
+            kpi_divider(),
+            kpi_cell(
+                "Gamma Flip",
+                format_level(snapshot.gamma_flip),
+                Some(Semantic::Warning),
+            ),
+            kpi_divider(),
+            kpi_cell(
+                "Call Wall",
+                format_level(snapshot.call_wall),
+                Some(Semantic::Success),
+            ),
+            kpi_divider(),
+            kpi_cell(
+                "Put Wall",
+                format_level(snapshot.put_wall),
+                Some(Semantic::Danger),
+            ),
+        ]
+        .width(Length::Fill)
+        .align_y(Alignment::Center),
+    )
     .width(Length::Fill)
-    .align_y(Alignment::Center);
+    .style(kpi_strip_style);
 
     let (freshness_symbol, freshness_text) = freshness_label(chart.freshness());
     let freshness_tone = freshness_semantic(chart.freshness());
@@ -2045,7 +2065,9 @@ struct ReferenceLabel {
     background: Color,
 }
 
-const REFERENCE_LABEL_GAP: f32 = 12.0;
+const REFERENCE_LABEL_TEXT_SIZE: f32 = 9.0;
+const REFERENCE_LABEL_PILL_HEIGHT: f32 = REFERENCE_LABEL_TEXT_SIZE + 5.0;
+const REFERENCE_LABEL_GAP: f32 = 18.0;
 
 fn resolve_reference_labels(labels: &mut [ReferenceLabel], top: f32, bottom: f32) {
     let count = labels.len();
@@ -2053,8 +2075,8 @@ fn resolve_reference_labels(labels: &mut [ReferenceLabel], top: f32, bottom: f32
         return;
     }
     labels.sort_by(|left, right| left.anchor_y.total_cmp(&right.anchor_y));
-    let min_y = top + 8.0;
-    let max_y = (bottom - 8.0).max(min_y);
+    let min_y = top + 9.0;
+    let max_y = (bottom - 9.0).max(min_y);
     let gap = if count > 1 {
         ((max_y - min_y) / (count - 1) as f32).min(REFERENCE_LABEL_GAP)
     } else {
@@ -2160,7 +2182,7 @@ fn draw_references(
         labels.push(ReferenceLabel {
             anchor_y: y,
             y,
-            label: format!("Flip {price:.2}"),
+            label: format_flip_label(price),
             color: tokens.highlight,
             background: opaque_color(tokens.highlight_subtle),
         });
@@ -2169,22 +2191,30 @@ fn draw_references(
     draw_reference_labels(frame, columns, &labels);
 }
 
+fn format_flip_label(price: f64) -> String {
+    if price.abs() >= 1000.0 {
+        format!("Flip {price:.0}")
+    } else {
+        format!("Flip {price:.2}")
+    }
+}
+
 fn draw_reference_labels(
     frame: &mut canvas::Frame,
     columns: &GexTableColumns,
     labels: &[ReferenceLabel],
 ) {
-    const TEXT_SIZE: f32 = 9.0;
     const CHAR_ADVANCE: f32 = 0.62;
     const PILL_PADDING: f32 = 6.0;
     let plot_left = columns.plot_bounds.x;
     let plot_right = columns.plot_bounds.x + columns.plot_bounds.width;
     let right_x = plot_right - 4.0;
     for label in labels {
-        let text_width = label.label.chars().count() as f32 * TEXT_SIZE * CHAR_ADVANCE;
+        let text_width =
+            label.label.chars().count() as f32 * REFERENCE_LABEL_TEXT_SIZE * CHAR_ADVANCE;
         let pill_width =
             (text_width + PILL_PADDING * 2.0).min((right_x - plot_left - 2.0).max(1.0));
-        let pill_height = TEXT_SIZE + 5.0;
+        let pill_height = REFERENCE_LABEL_PILL_HEIGHT;
         let x = (right_x - pill_width).max(plot_left + 2.0);
         let position = Point::new(x, label.y - pill_height * 0.5);
         let size = Size::new(pill_width, pill_height);
@@ -2205,7 +2235,7 @@ fn draw_reference_labels(
             &label.label,
             (x + pill_width - PILL_PADDING).max(x + 2.0),
             label.y,
-            TEXT_SIZE,
+            REFERENCE_LABEL_TEXT_SIZE,
             text_color,
             iced::alignment::Horizontal::Right,
         );
@@ -2668,5 +2698,27 @@ mod tests {
         }
         assert!(ys.first().is_some_and(|y| *y >= 0.0));
         assert!(ys.last().is_some_and(|y| *y <= 120.0));
+    }
+
+    #[test]
+    fn four_coincident_reference_markers_separate_without_overlap() {
+        let mut labels = vec![
+            reference_label(48.0, "CW"),
+            reference_label(48.0, "PW"),
+            reference_label(48.0, "Spot"),
+            reference_label(48.0, &format_flip_label(21_500.0)),
+        ];
+        assert_eq!(labels[3].label, "Flip 21500");
+
+        resolve_reference_labels(&mut labels, 0.0, 160.0);
+
+        let mut ys = labels.iter().map(|label| label.y).collect::<Vec<_>>();
+        ys.sort_by(f32::total_cmp);
+        let minimum_separation = REFERENCE_LABEL_PILL_HEIGHT + 2.0;
+        for pair in ys.windows(2) {
+            assert!(pair[1] - pair[0] >= minimum_separation - 0.01);
+        }
+        assert!(ys.first().is_some_and(|y| *y >= 9.0 - 0.01));
+        assert!(ys.last().is_some_and(|y| *y <= 160.0 - 9.0 + 0.01));
     }
 }

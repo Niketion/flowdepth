@@ -256,10 +256,8 @@ where
             .map(|t| format_signed_pct(*t, step, false))
             .collect();
 
-        let mut end_labels = self.collect_end_labels(&ctx, step);
+        let end_labels = self.collect_end_labels(&ctx, step);
         let plot_rect = ctx.plot_rect();
-
-        resolve_label_overlaps(&mut end_labels, plot_rect);
 
         let cursor_root_local = cursor.position_in(layout.bounds());
 
@@ -443,6 +441,7 @@ where
             });
         }
 
+        resolve_end_label_positions(&mut end_labels, plot.y, plot.y + plot.height);
         end_labels
     }
 
@@ -672,7 +671,13 @@ where
             let plot_rect = scene.ctx.plot_rect();
 
             let plot_geom = state.plot_cache.draw(r, plot_rect.size(), |frame| {
-                self.fill_main_geometry(frame, &scene.ctx, &scene.y_ticks, &tokens);
+                self.fill_main_geometry(
+                    frame,
+                    &scene.ctx,
+                    &scene.y_ticks,
+                    &scene.end_labels,
+                    &tokens,
+                );
             });
 
             let y_rect = scene.ctx.regions.y_axis;
@@ -797,6 +802,7 @@ where
         frame: &mut canvas::Frame,
         ctx: &PlotContext,
         y_ticks: &[f32],
+        end_labels: &[EndLabel],
         tokens: &style::UiTokens,
     ) {
         let plot = ctx.plot_rect();
@@ -834,16 +840,26 @@ where
                         .with_width(1.0)
                 },
             );
-            frame.fill_text(canvas::Text {
-                content: ZERO_BASELINE_LABEL.to_owned(),
-                position: Point::new((plot.width - 6.0).max(0.0), (zero_y - 3.0).max(0.0)),
-                color: tokens.text_muted,
-                size: (TEXT_SIZE - 1.0).into(),
-                font: style::AZERET_MONO,
-                align_x: iced::Alignment::End.into(),
-                align_y: iced::Alignment::End.into(),
-                ..Default::default()
-            });
+            let zero_tick_visible = y_ticks
+                .iter()
+                .any(|tick| tick.abs() < 1e-6 && y_tick_visible(*tick, ctx, plot, end_labels));
+            if !zero_tick_visible {
+                let (label_y, align_y) = if zero_y >= TEXT_SIZE + 4.0 {
+                    ((zero_y - 4.0).max(0.0), iced::Alignment::End)
+                } else {
+                    ((zero_y + 4.0).min(plot.height), iced::Alignment::Start)
+                };
+                frame.fill_text(canvas::Text {
+                    content: ZERO_BASELINE_LABEL.to_owned(),
+                    position: Point::new(6.0, label_y),
+                    color: tokens.text_muted,
+                    size: (TEXT_SIZE - 1.0).into(),
+                    font: style::AZERET_MONO,
+                    align_x: iced::Alignment::Start.into(),
+                    align_y: align_y.into(),
+                    ..Default::default()
+                });
+            }
         }
 
         for s in self.series.iter() {
@@ -980,16 +996,13 @@ where
             tokens.panel_bg,
         );
         for (i, tick) in ticks.iter().enumerate() {
-            let mut y_local = ctx.map_y(*tick);
-            let half_txt = TEXT_SIZE * 0.5;
-            y_local = y_local.clamp(half_txt, plot.height - half_txt);
-            let overlaps_end_pill = end_labels.iter().any(|label| {
-                let pill_local_y = label.pos.y - plot.y;
-                (y_local - pill_local_y).abs() < END_PILL_HEIGHT * 0.5 + half_txt + 1.0
-            });
-            if overlaps_end_pill {
+            if !y_tick_visible(*tick, ctx, plot, end_labels) {
                 continue;
             }
+            let half_txt = TEXT_SIZE * 0.5;
+            let y_local = ctx
+                .map_y(*tick)
+                .clamp(half_txt, (plot.height - half_txt).max(half_txt));
 
             let right_x = ctx.gutter_width() - 4.0;
             frame.fill_text(canvas::Text {
@@ -1040,8 +1053,7 @@ where
                 let AxisLabel::X { bounds, .. } = l else {
                     return true;
                 };
-                let center = bounds.x + bounds.width / 2.0;
-                (0.0..=plot_rect.width).contains(&center)
+                bounds.x >= 2.0 && bounds.x + bounds.width <= plot_rect.width - 2.0
             })
             .map(|mut label| {
                 if let AxisLabel::X { label, .. } = &mut label {
@@ -1272,31 +1284,38 @@ struct EndLabel {
     pct_change: String,
 }
 
-fn resolve_label_overlaps(end_labels: &mut [EndLabel], plot: Rectangle) {
+fn y_tick_visible(tick: f32, ctx: &PlotContext, plot: Rectangle, end_labels: &[EndLabel]) -> bool {
+    let half_txt = TEXT_SIZE * 0.5;
+    let y_local = ctx
+        .map_y(tick)
+        .clamp(half_txt, (plot.height - half_txt).max(half_txt));
+    !end_labels.iter().any(|label| {
+        let pill_local_y = label.pos.y - plot.y;
+        (y_local - pill_local_y).abs() < END_PILL_HEIGHT * 0.5 + half_txt + 1.0
+    })
+}
+
+fn resolve_end_label_positions(end_labels: &mut [EndLabel], top: f32, bottom: f32) {
     if end_labels.len() <= 1 {
         return;
     }
 
     let half_h = END_PILL_HEIGHT * 0.5 + 1.0;
-    let mut min_y = plot.y + half_h;
-    let mut max_y = plot.y + plot.height - half_h;
+    let mut min_y = top + half_h;
+    let mut max_y = bottom - half_h;
     if max_y < min_y {
         core::mem::swap(&mut min_y, &mut max_y);
     }
 
-    let mut sep = END_PILL_HEIGHT + 2.0;
-
-    if end_labels.len() > 1 {
-        let avail = (max_y - min_y).max(0.0);
-        let needed = sep * (end_labels.len() as f32 - 1.0);
-        if needed > avail {
-            sep = if end_labels.len() > 1 {
-                avail / (end_labels.len() as f32 - 1.0)
-            } else {
-                sep
-            };
-        }
-    }
+    let preferred_sep = END_PILL_HEIGHT + 2.0;
+    let count = end_labels.len() as f32;
+    let avail = (max_y - min_y).max(0.0);
+    let needed = preferred_sep * (count - 1.0);
+    let sep = if needed > avail {
+        avail / (count - 1.0)
+    } else {
+        preferred_sep
+    };
 
     end_labels.sort_by(|a, b| {
         a.pos
@@ -1306,12 +1325,12 @@ fn resolve_label_overlaps(end_labels: &mut [EndLabel], plot: Rectangle) {
     });
 
     let mut prev_y = f32::NAN;
-    for i in 0..end_labels.len() {
+    for (i, label) in end_labels.iter_mut().enumerate() {
         let low = if i == 0 { min_y } else { prev_y + sep };
-        let high = max_y - sep * (end_labels.len() as f32 - 1.0 - i as f32);
-        let target = end_labels[i].pos.y;
+        let high = max_y - sep * (count - 1.0 - i as f32);
+        let target = label.pos.y;
         let y = target.clamp(low, high);
-        end_labels[i].pos.y = y;
+        label.pos.y = y;
         prev_y = y;
     }
 }
@@ -1690,6 +1709,32 @@ mod legend_tests {
                 assert!(pct_end <= layout.bg.x + layout.bg.width - LEGEND_PADDING + 0.001);
             }
         }
+    }
+
+    #[test]
+    fn overlapping_end_labels_separate_vertically() {
+        let mut labels = vec![
+            EndLabel {
+                pos: Point::new(500.0, 100.0),
+                bg_color: Color::WHITE,
+                text_color: Color::BLACK,
+                pct_change: "+1.00%".to_owned(),
+            },
+            EndLabel {
+                pos: Point::new(500.0, 101.0),
+                bg_color: Color::WHITE,
+                text_color: Color::BLACK,
+                pct_change: "-0.50%".to_owned(),
+            },
+        ];
+
+        resolve_end_label_positions(&mut labels, 0.0, 200.0);
+
+        let mut ys = labels.iter().map(|label| label.pos.y).collect::<Vec<_>>();
+        ys.sort_by(f32::total_cmp);
+        assert!(ys[1] - ys[0] >= END_PILL_HEIGHT + 2.0 - 0.001);
+        assert!(ys[0] >= END_PILL_HEIGHT * 0.5);
+        assert!(ys[1] <= 200.0 - END_PILL_HEIGHT * 0.5);
     }
 
     #[test]

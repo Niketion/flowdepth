@@ -578,10 +578,13 @@ mod tests {
         }
     }
 
-    fn collect_pane_markets(
-        pane: &data::Pane,
-        out: &mut Vec<(MarketSource, Vec<exchange::Ticker>)>,
-    ) {
+    struct PaneMarketEntry {
+        source: MarketSource,
+        tickers: Vec<exchange::Ticker>,
+        is_comparison: bool,
+    }
+
+    fn collect_pane_markets(pane: &data::Pane, out: &mut Vec<PaneMarketEntry>) {
         match pane {
             data::Pane::Split { a, b, .. } => {
                 collect_pane_markets(a, out);
@@ -602,11 +605,6 @@ mod tests {
                 settings,
                 ..
             }
-            | data::Pane::ComparisonChart {
-                stream_type,
-                settings,
-                ..
-            }
             | data::Pane::TimeAndSales {
                 stream_type,
                 settings,
@@ -616,18 +614,29 @@ mod tests {
                 stream_type,
                 settings,
                 ..
-            } => out.push((
-                settings.market_source,
-                stream_type.iter().map(stream_ticker).collect(),
-            )),
+            } => out.push(PaneMarketEntry {
+                source: settings.market_source,
+                tickers: stream_type.iter().map(stream_ticker).collect(),
+                is_comparison: false,
+            }),
+            data::Pane::ComparisonChart {
+                stream_type,
+                settings,
+                ..
+            } => out.push(PaneMarketEntry {
+                source: settings.market_source,
+                tickers: stream_type.iter().map(stream_ticker).collect(),
+                is_comparison: true,
+            }),
             data::Pane::GexChart {
                 liquidity_reference,
                 settings,
                 ..
-            } => out.push((
-                settings.market_source,
-                liquidity_reference.iter().map(|info| info.ticker).collect(),
-            )),
+            } => out.push(PaneMarketEntry {
+                source: settings.market_source,
+                tickers: liquidity_reference.iter().map(|info| info.ticker).collect(),
+                is_comparison: false,
+            }),
             data::Pane::NewsTracker { .. } | data::Pane::Starter { .. } => {}
         }
     }
@@ -794,11 +803,20 @@ mod tests {
         assert_original_btc_drawing(&original_data.pane, &drawing);
         let mut original_markets = Vec::new();
         collect_pane_markets(&original_data.pane, &mut original_markets);
-        assert!(
-            original_markets
-                .iter()
-                .all(|(_, tickers)| tickers.iter().all(|ticker| *ticker == btc.ticker))
-        );
+        let expected_original_secondary =
+            crate::layout::presets::comparison_secondary_ticker(btc.ticker);
+        assert_eq!(expected_original_secondary, Some(eth.ticker));
+        let mut original_comparison_seen = 0usize;
+        for entry in &original_markets {
+            if entry.is_comparison {
+                assert_eq!(entry.tickers, vec![btc.ticker, eth.ticker]);
+                original_comparison_seen += 1;
+            } else {
+                assert!(!entry.tickers.is_empty());
+                assert!(entry.tickers.iter().all(|ticker| *ticker == btc.ticker));
+            }
+        }
+        assert_eq!(original_comparison_seen, 1);
 
         let duplicate = workspace
             .layout_manager
@@ -863,21 +881,30 @@ mod tests {
         assert_duplicate_data(&duplicate_data.pane, btc.ticker);
         let mut independent_seen = false;
         let mut workspace_seen = 0usize;
-        for (source, tickers) in &duplicate_markets {
-            match source {
+        let mut comparison_seen = 0usize;
+        let expected_secondary = crate::layout::presets::comparison_secondary_ticker(eth.ticker);
+        assert_eq!(expected_secondary, Some(btc.ticker));
+        for entry in &duplicate_markets {
+            match entry.source {
                 MarketSource::Independent => {
                     independent_seen = true;
-                    assert!(tickers.iter().all(|ticker| *ticker == btc.ticker));
+                    assert!(entry.tickers.iter().all(|ticker| *ticker == btc.ticker));
                 }
                 MarketSource::Workspace => {
-                    assert!(!tickers.is_empty());
-                    assert!(tickers.iter().all(|ticker| *ticker == eth.ticker));
+                    assert!(!entry.tickers.is_empty());
+                    if entry.is_comparison {
+                        assert_eq!(entry.tickers, vec![eth.ticker, btc.ticker]);
+                        comparison_seen += 1;
+                    } else {
+                        assert!(entry.tickers.iter().all(|ticker| *ticker == eth.ticker));
+                    }
                     workspace_seen += 1;
                 }
             }
         }
         assert!(independent_seen);
         assert!(workspace_seen >= 5);
+        assert_eq!(comparison_seen, 1);
 
         let (reloaded, restored) = state_round_trip(&workspace);
         assert_eq!(reloaded.layout_manager.layouts.len(), 2);
@@ -1003,10 +1030,17 @@ mod tests {
         let mut markets = Vec::new();
         collect_pane_markets(&data_dashboard.pane, &mut markets);
         assert!(!markets.is_empty());
-        assert!(markets.iter().all(|(source, tickers)| {
-            *source == MarketSource::Workspace
-                && !tickers.is_empty()
-                && tickers.iter().all(|ticker| *ticker == eth.ticker)
+        assert!(markets.iter().all(|entry| {
+            entry.source == MarketSource::Workspace
+                && !entry.tickers.is_empty()
+                && if entry.is_comparison {
+                    entry.tickers.len() == 2
+                        && entry.tickers.first().copied() == Some(eth.ticker)
+                        && entry.tickers.get(1).copied()
+                            == crate::layout::presets::comparison_secondary_ticker(eth.ticker)
+                } else {
+                    entry.tickers.iter().all(|ticker| *ticker == eth.ticker)
+                }
         }));
 
         let no_source_id = Uuid::new_v4();

@@ -276,16 +276,29 @@ impl<'a> canvas::Program<Message> for OverlayCanvas<'a> {
                 if let Some(qty) = self.volume_strip_max_qty
                     && strip_h_px >= 16.0
                 {
-                    let x_pos = bounds.width - OVERLAY_LABEL_PAD_PX;
+                    let x_pos = (bounds.width - OVERLAY_LABEL_PAD_PX)
+                        .max(OVERLAY_LABEL_PAD_PX.min(bounds.width));
+                    let label_above_strip = strip_top_y >= OVERLAY_LABEL_PAD_PX * 4.0;
+                    let label_y = if label_above_strip {
+                        strip_top_y - OVERLAY_LABEL_PAD_PX
+                    } else {
+                        (strip_top_y + OVERLAY_LABEL_PAD_PX)
+                            .min((bounds.height - OVERLAY_LABEL_PAD_PX).max(0.0))
+                    };
+                    let align_y = if label_above_strip {
+                        Alignment::End
+                    } else {
+                        Alignment::Start
+                    };
 
                     frame.fill_text(canvas::Text {
                         content: abbr_large_numbers(f64::from(qty)),
-                        position: Point::new(x_pos, strip_top_y),
+                        position: Point::new(x_pos, label_y),
                         size: iced::Pixels(OVERLAY_SCALE_LABEL_TEXT_SIZE),
                         color: tokens.text_primary,
                         font: style::AZERET_MONO,
                         align_x: Alignment::End.into(),
-                        align_y: Alignment::Center.into(),
+                        align_y: align_y.into(),
                         ..canvas::Text::default()
                     });
                 }

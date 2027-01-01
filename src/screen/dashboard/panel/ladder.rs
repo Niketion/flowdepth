@@ -20,11 +20,15 @@ const HEADER_COLUMN_TEXT_SIZE: f32 = style::text_size::SMALL;
 const SPREAD_ROW_HEIGHT: f32 = 20.0;
 const FOOTER_HEIGHT: f32 = 26.0;
 const FOOTER_MIN_BOUNDS_HEIGHT: f32 = 120.0;
-const DEPTH_BAR_ALPHA: f32 = 0.38;
-const BEST_ROW_ALPHA: f32 = 0.14;
+const DEPTH_BAR_ALPHA: f32 = 0.44;
+const BEST_ROW_ALPHA: f32 = 0.20;
+const DEPTH_BAR_EDGE_ALPHA: f32 = 0.82;
 const FOOTER_TEXT_SIZE: f32 = style::text_size::META;
 
 const COL_PADDING: f32 = 4.0;
+/// Clean outer horizontal inset so bid and ask quantities never press
+/// against the pane borders.
+const OUTER_HORIZONTAL_INSET: f32 = 4.0;
 /// Used for calculating layout with texts inside the price column
 const MONO_CHAR_ADVANCE: f32 = 0.62;
 /// Minimum padding on each side of the price text inside the price column
@@ -533,18 +537,21 @@ impl Ladder {
 
     fn column_ranges(&self, width: f32, price_px: f32) -> ColumnRanges {
         let gap = COL_PADDING;
-        let usable_width = (width - gap * 2.0).max(0.0);
-        let price_width = (width * 0.32).max(price_px).min(usable_width);
+        let left = OUTER_HORIZONTAL_INSET.min(width * 0.25);
+        let right = (width - OUTER_HORIZONTAL_INSET).max(left);
+        let inner_width = (right - left).max(0.0);
+        let usable_width = (inner_width - gap * 2.0).max(0.0);
+        let price_width = (inner_width * 0.32).max(price_px).min(usable_width);
         let side_width = ((usable_width - price_width) * 0.5).max(0.0);
 
-        let bid_end = side_width.min(width);
-        let price_start = (bid_end + gap).min(width);
-        let price_end = (price_start + price_width).min(width);
-        let ask_start = (price_end + gap).min(width);
-        let ask_end = (ask_start + side_width).min(width);
+        let bid_end = (left + side_width).min(right);
+        let price_start = (bid_end + gap).min(right);
+        let price_end = (price_start + price_width).min(right);
+        let ask_start = (price_end + gap).min(right);
+        let ask_end = (ask_start + side_width).min(right);
 
         ColumnRanges {
-            bid_order: (0.0, bid_end),
+            bid_order: (left, bid_end),
             sell: (bid_end, bid_end),
             price: (price_start, price_end),
             buy: (price_end, price_end),
@@ -623,7 +630,7 @@ impl Ladder {
         };
         draw_label(
             "Bid",
-            cols.bid_order.0 + 8.0,
+            cols.bid_order.0 + 6.0,
             Alignment::Start,
             cols.bid_order,
         );
@@ -635,7 +642,7 @@ impl Ladder {
         );
         draw_label(
             "Ask",
-            cols.ask_order.1 - 8.0,
+            cols.ask_order.1 - 6.0,
             Alignment::End,
             cols.ask_order,
         );
@@ -656,12 +663,12 @@ impl Ladder {
         frame.fill_rectangle(
             Point::new(0.0, band_top),
             Size::new(width, 1.0),
-            tokens.border_default,
+            tokens.highlight.scale_alpha(0.45),
         );
         frame.fill_rectangle(
             Point::new(0.0, band_top + SPREAD_ROW_HEIGHT - 1.0),
             Size::new(width, 1.0),
-            tokens.border_default,
+            tokens.highlight.scale_alpha(0.45),
         );
         frame.fill_text(Text {
             content: label.to_string(),
@@ -767,7 +774,17 @@ impl Ladder {
             frame.fill_rectangle(
                 Point::new(edge_x, y),
                 Size::new(1.0, ROW_HEIGHT),
-                side_color.scale_alpha(0.85),
+                side_color.scale_alpha(0.9),
+            );
+            frame.fill_rectangle(
+                Point::new(0.0, y),
+                Size::new(width, 1.0),
+                side_color.scale_alpha(0.28),
+            );
+            frame.fill_rectangle(
+                Point::new(0.0, y + ROW_HEIGHT - 1.0),
+                Size::new(width, 1.0),
+                side_color.scale_alpha(0.28),
             );
         }
 
@@ -858,7 +875,7 @@ impl Ladder {
         frame.fill_rectangle(
             Point::new(edge_x, inset_y),
             Size::new(edge_width, bar_height),
-            color.scale_alpha(0.70),
+            color.scale_alpha(DEPTH_BAR_EDGE_ALPHA),
         );
     }
 

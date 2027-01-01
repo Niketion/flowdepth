@@ -259,6 +259,7 @@ impl KlineChart {
         self.draw_candle_background_overlays(
             frame,
             palette,
+            region,
             earliest,
             latest,
             &mapping,
@@ -314,6 +315,7 @@ impl KlineChart {
         &self,
         frame: &mut canvas::Frame,
         palette: &Palette,
+        region: Rectangle,
         earliest: u64,
         latest: u64,
         mapping: &ChartMapping<X, Y>,
@@ -386,6 +388,7 @@ impl KlineChart {
                 earliest,
                 latest,
                 mapping,
+                region,
                 &self.visual_config.vwap,
                 palette,
             );
@@ -569,7 +572,7 @@ const CANDLE_BORDER_MIN_WIDTH: f32 = 0.5;
 const CANDLE_BORDER_MAX_WIDTH: f32 = 1.0;
 
 const GRID_MIN_SPACING_PX: f32 = 28.0;
-const GRID_LINE_ALPHA_DARK: f32 = 0.30;
+const GRID_LINE_ALPHA_DARK: f32 = 0.36;
 const GRID_LINE_ALPHA_LIGHT: f32 = 0.50;
 
 fn grid_step(cell_size: f32, scaling: f32, min_px: f32) -> f32 {
