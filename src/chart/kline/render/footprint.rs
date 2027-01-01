@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use super::draw_cluster_text;
 use crate::style;
 use data::chart::kline::{
@@ -14,13 +12,10 @@ use iced::widget::canvas::{self, Path, Stroke};
 use iced::{Alignment, Color, Point, Rectangle, Size};
 
 const FULL_MIN_SCREEN_WIDTH: f32 = 62.0;
-const FULL_MIN_SCREEN_HEIGHT: f32 = 11.0;
 const COMPACT_MIN_SCREEN_WIDTH: f32 = 46.0;
-const COMPACT_TARGET_BAND_HEIGHT: f32 = 13.0;
+const MIN_TEXT_SCREEN_HEIGHT: f32 = 8.0;
 const COMPACT_QTY_MAX_SCREEN_WIDTH: f32 = 68.0;
-const AGGREGATE_MIN_BAND_HEIGHT: f32 = 3.0;
 const SUMMARY_MIN_SCREEN_WIDTH: f32 = 48.0;
-const MAX_GROUP_STEPS: f32 = 4096.0;
 const TEXT_CONTRAST_MINIMUM: f32 = 4.5;
 const HAIRLINE_PIXELS: f32 = 1.0;
 const POC_OUTLINE_PIXELS: f32 = 1.5;
@@ -29,16 +24,16 @@ const POC_OUTLINE_PIXELS: f32 = 1.5;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FootprintDetailTier {
     Full,
-    CompactGrouped,
+    Compact,
     Aggregate,
 }
 
 impl FootprintDetailTier {
     fn from_screen(screen_w: f32, screen_h: f32) -> Self {
-        if screen_w >= FULL_MIN_SCREEN_WIDTH && screen_h >= FULL_MIN_SCREEN_HEIGHT {
+        if screen_w >= FULL_MIN_SCREEN_WIDTH && screen_h >= MIN_TEXT_SCREEN_HEIGHT {
             Self::Full
-        } else if screen_w >= COMPACT_MIN_SCREEN_WIDTH {
-            Self::CompactGrouped
+        } else if screen_w >= COMPACT_MIN_SCREEN_WIDTH && screen_h >= MIN_TEXT_SCREEN_HEIGHT {
+            Self::Compact
         } else {
             Self::Aggregate
         }
@@ -127,9 +122,7 @@ impl CellContentArea {
     }
 }
 
-/// One display row. When rows are grouped to stay readable on screen, this
-/// holds the summed volume of one price-aligned visual band without changing
-/// the underlying footprint trades.
+/// One display row for one exact raw price level.
 struct VisualRow {
     price: Price,
     height: f32,
@@ -142,7 +135,6 @@ struct VisualRow {
 
 #[derive(Clone, Copy)]
 struct FootprintRenderPlan {
-    group_steps: i64,
     row_height: f32,
     text_size: f32,
     show_text: bool,
@@ -157,22 +149,19 @@ impl FootprintRenderPlan {
         has_imbalance: bool,
     ) -> Self {
         let scale = scaling.max(f32::EPSILON);
-        let (screen_w, _) = layout.screen_dims(scaling);
+        let (screen_w, screen_h) = layout.screen_dims(scaling);
         let tier = layout.tier(scaling);
-        let group_steps = layout.group_steps(scaling);
-        let row_height = group_steps as f32 * layout.cell_h;
-        let row_screen_h = row_height * scale;
+        let row_height = layout.cell_h;
         let show_text = !matches!(tier, FootprintDetailTier::Aggregate);
         let compact_qty = screen_w < COMPACT_QTY_MAX_SCREEN_WIDTH;
         let half_table_screen_w =
             layout.half_table_screen_width(x_position, scaling, has_imbalance);
-        let text_px = (row_screen_h * 0.58)
-            .clamp(8.5, 11.0)
-            .min((half_table_screen_w * 0.30).clamp(8.0, 11.0));
+        let text_px = (screen_h * 0.62)
+            .clamp(7.5, 11.0)
+            .min((half_table_screen_w * 0.30).clamp(7.5, 11.0));
         let text_size = if show_text { text_px / scale } else { 0.0 };
 
         Self {
-            group_steps,
             row_height,
             text_size,
             show_text,
@@ -181,130 +170,56 @@ impl FootprintRenderPlan {
     }
 }
 
-#[derive(Default)]
-struct VisualBandAccumulator {
-    buy_qty: Qty,
-    sell_qty: Qty,
-    buy_imbalance: Option<f32>,
-    sell_imbalance: Option<f32>,
-    exact_price: Option<Price>,
-}
-
-fn merge_imbalance_alpha(target: &mut Option<f32>, alpha: Option<f32>) {
-    if let Some(alpha) = alpha {
-        *target = Some(target.map_or(alpha, |current| current.max(alpha)));
-    }
-}
-
-/// Groups raw footprint price levels into display-only bands. The grouping is
-/// deterministic, price-aligned, and volume conserving. A single-step group
-/// keeps the exact raw price and row height.
+/// Maps every raw footprint price level to exactly one display row. The
+/// configured tick step is never merged, so prices and volumes stay exact at
+/// every zoom level.
 fn build_visual_rows(
     footprint: &KlineTrades,
     step: PriceStep,
-    group_steps: i64,
     cell_height: f32,
     imbalance: Option<(usize, Option<usize>, bool)>,
 ) -> Vec<VisualRow> {
-    let group_steps = group_steps.max(1);
-    let step_units = step.units.max(1);
-    let group_units = step_units.saturating_mul(group_steps).max(1);
-    let single_step = group_steps == 1;
+    let poc_price = footprint.poc.as_ref().map(|poc| poc.price);
 
-    let mut bands: BTreeMap<i64, VisualBandAccumulator> = BTreeMap::new();
-    for (price, group) in &footprint.trades {
-        let key = price.units.div_euclid(group_units);
-        let band = bands.entry(key).or_insert_with(|| VisualBandAccumulator {
-            exact_price: single_step.then_some(*price),
-            ..VisualBandAccumulator::default()
-        });
-        band.buy_qty += group.buy_qty;
-        band.sell_qty += group.sell_qty;
-        if single_step {
-            band.exact_price = Some(*price);
-        }
-
-        if let Some((threshold, color_scale, ignore_zeros)) = imbalance {
-            let buy_alpha = ImbalanceSide::Buy.color_alpha(
-                footprint,
-                *price,
-                group.buy_qty.to_f64(),
-                step,
-                threshold,
-                color_scale,
-                ignore_zeros,
-            );
-            let sell_alpha = ImbalanceSide::Sell.color_alpha(
-                footprint,
-                *price,
-                group.sell_qty.to_f64(),
-                step,
-                threshold,
-                color_scale,
-                ignore_zeros,
-            );
-            merge_imbalance_alpha(&mut band.buy_imbalance, buy_alpha);
-            merge_imbalance_alpha(&mut band.sell_imbalance, sell_alpha);
-        }
-    }
-
-    let poc_key = footprint
-        .poc
-        .as_ref()
-        .map(|poc| poc.price.units.div_euclid(group_units));
-    let height = group_steps as f32 * cell_height;
-    let band_center_offset = group_units.saturating_sub(step_units) / 2;
-
-    bands
-        .into_iter()
-        .map(|(key, band)| {
-            let band_start = key.saturating_mul(group_units);
-            let price = if single_step {
-                band.exact_price
-                    .unwrap_or_else(|| Price::from_units(band_start))
-            } else {
-                Price::from_units(band_start.saturating_add(band_center_offset))
+    footprint
+        .trades
+        .iter()
+        .map(|(price, group)| {
+            let (buy_imbalance, sell_imbalance) = match imbalance {
+                Some((threshold, color_scale, ignore_zeros)) => (
+                    ImbalanceSide::Buy.color_alpha(
+                        footprint,
+                        *price,
+                        group.buy_qty.to_f64(),
+                        step,
+                        threshold,
+                        color_scale,
+                        ignore_zeros,
+                    ),
+                    ImbalanceSide::Sell.color_alpha(
+                        footprint,
+                        *price,
+                        group.sell_qty.to_f64(),
+                        step,
+                        threshold,
+                        color_scale,
+                        ignore_zeros,
+                    ),
+                ),
+                None => (None, None),
             };
+
             VisualRow {
-                price,
-                height,
-                buy_qty: band.buy_qty,
-                sell_qty: band.sell_qty,
-                is_poc: poc_key == Some(key),
-                buy_imbalance: band.buy_imbalance,
-                sell_imbalance: band.sell_imbalance,
+                price: *price,
+                height: cell_height,
+                buy_qty: group.buy_qty,
+                sell_qty: group.sell_qty,
+                is_poc: poc_price == Some(*price),
+                buy_imbalance,
+                sell_imbalance,
             }
         })
         .collect()
-}
-
-/// Largest cluster quantity after grouping. Grouped rows sum multiple ticks,
-/// so the ungrouped maximum can be too small and must scale up to the largest
-/// grouped row value to keep fills and bars inside their cells.
-fn effective_max_cluster_qty(
-    base_max: f64,
-    rows: &[VisualRow],
-    cluster: ClusterKind,
-    group_steps: i64,
-) -> f64 {
-    if group_steps <= 1 {
-        return base_max;
-    }
-
-    let grouped_max = rows
-        .iter()
-        .map(|row| {
-            let buy = row.buy_qty.to_f64();
-            let sell = row.sell_qty.to_f64();
-            match cluster {
-                ClusterKind::Table | ClusterKind::BidAsk => buy.max(sell),
-                ClusterKind::VolumeProfile => buy + sell,
-                ClusterKind::DeltaProfile => (buy - sell).abs(),
-            }
-        })
-        .fold(0.0_f64, f64::max);
-
-    base_max.max(grouped_max)
 }
 
 /// Shared style and geometry for one footprint cluster cell.
@@ -772,9 +687,7 @@ pub(super) fn draw_clusters(
     region: Rectangle,
 ) {
     let plan = FootprintRenderPlan::new(layout, scaling, x_position, imbalance.is_some());
-    let rows = build_visual_rows(footprint, step, plan.group_steps, layout.cell_h, imbalance);
-    let max_cluster_qty =
-        effective_max_cluster_qty(max_cluster_qty, &rows, layout.cluster, plan.group_steps);
+    let rows = build_visual_rows(footprint, step, layout.cell_h, imbalance);
     let text_color = layout.pal.background.weakest.text;
     let area = CellContentArea::new(x_position, layout);
     let cell = ClusterCellContext {
@@ -934,14 +847,24 @@ fn draw_poc_outline(
     }
 
     let scale = scaling.max(f32::EPSILON);
-    let outline = (POC_OUTLINE_PIXELS / scale).min(row_height);
+    let outline = POC_OUTLINE_PIXELS / scale;
+    let mark_height = row_height.max(outline);
+    let mark_top = row_top - (mark_height - row_height) / 2.0;
     let color = palette.warning.base.color.scale_alpha(0.85);
-    frame.fill_rectangle(Point::new(left, row_top), Size::new(width, outline), color);
-    frame.fill_rectangle(
-        Point::new(left, row_top + row_height - outline),
-        Size::new(width, outline),
-        color,
-    );
+    if outline * 2.0 >= mark_height {
+        frame.fill_rectangle(
+            Point::new(left, mark_top),
+            Size::new(width, mark_height),
+            color,
+        );
+    } else {
+        frame.fill_rectangle(Point::new(left, mark_top), Size::new(width, outline), color);
+        frame.fill_rectangle(
+            Point::new(left, mark_top + mark_height - outline),
+            Size::new(width, outline),
+            color,
+        );
+    }
 }
 
 pub(super) fn draw_all_npocs(
@@ -1153,25 +1076,6 @@ impl FootprintCellLayout<'_> {
     fn tier(&self, scaling: f32) -> FootprintDetailTier {
         let (screen_w, screen_h) = self.screen_dims(scaling);
         FootprintDetailTier::from_screen(screen_w, screen_h)
-    }
-
-    fn group_steps(&self, scaling: f32) -> i64 {
-        let (_, screen_h) = self.screen_dims(scaling);
-        let screen_h = screen_h.max(f32::EPSILON);
-        let steps = match self.tier(scaling) {
-            FootprintDetailTier::Full => 1.0,
-            FootprintDetailTier::CompactGrouped => {
-                if screen_h < FULL_MIN_SCREEN_HEIGHT {
-                    (COMPACT_TARGET_BAND_HEIGHT / screen_h).ceil().max(1.0)
-                } else {
-                    1.0
-                }
-            }
-            FootprintDetailTier::Aggregate => {
-                (AGGREGATE_MIN_BAND_HEIGHT / screen_h).ceil().max(1.0)
-            }
-        };
-        steps.min(MAX_GROUP_STEPS) as i64
     }
 
     fn half_table_screen_width(&self, x_position: f32, scaling: f32, has_imbalance: bool) -> f32 {
@@ -1630,9 +1534,9 @@ impl ImbalanceSide {
 mod tests {
     use super::{
         FOOTPRINT_CELL_MAX_ALPHA, FOOTPRINT_CELL_MIN_ALPHA, FootprintCellLayout,
-        FootprintDetailTier, FootprintRenderPlan, FootprintSummaryLayout, ImbalanceSide, VisualRow,
-        build_visual_rows, effective_max_cluster_qty, footprint_bar_alpha, footprint_cell_alpha,
-        format_footprint_delta, format_footprint_qty, should_draw_summary,
+        FootprintDetailTier, FootprintRenderPlan, FootprintSummaryLayout, ImbalanceSide,
+        build_visual_rows, footprint_bar_alpha, footprint_cell_alpha, format_footprint_delta,
+        format_footprint_qty, should_draw_summary,
     };
     use crate::chart::kline::render::ContentGaps;
     use data::chart::kline::{ClusterKind, GroupedTrades, KlineTrades, NPoc, PointOfControl};
@@ -1680,75 +1584,80 @@ mod tests {
         let (tier, plan) = plan_at(80.0, 24.0, 1.0);
         assert_eq!(tier, FootprintDetailTier::Full);
         assert!(plan.show_text);
-        assert_eq!(plan.group_steps, 1);
-        assert!(plan.text_size * 1.0 >= 8.0);
+        assert_eq!(plan.row_height, 24.0);
+        let text_px = plan.text_size * 1.0;
+        assert!((7.5..=11.0).contains(&text_px));
 
-        let (tier, _) = plan_at(62.0, 11.0, 1.0);
+        let (tier, plan) = plan_at(62.0, 8.0, 1.0);
         assert_eq!(tier, FootprintDetailTier::Full);
-        let (tier, _) = plan_at(61.9, 11.0, 1.0);
-        assert_eq!(tier, FootprintDetailTier::CompactGrouped);
-        let (tier, _) = plan_at(62.0, 10.9, 1.0);
-        assert_eq!(tier, FootprintDetailTier::CompactGrouped);
-        let (tier, _) = plan_at(46.0, 10.0, 1.0);
-        assert_eq!(tier, FootprintDetailTier::CompactGrouped);
-        let (tier, _) = plan_at(45.9, 10.0, 1.0);
+        assert!(plan.show_text);
+        let (tier, plan) = plan_at(61.9, 8.0, 1.0);
+        assert_eq!(tier, FootprintDetailTier::Compact);
+        assert!(plan.show_text);
+        assert!(plan.compact_qty);
+        let (tier, plan) = plan_at(62.0, 7.9, 1.0);
         assert_eq!(tier, FootprintDetailTier::Aggregate);
+        assert!(!plan.show_text);
+        let (tier, plan) = plan_at(46.0, 8.0, 1.0);
+        assert_eq!(tier, FootprintDetailTier::Compact);
+        assert!(plan.show_text);
+        assert!(plan.compact_qty);
+        let (tier, plan) = plan_at(45.9, 8.0, 1.0);
+        assert_eq!(tier, FootprintDetailTier::Aggregate);
+        assert!(!plan.show_text);
+
+        // Full-width numbers stay uncompacted only past the wide threshold.
+        let (tier, plan) = plan_at(68.0, 24.0, 1.0);
+        assert_eq!(tier, FootprintDetailTier::Full);
+        assert!(!plan.compact_qty);
+        let (_, plan) = plan_at(67.9, 24.0, 1.0);
+        assert!(plan.compact_qty);
 
         // Zooming out crosses tier boundaries based on screen pixels.
         let (tier, plan) = plan_at(80.0, 24.0, 0.8);
         assert_eq!(tier, FootprintDetailTier::Full);
         assert!(plan.show_text);
         let (tier, plan) = plan_at(80.0, 24.0, 0.75);
-        assert_eq!(tier, FootprintDetailTier::CompactGrouped);
+        assert_eq!(tier, FootprintDetailTier::Compact);
         assert!(plan.show_text);
         assert!(plan.compact_qty);
-        assert_eq!(plan.group_steps, 1);
         let (tier, plan) = plan_at(80.0, 24.0, 0.5);
         assert_eq!(tier, FootprintDetailTier::Aggregate);
         assert!(!plan.show_text);
-        assert!(plan.row_height * 0.5 >= 3.0);
 
-        // Short cells group rows to a readable band height.
+        // Short cells never merge rows and hide text below eight pixels.
         let (tier, plan) = plan_at(80.0, 5.0, 1.0);
-        assert_eq!(tier, FootprintDetailTier::CompactGrouped);
-        assert!(plan.show_text);
-        assert_eq!(plan.group_steps, 3);
-        assert!(plan.row_height * 1.0 >= 13.0);
-        assert!(plan.text_size * 1.0 >= 8.0);
-        assert!(plan.text_size * 1.0 <= 11.0);
-
-        let (tier, plan) = plan_at(80.0, 5.0, 2.0);
-        assert_eq!(tier, FootprintDetailTier::CompactGrouped);
-        assert_eq!(plan.group_steps, 2);
-        assert!(plan.text_size * 2.0 >= 8.0);
-        assert!(plan.text_size * 2.0 <= 11.0);
-
-        // Aggregate bands stay at least three screen pixels tall.
-        let (tier, plan) = plan_at(80.0, 1.0, 0.5);
         assert_eq!(tier, FootprintDetailTier::Aggregate);
         assert!(!plan.show_text);
-        assert!(plan.row_height * 0.5 >= 3.0);
+        assert_eq!(plan.row_height, 5.0);
+        let (tier, plan) = plan_at(80.0, 5.0, 2.0);
+        assert_eq!(tier, FootprintDetailTier::Full);
+        assert!(plan.show_text);
+        assert_eq!(plan.row_height, 5.0);
+        let screen_text = plan.text_size * 2.0;
+        assert!((7.5..=11.0).contains(&screen_text));
 
-        // Text stays legible in every compact configuration.
-        for cell_w in [80.0_f32, 100.0, 160.0] {
-            for cell_h in [2.0_f32, 5.0, 10.0] {
+        // Text stays legible in every textured configuration.
+        for cell_w in [46.0_f32, 62.0, 80.0, 100.0, 160.0] {
+            for cell_h in [2.0_f32, 4.0, 8.0, 24.0] {
                 for scaling in [0.5_f32, 0.8, 1.0, 2.0] {
                     let (tier, plan) = plan_at(cell_w, cell_h, scaling);
                     if plan.show_text {
+                        assert_ne!(tier, FootprintDetailTier::Aggregate);
                         let screen_text = plan.text_size * scaling;
-                        assert!(screen_text >= 8.0 - f32::EPSILON);
+                        assert!(screen_text >= 7.5 - f32::EPSILON);
                         assert!(screen_text <= 11.0 + f32::EPSILON);
+                    } else {
+                        assert_eq!(tier, FootprintDetailTier::Aggregate);
                     }
-                    if tier == FootprintDetailTier::Aggregate {
-                        assert!(!plan.show_text);
-                    }
+                    assert_eq!(plan.row_height, cell_h);
                 }
             }
         }
     }
 
     #[test]
-    fn visual_row_grouping_conserves_volume_and_preserves_poc() {
+    fn raw_price_levels_are_preserved_one_to_one_at_every_zoom() {
         let step = PriceStep { units: 100 };
         let mut trades = KlineTrades::new();
         let raw = [
@@ -1770,128 +1679,44 @@ mod tests {
             status: NPoc::None,
         });
 
-        let raw_buy = trades
-            .trades
-            .values()
-            .fold(Qty::ZERO, |acc, group| acc + group.buy_qty);
-        let raw_sell = trades
-            .trades
-            .values()
-            .fold(Qty::ZERO, |acc, group| acc + group.sell_qty);
+        let palette = Theme::Dark.palette();
+        for scaling in [0.25_f32, 0.5, 0.9, 1.0, 1.5, 2.5] {
+            for (cell_w, cell_h) in [(40.0_f32, 3.0_f32), (60.0, 6.0), (80.0, 24.0)] {
+                let layout = test_layout(palette, cell_w, cell_h, ClusterKind::Table, scaling);
+                let plan = FootprintRenderPlan::new(&layout, scaling, 0.0, true);
+                let rows =
+                    build_visual_rows(&trades, step, plan.row_height, Some((20, None, false)));
+                assert_eq!(rows.len(), raw.len());
+                assert!(rows.iter().all(|row| row.height == cell_h));
 
-        let rows = build_visual_rows(&trades, step, 3, 4.0, Some((20, None, false)));
-        assert_eq!(rows.len(), 3);
-        assert_eq!(rows[0].price, Price::from_units(1000));
-        assert_eq!(rows[1].price, Price::from_units(1300));
-        assert_eq!(rows[2].price, Price::from_units(1600));
-        assert!(rows.iter().all(|row| row.height == 12.0));
+                for (price, group) in &trades.trades {
+                    let row = rows
+                        .iter()
+                        .find(|row| row.price == *price)
+                        .expect("raw price level must be rendered");
+                    assert_eq!(row.buy_qty, group.buy_qty);
+                    assert_eq!(row.sell_qty, group.sell_qty);
+                    assert_eq!(row.is_poc, *price == Price::from_units(1300));
+                }
+                assert_eq!(rows.iter().filter(|row| row.is_poc).count(), 1);
 
-        let grouped_buy = rows.iter().fold(Qty::ZERO, |acc, row| acc + row.buy_qty);
-        let grouped_sell = rows.iter().fold(Qty::ZERO, |acc, row| acc + row.sell_qty);
-        assert_eq!(grouped_buy, raw_buy);
-        assert_eq!(grouped_sell, raw_sell);
-        assert_eq!(rows[1].buy_qty, Qty::from_f64(6.0));
-        assert_eq!(rows[1].sell_qty, Qty::from_f64(13.0));
-
-        assert_eq!(rows.iter().filter(|row| row.is_poc).count(), 1);
-        assert!(rows[1].is_poc);
-        assert!(rows[0].buy_imbalance.is_some());
-        assert!(rows[1].sell_imbalance.is_some());
-
-        // Grouping with a single step preserves exact raw prices and heights.
-        let ungrouped = build_visual_rows(&trades, step, 1, 4.0, None);
-        assert_eq!(ungrouped.len(), 6);
-        assert!(ungrouped.iter().all(|row| row.height == 4.0));
-        assert!(
-            ungrouped
-                .iter()
-                .any(|row| row.is_poc && row.price == Price::from_units(1300))
-        );
-        assert_eq!(ungrouped.iter().filter(|row| row.is_poc).count(), 1);
-        let ungrouped_buy = ungrouped
-            .iter()
-            .fold(Qty::ZERO, |acc, row| acc + row.buy_qty);
-        let ungrouped_sell = ungrouped
-            .iter()
-            .fold(Qty::ZERO, |acc, row| acc + row.sell_qty);
-        assert_eq!(ungrouped_buy, raw_buy);
-        assert_eq!(ungrouped_sell, raw_sell);
-    }
-
-    #[test]
-    fn grouped_rows_scale_effective_max_cluster_qty() {
-        let rows = vec![
-            VisualRow {
-                price: Price::from_units(1000),
-                height: 12.0,
-                buy_qty: Qty::from_f64(60.0),
-                sell_qty: Qty::from_f64(20.0),
-                is_poc: false,
-                buy_imbalance: None,
-                sell_imbalance: None,
-            },
-            VisualRow {
-                price: Price::from_units(1300),
-                height: 12.0,
-                buy_qty: Qty::from_f64(10.0),
-                sell_qty: Qty::from_f64(30.0),
-                is_poc: false,
-                buy_imbalance: None,
-                sell_imbalance: None,
-            },
-        ];
-        let base_max = 25.0;
-
-        for cluster in [
-            ClusterKind::Table,
-            ClusterKind::BidAsk,
-            ClusterKind::VolumeProfile,
-            ClusterKind::DeltaProfile,
-        ] {
-            assert_eq!(
-                effective_max_cluster_qty(base_max, &rows, cluster, 1),
-                base_max
-            );
-        }
-
-        assert_eq!(
-            effective_max_cluster_qty(base_max, &rows, ClusterKind::Table, 3),
-            60.0
-        );
-        assert_eq!(
-            effective_max_cluster_qty(base_max, &rows, ClusterKind::BidAsk, 3),
-            60.0
-        );
-        assert_eq!(
-            effective_max_cluster_qty(base_max, &rows, ClusterKind::VolumeProfile, 3),
-            80.0
-        );
-        assert_eq!(
-            effective_max_cluster_qty(base_max, &rows, ClusterKind::DeltaProfile, 3),
-            40.0
-        );
-
-        for cluster in [
-            ClusterKind::Table,
-            ClusterKind::BidAsk,
-            ClusterKind::VolumeProfile,
-            ClusterKind::DeltaProfile,
-        ] {
-            let effective = effective_max_cluster_qty(base_max, &rows, cluster, 3);
-            assert!(effective > base_max);
-            for row in &rows {
-                let intensity = match cluster {
-                    ClusterKind::Table | ClusterKind::BidAsk => {
-                        row.buy_qty.to_f64().max(row.sell_qty.to_f64())
-                    }
-                    ClusterKind::VolumeProfile => row.buy_qty.to_f64() + row.sell_qty.to_f64(),
-                    ClusterKind::DeltaProfile => {
-                        (row.buy_qty.to_f64() - row.sell_qty.to_f64()).abs()
-                    }
-                };
-                assert!((intensity / effective) <= 1.0);
+                let total_buy = rows.iter().fold(Qty::ZERO, |acc, row| acc + row.buy_qty);
+                let total_sell = rows.iter().fold(Qty::ZERO, |acc, row| acc + row.sell_qty);
+                assert_eq!(total_buy, Qty::from_f64(20.0));
+                assert_eq!(total_sell, Qty::from_f64(14.0));
             }
         }
+
+        // Imbalance flags stay attached to the exact raw level.
+        let rows = build_visual_rows(&trades, step, 4.0, Some((20, None, false)));
+        let row_at = |units: i64| {
+            rows.iter()
+                .find(|row| row.price == Price::from_units(units))
+                .expect("raw price level must be rendered")
+        };
+        assert!(row_at(1000).buy_imbalance.is_some());
+        assert!(row_at(1300).sell_imbalance.is_some());
+        assert!(row_at(1400).buy_imbalance.is_none());
     }
 
     #[test]
