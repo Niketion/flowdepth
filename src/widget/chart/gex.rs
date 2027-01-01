@@ -11,6 +11,53 @@ use iced::{
         tooltip,
     },
 };
+use std::sync::OnceLock;
+
+static ZOOM_IN_SVG: OnceLock<svg::Handle> = OnceLock::new();
+static ZOOM_OUT_SVG: OnceLock<svg::Handle> = OnceLock::new();
+static INTRINSIC_PRESSURE_GAUGE_SVG: OnceLock<svg::Handle> = OnceLock::new();
+static GAMMA_VEGA_GAUGE_SVG: OnceLock<svg::Handle> = OnceLock::new();
+static OI_PROXY_AGREEMENT_GAUGE_SVG: OnceLock<svg::Handle> = OnceLock::new();
+static LIQUIDITY_IMPACT_GAUGE_SVG: OnceLock<svg::Handle> = OnceLock::new();
+
+#[derive(Clone, Copy)]
+struct SvgAsset {
+    cache: &'static OnceLock<svg::Handle>,
+    bytes: &'static [u8],
+}
+
+impl SvgAsset {
+    fn handle(self) -> svg::Handle {
+        self.cache
+            .get_or_init(|| svg::Handle::from_memory(self.bytes))
+            .clone()
+    }
+}
+
+const ZOOM_IN_ASSET: SvgAsset = SvgAsset {
+    cache: &ZOOM_IN_SVG,
+    bytes: include_bytes!("../../../assets/ui/zoom-in.svg"),
+};
+const ZOOM_OUT_ASSET: SvgAsset = SvgAsset {
+    cache: &ZOOM_OUT_SVG,
+    bytes: include_bytes!("../../../assets/ui/zoom-out.svg"),
+};
+const INTRINSIC_PRESSURE_GAUGE_ASSET: SvgAsset = SvgAsset {
+    cache: &INTRINSIC_PRESSURE_GAUGE_SVG,
+    bytes: include_bytes!("../../../assets/gex/intrinsic-pressure-gauge.svg"),
+};
+const GAMMA_VEGA_GAUGE_ASSET: SvgAsset = SvgAsset {
+    cache: &GAMMA_VEGA_GAUGE_SVG,
+    bytes: include_bytes!("../../../assets/gex/gamma-vega-gauge.svg"),
+};
+const OI_PROXY_AGREEMENT_GAUGE_ASSET: SvgAsset = SvgAsset {
+    cache: &OI_PROXY_AGREEMENT_GAUGE_SVG,
+    bytes: include_bytes!("../../../assets/gex/oi-proxy-agreement-gauge.svg"),
+};
+const LIQUIDITY_IMPACT_GAUGE_ASSET: SvgAsset = SvgAsset {
+    cache: &LIQUIDITY_IMPACT_GAUGE_SVG,
+    bytes: include_bytes!("../../../assets/gex/liquidity-impact-gauge.svg"),
+};
 
 pub fn view(chart: &gex::GexChart) -> Element<'_, gex::Message> {
     responsive(move |size| view_sized(chart, size)).into()
@@ -97,6 +144,7 @@ fn view_sized(chart: &gex::GexChart, size: Size) -> Element<'_, gex::Message> {
         strikes: visible,
         density,
         config: chart.config(),
+        cache: chart.profile_cache(),
     })
     .width(Length::Fill)
     .height(Length::Fill);
@@ -155,9 +203,9 @@ impl Semantic {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 struct GaugeVisual {
-    asset: &'static [u8],
+    asset: SvgAsset,
     normalized: Option<f32>,
     muted: bool,
 }
@@ -241,7 +289,7 @@ fn gauge_view<'a>(
     responsive(move |available| -> Element<'a, gex::Message> {
         let width = (height * GAUGE_ASPECT_RATIO).min(available.width);
         let fitted_height = (width / GAUGE_ASPECT_RATIO).min(height);
-        let base = svg(svg::Handle::from_memory(gauge.asset))
+        let base = svg(gauge.asset.handle())
             .width(width)
             .height(fitted_height)
             .opacity(if gauge.muted { 0.32_f32 } else { 0.88_f32 })
@@ -424,7 +472,7 @@ fn analytics_view<'a>(
         sections.push(analytics_section(
             "Intrinsic pressure",
             GaugeVisual {
-                asset: include_bytes!("../../../assets/gex/intrinsic-pressure-gauge.svg"),
+                asset: INTRINSIC_PRESSURE_GAUGE_ASSET,
                 normalized: Some(normalize_intrinsic_pressure(metrics.intrinsic_ratio)),
                 muted: false,
             },
@@ -469,7 +517,7 @@ fn analytics_view<'a>(
         sections.push(analytics_section(
             "Gamma vs Vega",
             GaugeVisual {
-                asset: include_bytes!("../../../assets/gex/gamma-vega-gauge.svg"),
+                asset: GAMMA_VEGA_GAUGE_ASSET,
                 normalized: metrics.gamma_vega_ratio.map(normalize_gamma_vega),
                 muted: metrics.gamma_vega_ratio.is_none(),
             },
@@ -774,7 +822,7 @@ fn agreement_card<'a>(
     analytics_section(
         "OI proxy agreement (30m)",
         GaugeVisual {
-            asset: include_bytes!("../../../assets/gex/oi-proxy-agreement-gauge.svg"),
+            asset: OI_PROXY_AGREEMENT_GAUGE_ASSET,
             normalized: alignment.map(|score| ((score + 1.0) * 0.5) as f32),
             muted: alignment.is_none(),
         },
@@ -839,7 +887,7 @@ fn liquidity_card<'a>(
         return analytics_section(
             "Liquidity impact",
             GaugeVisual {
-                asset: include_bytes!("../../../assets/gex/liquidity-impact-gauge.svg"),
+                asset: LIQUIDITY_IMPACT_GAUGE_ASSET,
                 normalized: chart
                     .liquidity_metrics()
                     .map(|metrics| normalize_liquidity_impact(metrics.impact_ratio)),
@@ -866,7 +914,7 @@ fn liquidity_card<'a>(
     analytics_section(
         "Liquidity impact",
         GaugeVisual {
-            asset: include_bytes!("../../../assets/gex/liquidity-impact-gauge.svg"),
+            asset: LIQUIDITY_IMPACT_GAUGE_ASSET,
             normalized: Some(normalize_liquidity_impact(metrics.impact_ratio)),
             muted: false,
         },
@@ -1042,12 +1090,12 @@ fn tool_button_style(theme: &Theme, status: button::Status) -> button::Style {
 }
 
 fn zoom_button<'a>(
-    bytes: &'static [u8],
+    asset: SvgAsset,
     label: &'static str,
     enabled: bool,
     message: gex::Message,
 ) -> Element<'a, gex::Message> {
-    let icon = svg(svg::Handle::from_memory(bytes))
+    let icon = svg(asset.handle())
         .width(13)
         .height(13)
         .opacity(if enabled { 1.0_f32 } else { 0.38_f32 })
@@ -1401,13 +1449,13 @@ fn header_view<'a>(
     let zoom_controls = || {
         row![
             zoom_button(
-                include_bytes!("../../../assets/ui/zoom-in.svg"),
+                ZOOM_IN_ASSET,
                 "Zoom in (double-click to auto fit)",
                 chart.can_zoom_in(),
                 gex::Message::ZoomIn,
             ),
             zoom_button(
-                include_bytes!("../../../assets/ui/zoom-out.svg"),
+                ZOOM_OUT_ASSET,
                 "Zoom out (double-click to auto fit)",
                 chart.can_zoom_out(),
                 gex::Message::ZoomOut,
@@ -1584,6 +1632,7 @@ struct GexProfileTable<'a> {
     strikes: &'a [GexStrike],
     density: GexLayoutDensity,
     config: &'a data::chart::gex::Config,
+    cache: &'a canvas::Cache,
 }
 
 impl canvas::Program<gex::Message> for GexProfileTable<'_> {
@@ -1608,8 +1657,6 @@ impl canvas::Program<gex::Message> for GexProfileTable<'_> {
         cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let tokens = style::UiTokens::from_theme(theme);
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        frame.fill_rectangle(Point::ORIGIN, bounds.size(), tokens.panel_bg);
         let columns = table_columns(bounds.width, self.density);
         let metrics = table_metrics(bounds.height, self.strikes.len());
         let max_gex = self
@@ -1651,141 +1698,147 @@ impl canvas::Program<gex::Message> for GexProfileTable<'_> {
             })
             .collect::<Vec<_>>();
         let label_stride = strike_label_stride(&metrics);
-        let table_width = bounds.width;
-        let hairline_color =
-            tokens
-                .border_subtle
-                .scale_alpha(if tokens.is_dark { 0.7 } else { 0.85 });
+        let table = self.cache.draw(renderer, bounds.size(), |frame| {
+            frame.fill_rectangle(Point::ORIGIN, bounds.size(), tokens.panel_bg);
+            let table_width = bounds.width;
+            let hairline_color =
+                tokens
+                    .border_subtle
+                    .scale_alpha(if tokens.is_dark { 0.7 } else { 0.85 });
 
-        for (index, strike) in self.strikes.iter().enumerate() {
-            let y = row_centers[index];
-            let top = y - metrics.row_height * 0.5;
-            let is_call =
-                self.config.show_call_wall && self.snapshot.call_wall == Some(strike.strike);
-            let is_put = self.config.show_put_wall && self.snapshot.put_wall == Some(strike.strike);
-            let is_spot = spot_row == Some(index);
-            let fill = if is_spot {
-                Some(tokens.accent_subtle.scale_alpha(0.7))
-            } else if hovered == Some(index) {
-                Some(tokens.overlay_bg.scale_alpha(0.8))
-            } else if is_call {
-                Some(tokens.positive_subtle.scale_alpha(0.55))
-            } else if is_put {
-                Some(tokens.negative_subtle.scale_alpha(0.55))
-            } else {
-                None
-            };
-            if let Some(color) = fill {
-                frame.fill_rectangle(
-                    Point::new(0.0, top),
-                    Size::new(table_width, metrics.row_height),
-                    color,
-                );
+            for (index, strike) in self.strikes.iter().enumerate() {
+                let y = row_centers[index];
+                let top = y - metrics.row_height * 0.5;
+                let is_call =
+                    self.config.show_call_wall && self.snapshot.call_wall == Some(strike.strike);
+                let is_put =
+                    self.config.show_put_wall && self.snapshot.put_wall == Some(strike.strike);
+                let is_spot = spot_row == Some(index);
+                let fill = if is_spot {
+                    Some(tokens.accent_subtle.scale_alpha(0.7))
+                } else if is_call {
+                    Some(tokens.positive_subtle.scale_alpha(0.55))
+                } else if is_put {
+                    Some(tokens.negative_subtle.scale_alpha(0.55))
+                } else {
+                    None
+                };
+                if let Some(color) = fill {
+                    frame.fill_rectangle(
+                        Point::new(0.0, top),
+                        Size::new(table_width, metrics.row_height),
+                        color,
+                    );
+                }
+                if is_spot {
+                    frame.fill_rectangle(
+                        Point::new(0.0, top),
+                        Size::new(2.0, metrics.row_height),
+                        tokens.accent,
+                    );
+                }
+                let hairline_y = top + metrics.row_height;
+                if index > 0 && hairline_y < bounds.height && metrics.row_height >= 4.0 {
+                    frame.fill_rectangle(
+                        Point::new(0.0, hairline_y.floor()),
+                        Size::new(table_width, 1.0),
+                        hairline_color,
+                    );
+                }
             }
-            if is_spot {
-                frame.fill_rectangle(
-                    Point::new(0.0, top),
-                    Size::new(2.0, metrics.row_height),
-                    tokens.accent,
-                );
-            }
-            if hovered == Some(index) {
-                frame.fill_rectangle(
-                    Point::new(0.0, top),
-                    Size::new(table_width, 1.0),
-                    tokens.border_strong,
-                );
-                frame.fill_rectangle(
-                    Point::new(0.0, top + metrics.row_height - 1.0),
-                    Size::new(table_width, 1.0),
-                    tokens.border_strong,
-                );
-            }
-            let hairline_y = top + metrics.row_height;
-            if index > 0 && hairline_y < bounds.height && metrics.row_height >= 4.0 {
-                frame.fill_rectangle(
-                    Point::new(0.0, hairline_y.floor()),
-                    Size::new(table_width, 1.0),
-                    hairline_color,
-                );
-            }
-        }
 
-        for (index, strike) in self.strikes.iter().enumerate() {
-            let y = row_centers[index];
-            let is_near_key_row = (index > 0 && key_rows[index - 1])
-                || (index + 1 < key_rows.len() && key_rows[index + 1]);
-            let draw_text = strike_row_draws_text(
-                index,
-                key_rows[index],
-                is_near_key_row,
-                label_stride,
-                metrics.row_height,
+            for (index, strike) in self.strikes.iter().enumerate() {
+                let y = row_centers[index];
+                let is_near_key_row = (index > 0 && key_rows[index - 1])
+                    || (index + 1 < key_rows.len() && key_rows[index + 1]);
+                let draw_text = strike_row_draws_text(
+                    index,
+                    key_rows[index],
+                    is_near_key_row,
+                    label_stride,
+                    metrics.row_height,
+                );
+                draw_strike_row(
+                    frame,
+                    &columns,
+                    strike,
+                    y,
+                    &metrics,
+                    max_gex,
+                    key_rows[index],
+                    draw_text,
+                    self.snapshot.model == GexSignModel::AbsoluteGamma,
+                    &tokens,
+                );
+            }
+            let (zero_start, zero_end) = zero_line_points(&columns, &metrics);
+            frame.stroke(
+                &canvas::Path::line(zero_start, zero_end),
+                canvas::Stroke::default()
+                    .with_color(tokens.border_default)
+                    .with_width(1.0),
             );
-            draw_strike_row(
-                &mut frame,
+            draw_references(
+                frame,
                 &columns,
-                strike,
-                y,
-                &metrics,
-                max_gex,
-                key_rows[index],
-                draw_text,
-                self.snapshot.model == GexSignModel::AbsoluteGamma,
+                self.strikes,
+                &row_centers,
+                self.config
+                    .show_call_wall
+                    .then_some(self.snapshot.call_wall)
+                    .flatten(),
+                self.config
+                    .show_put_wall
+                    .then_some(self.snapshot.put_wall)
+                    .flatten(),
+                self.config
+                    .show_current_price
+                    .then_some(self.snapshot.source_spot),
+                self.config
+                    .show_gamma_flip
+                    .then_some(self.snapshot.gamma_flip)
+                    .flatten(),
+                metrics.table_bottom,
                 &tokens,
             );
-        }
-        let (zero_start, zero_end) = zero_line_points(&columns, &metrics);
-        frame.stroke(
-            &canvas::Path::line(zero_start, zero_end),
-            canvas::Stroke::default()
-                .with_color(tokens.border_default)
-                .with_width(1.0),
-        );
-        draw_references(
-            &mut frame,
-            &columns,
-            self.strikes,
-            &row_centers,
-            self.config
-                .show_call_wall
-                .then_some(self.snapshot.call_wall)
-                .flatten(),
-            self.config
-                .show_put_wall
-                .then_some(self.snapshot.put_wall)
-                .flatten(),
-            self.config
-                .show_current_price
-                .then_some(self.snapshot.source_spot),
-            self.config
-                .show_gamma_flip
-                .then_some(self.snapshot.gamma_flip)
-                .flatten(),
-            metrics.table_bottom,
-            &tokens,
-        );
-        let axis_height = (bounds.height - metrics.table_bottom).max(0.0);
-        if axis_height >= 8.0 {
-            frame.fill_rectangle(
-                Point::new(0.0, metrics.table_bottom),
-                Size::new(bounds.width, 1.0),
-                tokens.border_subtle,
+            let axis_height = (bounds.height - metrics.table_bottom).max(0.0);
+            if axis_height >= 8.0 {
+                frame.fill_rectangle(
+                    Point::new(0.0, metrics.table_bottom),
+                    Size::new(bounds.width, 1.0),
+                    tokens.border_subtle,
+                );
+            }
+            draw_axis_scale(
+                frame,
+                &columns,
+                metrics.table_bottom,
+                bounds.height,
+                max_gex,
+                &tokens,
             );
-        }
-        draw_axis_scale(
-            &mut frame,
-            &columns,
-            metrics.table_bottom,
-            bounds.height,
-            max_gex,
-            &tokens,
-        );
-        let table = frame.into_geometry();
+        });
         if let (Some(index), Some(point)) = (hovered, cursor.position_in(bounds)) {
-            // Keep the hover card in its own geometry so its background and
-            // text are composited after every table label and reference band.
+            // Keep the hover row highlight and tooltip card in their own
+            // geometry so they composite after every cached table label.
             let mut overlay = canvas::Frame::new(renderer, bounds.size());
+            let y = row_centers[index];
+            let top = y - metrics.row_height * 0.5;
+            overlay.fill_rectangle(
+                Point::new(0.0, top),
+                Size::new(bounds.width, metrics.row_height),
+                tokens.overlay_bg.scale_alpha(0.35),
+            );
+            overlay.fill_rectangle(
+                Point::new(0.0, top),
+                Size::new(bounds.width, 1.0),
+                tokens.border_strong,
+            );
+            overlay.fill_rectangle(
+                Point::new(0.0, top + metrics.row_height - 1.0),
+                Size::new(bounds.width, 1.0),
+                tokens.border_strong,
+            );
             draw_hover(
                 &mut overlay,
                 bounds.size(),

@@ -55,6 +55,7 @@ pub struct GexDataCoordinator {
     derive: DeriveState,
     subscribers: FxHashMap<OptionsChainKey, usize>,
     next_revision: u64,
+    state_revision: u64,
     cache_path: PathBuf,
     persist_heatmap: bool,
     owner_id: u64,
@@ -84,6 +85,7 @@ impl GexDataCoordinator {
             derive: DeriveState::default(),
             subscribers: FxHashMap::default(),
             next_revision: 1,
+            state_revision: 1,
             cache_path,
             persist_heatmap,
             owner_id,
@@ -117,6 +119,14 @@ impl GexDataCoordinator {
 
     pub fn persistence_epoch(&self) -> u64 {
         self.persistence_epoch
+    }
+
+    pub fn state_revision(&self) -> u64 {
+        self.state_revision
+    }
+
+    fn bump_state_revision(&mut self) {
+        self.state_revision = self.state_revision.saturating_add(1);
     }
 
     #[cfg(test)]
@@ -169,26 +179,34 @@ impl GexDataCoordinator {
                 _ => {}
             }
         }
-        for (&key, &count) in &next {
-            if count > 0 && self.subscribers.get(&key).copied().unwrap_or(0) == 0 {
-                self.chain.mark_force_refresh(key);
-                self.proxy.mark_force_refresh(key.underlying);
-                let persist_heatmap = self.persist_heatmap;
-                let epoch = self.persistence_epoch;
-                self.derive.ensure_loaded(
-                    key.underlying,
-                    UnixMs::now(),
-                    persist_heatmap,
-                    epoch,
-                    &mut self.pending_cache_loads,
-                );
-                self.derive.mark_force_instruments(key.underlying);
-                self.derive.mark_force_trades(key.underlying);
-            }
-        }
-        self.quantwheel
+        let subscribers_changed = self.subscribers != next;
+        let quantwheel_changed = self
+            .quantwheel
             .set_subscribers(quantwheel_subscribers, quantwheel_expiry_filters);
-        self.subscribers = next;
+        if !subscribers_changed && !quantwheel_changed {
+            return;
+        }
+        if subscribers_changed {
+            for (&key, &count) in &next {
+                if count > 0 && self.subscribers.get(&key).copied().unwrap_or(0) == 0 {
+                    self.chain.mark_force_refresh(key);
+                    self.proxy.mark_force_refresh(key.underlying);
+                    let persist_heatmap = self.persist_heatmap;
+                    let epoch = self.persistence_epoch;
+                    self.derive.ensure_loaded(
+                        key.underlying,
+                        UnixMs::now(),
+                        persist_heatmap,
+                        epoch,
+                        &mut self.pending_cache_loads,
+                    );
+                    self.derive.mark_force_instruments(key.underlying);
+                    self.derive.mark_force_trades(key.underlying);
+                }
+            }
+            self.subscribers = next;
+        }
+        self.bump_state_revision();
     }
 
     #[cfg(test)]
@@ -212,6 +230,7 @@ impl GexDataCoordinator {
         self.chain.reset_exhausted_loads();
         self.proxy.reset_exhausted_loads();
         self.derive.reset_exhausted_loads();
+        self.bump_state_revision();
     }
 
     pub fn due_quantwheel_fetches(
@@ -241,6 +260,7 @@ impl GexDataCoordinator {
             now,
             &mut self.next_revision,
         );
+        self.bump_state_revision();
     }
 
     pub fn complete_quantwheel_fetch(
@@ -254,6 +274,7 @@ impl GexDataCoordinator {
             self.persistence_epoch,
             &mut self.next_revision,
         );
+        self.bump_state_revision();
     }
 
     pub fn quantwheel_quota(&self) -> Option<QuantWheelQuota> {
@@ -312,6 +333,7 @@ impl GexDataCoordinator {
             self.persistence_epoch,
             self.persist_heatmap,
         );
+        self.bump_state_revision();
     }
 
     pub fn proxy_history(
@@ -388,6 +410,7 @@ impl GexDataCoordinator {
     ) {
         self.derive
             .complete_instruments(completion, now, self.persistence_epoch);
+        self.bump_state_revision();
     }
 
     pub fn complete_derive_trades(&mut self, completion: DeriveTradesFetchResult, now: UnixMs) {
@@ -396,6 +419,7 @@ impl GexDataCoordinator {
         let raw_chain = self.chain.raw_chain(completion.underlying);
         self.derive
             .complete_trades(completion, now, epoch, persist_heatmap, raw_chain);
+        self.bump_state_revision();
     }
 
     pub fn derive_flow(
@@ -445,6 +469,7 @@ impl GexDataCoordinator {
             self.save_revision = self.save_revision.saturating_add(1);
             self.persistent_dirty_since = Some(now);
         }
+        self.bump_state_revision();
     }
 
     pub fn derived(
@@ -547,6 +572,7 @@ impl GexDataCoordinator {
                 .chain
                 .complete_cache_load(key, epoch, cache_epoch, result, now),
         }
+        self.bump_state_revision();
     }
 
     pub fn freshness(&mut self, underlying: OptionsUnderlying, now: UnixMs) -> GexFreshness {
@@ -567,6 +593,7 @@ impl GexDataCoordinator {
         self.saved_revision = self.save_revision;
         self.persistent_dirty_since = None;
         self.persistent_in_flight = None;
+        self.bump_state_revision();
         PendingGexInvalidation::new(
             self.owner_id,
             self.persistence_epoch,

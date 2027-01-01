@@ -99,11 +99,27 @@ pub(super) struct DrawingState {
     pub horizontal_line_price_input: Option<String>,
     pub drawing_list_open: bool,
     pub drawing_list_position: Point,
+    pub cache: canvas::Cache,
+    #[cfg(test)]
+    cache_clears: std::cell::Cell<u64>,
     dragging_drawing_list: bool,
     drag_grab_offset: Option<Point>,
     tool_styles: Vec<(DrawingTool, DrawingStyle)>,
     next_id: u64,
     pub text_input_id: iced::widget::Id,
+}
+
+impl DrawingState {
+    pub(super) fn clear_cache(&self) {
+        self.cache.clear();
+        #[cfg(test)]
+        self.cache_clears.set(self.cache_clears.get() + 1);
+    }
+
+    #[cfg(test)]
+    pub(super) fn cache_clear_count(&self) -> u64 {
+        self.cache_clears.get()
+    }
 }
 
 impl Default for DrawingState {
@@ -123,6 +139,9 @@ impl Default for DrawingState {
             horizontal_line_price_input: None,
             drawing_list_open: false,
             drawing_list_position: Point::new(48.0, 48.0),
+            cache: canvas::Cache::default(),
+            #[cfg(test)]
+            cache_clears: std::cell::Cell::new(0),
             dragging_drawing_list: false,
             drag_grab_offset: None,
             tool_styles: [
@@ -344,6 +363,7 @@ impl KlineChart {
         self.drawings.selected = Some(id);
         self.drawings.active_tool = DrawingTool::Select;
         self.chart.cache.clear_all();
+        self.drawings.clear_cache();
     }
 
     pub fn handle_drawing(&mut self, message: &DrawingMessage) -> bool {
@@ -727,6 +747,7 @@ impl KlineChart {
             DrawingMessage::FloatingPanelDragEnded => self.stop_dragging_drawing_list(),
         }
         self.chart.cache.clear_all();
+        self.drawings.clear_cache();
         if self.has_fixed_volume_profiles() {
             self.last_tick = std::time::Instant::now() - std::time::Duration::from_secs(1);
         }
@@ -1023,27 +1044,30 @@ impl KlineChart {
         renderer: &Renderer,
         theme: &Theme,
         bounds: Rectangle,
-    ) -> Geometry {
-        let mut frame = Frame::new(renderer, bounds.size());
+    ) -> Vec<Geometry> {
         if !self.drawings.visible {
-            return frame.into_geometry();
+            return Vec::new();
         }
-        for drawing in &self.drawings.drawings {
-            if !drawing.visible {
-                continue;
+        let committed = self.drawings.cache.draw(renderer, bounds.size(), |frame| {
+            for drawing in &self.drawings.drawings {
+                if !drawing.visible {
+                    continue;
+                }
+                draw_one(
+                    self,
+                    frame,
+                    drawing,
+                    bounds,
+                    Some(drawing.id) == self.drawings.selected,
+                );
             }
-            draw_one(
-                self,
-                &mut frame,
-                drawing,
-                bounds,
-                Some(drawing.id) == self.drawings.selected,
-            );
-        }
-        if let Some(draft) = &self.drawings.draft {
-            draw_draft(self, &mut frame, draft, bounds, theme);
-        }
-        frame.into_geometry()
+        });
+        let Some(draft) = &self.drawings.draft else {
+            return vec![committed];
+        };
+        let mut frame = Frame::new(renderer, bounds.size());
+        draw_draft(self, &mut frame, draft, bounds, theme);
+        vec![committed, frame.into_geometry()]
     }
 
     pub(super) fn drawing_overlay(&self) -> Element<'_, Message> {
@@ -1406,6 +1430,7 @@ impl KlineChart {
         self.drawings.drawings = drawings;
         self.drawings.selected = None;
         self.drawings.draft = None;
+        self.drawings.clear_cache();
     }
     pub fn set_favorite_drawing_tools(&mut self, favorites: &[DrawingTool]) {
         self.drawings.favorite_tools = sanitize_favorite_drawing_tools(favorites.to_vec());

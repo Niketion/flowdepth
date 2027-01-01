@@ -570,6 +570,10 @@ impl Flowsurface {
                 quantwheel_gex_client,
                 derive_options_client,
                 gex_monitor_client,
+                last_synced_gex_revision: None,
+                last_synced_gex_layout: None,
+                last_periodic_gex_sync: None,
+                last_submitted_consumers: Vec::new(),
             },
             modals: app::state::ModalState {
                 command_palette: modal::command_palette::CommandPalette::default(),

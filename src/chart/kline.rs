@@ -571,6 +571,7 @@ impl KlineChart {
         }
         self.gex_snapshot = snapshot;
         self.chart.cache.clear_all();
+        self.drawings.clear_cache();
     }
 
     pub fn set_gex_overlay_data(
@@ -620,6 +621,7 @@ impl KlineChart {
         self.derive_flow = derive_flow;
         self.derive_freshness = derive_freshness;
         self.chart.cache.clear_all();
+        self.drawings.clear_cache();
     }
 
     pub fn volume_bubble_qty_scale(&self) -> VolumeBubbleQtyScale {
@@ -696,6 +698,7 @@ impl KlineChart {
         self.visual_config = visual_config;
         let config = self.visual_config;
         self.chart.cache.clear_all();
+        self.drawings.clear_cache();
         self.indicators
             .values_mut()
             .filter_map(Option::as_mut)
@@ -1005,6 +1008,7 @@ impl KlineChart {
         }
 
         chart.cache.clear_all();
+        self.drawings.clear_cache();
         for indi in self.indicators.values_mut().filter_map(Option::as_mut) {
             indi.clear_all_caches();
         }
@@ -1638,6 +1642,23 @@ mod tests {
             .map(|group| group.total_qty())
             .fold(Qty::ZERO, |total, qty| total + qty);
         assert_eq!(total_qty.to_f64(), 10.0);
+    }
+
+    #[test]
+    fn drawing_cache_is_invalidated_on_drawing_and_view_changes() {
+        let mut chart = empty_candlestick_chart(&[], None);
+        let baseline = chart.drawings.cache_clear_count();
+        chart.handle_drawing(&crate::chart::DrawingMessage::ToggleDrawingsVisibility);
+        assert!(chart.drawings.cache_clear_count() > baseline);
+        let after_drawing = chart.drawings.cache_clear_count();
+        chart.invalidate(None);
+        assert!(chart.drawings.cache_clear_count() > after_drawing);
+        let after_invalidate = chart.drawings.cache_clear_count();
+        chart.set_visual_config(Config::default());
+        assert!(chart.drawings.cache_clear_count() > after_invalidate);
+        let after_config = chart.drawings.cache_clear_count();
+        chart.set_drawings(Vec::new());
+        assert!(chart.drawings.cache_clear_count() > after_config);
     }
 
     #[test]

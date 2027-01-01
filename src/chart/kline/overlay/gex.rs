@@ -11,7 +11,7 @@ use exchange::options::gex_monitor::GexProxyHistoryPoint;
 use exchange::unit::Price;
 use iced::theme::Palette;
 use iced::widget::canvas::{self, Path, Stroke};
-use iced::{Alignment, Color, Font, Point, Size, Theme, Vector};
+use iced::{Alignment, Color, Font, Point, Size, Vector};
 use std::cell::RefCell;
 use std::sync::Arc;
 
@@ -116,27 +116,6 @@ const GEX_TOOLTIP_BODY_SIZE: f32 = 11.0;
 const GEX_TOOLTIP_MARGIN: f32 = 6.0;
 const GEX_TOOLTIP_CURSOR_GAP: f32 = 14.0;
 
-fn ui_tokens_from_palette(palette: &Palette) -> UiTokens {
-    let seed = iced::theme::palette::Seed {
-        background: palette.background.base.color,
-        text: palette.background.base.text,
-        primary: palette.primary.base.color,
-        success: palette.success.base.color,
-        warning: palette.warning.base.color,
-        danger: palette.danger.base.color,
-    };
-    let obsidian_theme = Theme::Custom(data::config::theme::default_theme().into());
-    let obsidian_palette = obsidian_theme.palette();
-    let name = if palette == obsidian_palette {
-        "FlowDepth Obsidian"
-    } else {
-        "Palette"
-    };
-    UiTokens::from_theme(&Theme::Custom(
-        iced::theme::Custom::with_fn(name, seed, |_| *palette).into(),
-    ))
-}
-
 fn draw_gex_text(
     frame: &mut canvas::Frame,
     text: &str,
@@ -194,7 +173,7 @@ fn gex_tooltip_origin(cursor: Point, bounds: Size, width: f32, height: f32) -> P
 }
 
 fn draw_gex_tooltip(frame: &mut canvas::Frame, ctx: &GexTooltipContext<'_>, lines: &[String]) {
-    let tokens = ui_tokens_from_palette(ctx.palette);
+    let tokens = UiTokens::from_palette(ctx.palette);
     let width = gex_tooltip_width(lines, ctx.bounds.width);
     let height = GEX_TOOLTIP_PADDING_Y * 2.0 + lines.len() as f32 * GEX_TOOLTIP_LINE_HEIGHT;
     let origin = gex_tooltip_origin(ctx.cursor, ctx.bounds, width, height);
@@ -901,7 +880,7 @@ fn draw_gex_heatmap_legend<X, Y>(
         GexFreshness::Expired => Some("Expired"),
         GexFreshness::Error => Some("Error"),
     };
-    let tokens = ui_tokens_from_palette(ctx.palette);
+    let tokens = UiTokens::from_palette(ctx.palette);
     let mut indicators: Vec<(&str, Color)> = Vec::new();
     if let Some(label) = freshness_label {
         indicators.push((label, tokens.warning));

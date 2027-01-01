@@ -16,10 +16,16 @@ pub(crate) fn sync_gex_dashboard(
     workspace: &mut WorkspaceState,
     now: exchange::UnixMs,
 ) {
+    let layout = workspace
+        .layout_manager
+        .active_layout_id()
+        .map(|layout| layout.unique);
     let coordinator = &mut gex.gex_coordinator;
     for dashboard in workspace.layout_manager.iter_dashboards_mut() {
         dashboard.sync_gex(coordinator, now);
     }
+    gex.last_synced_gex_revision = Some(gex.gex_coordinator.state_revision());
+    gex.last_synced_gex_layout = layout;
 }
 
 pub(crate) fn apply_connectivity_transition(

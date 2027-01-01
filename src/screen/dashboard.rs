@@ -1268,6 +1268,7 @@ impl Dashboard {
                 if let pane::Content::News(news) = &mut state.content {
                     news.config.workspace_asset = Some(data::news::normalize_asset(&symbol));
                     news.config.market_source = MarketSource::Workspace;
+                    news.refresh_feed_requests_cache();
                 }
             }
             let streams_changed = self.sync_pane_stream_index(main_window, window, target_pane);
@@ -1468,6 +1469,7 @@ impl Dashboard {
                 if let pane::Content::News(news) = &mut state.content {
                     let (symbol, _) = target.ticker.display_symbol_and_type();
                     news.config.workspace_asset = Some(data::news::normalize_asset(&symbol));
+                    news.refresh_feed_requests_cache();
                 }
                 state.status = pane::Status::Ready;
                 Vec::new()
@@ -1924,7 +1926,7 @@ impl Dashboard {
         let mut pending_trade_fetches = Vec::new();
 
         let mut streams_changed = false;
-        let favorite_drawing_tools = self.favorite_drawing_tools.clone();
+        let favorite_drawing_tools = self.favorite_drawing_tools.as_slice();
         let mut tick_state = |state: &mut pane::State| match state.tick(now) {
             Some(pane::Action::Chart(action)) => match action {
                 chart::Action::ErrorOccurred(err) => {
@@ -1955,12 +1957,12 @@ impl Dashboard {
             Some(pane::Action::ResolveContent) => match state.stream_pair_kind() {
                 Some(StreamPairKind::MultiSource(tickers)) => {
                     state.set_content_and_streams(tickers, state.content.kind());
-                    state.sync_favorite_drawing_tools(&favorite_drawing_tools);
+                    state.sync_favorite_drawing_tools(favorite_drawing_tools);
                     streams_changed = true;
                 }
                 Some(StreamPairKind::SingleSource(ticker)) => {
                     state.set_content_and_streams(vec![ticker], state.content.kind());
-                    state.sync_favorite_drawing_tools(&favorite_drawing_tools);
+                    state.sync_favorite_drawing_tools(favorite_drawing_tools);
                     streams_changed = true;
                 }
                 None => {}

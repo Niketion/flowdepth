@@ -5,6 +5,7 @@ use exchange::{TickerInfo, UnixMs, orderflow::OrderFlowEvent, unit::PriceStep};
 use rustc_hash::FxHashMap;
 
 const RELEASE_GRACE_MS: u64 = 5_000;
+const COLLECT_GARBAGE_INTERVAL_MS: u64 = 500;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DetectorKey {
@@ -21,6 +22,7 @@ struct SharedDetector {
 #[derive(Default)]
 pub struct IcebergDetectorRegistry {
     detectors: FxHashMap<DetectorKey, SharedDetector>,
+    last_collect_garbage: Option<UnixMs>,
 }
 
 impl IcebergDetectorRegistry {
@@ -94,6 +96,13 @@ impl IcebergDetectorRegistry {
     }
 
     pub fn collect_garbage(&mut self, now: UnixMs) {
+        if self
+            .last_collect_garbage
+            .is_some_and(|last| now.saturating_diff(last) < COLLECT_GARBAGE_INTERVAL_MS)
+        {
+            return;
+        }
+        self.last_collect_garbage = Some(now);
         self.detectors.retain(|key, shared| {
             let keep = shared.consumers > 0
                 || shared
@@ -170,6 +179,23 @@ mod tests {
 
         registry.sync_requirements(Vec::new(), UnixMs::new(7_000));
         assert!(!registry.has_active_detectors());
+    }
+
+    #[test]
+    fn collect_garbage_is_throttled_to_the_gc_interval() {
+        let mut registry = IcebergDetectorRegistry::default();
+        let config = IcebergDetectorConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        registry.sync_requirements(vec![(key(), config)], UnixMs::new(1_000));
+        registry.sync_requirements(Vec::new(), UnixMs::new(1_000));
+        registry.collect_garbage(UnixMs::new(5_600));
+        assert_eq!(registry.detector_count(), 1);
+        registry.collect_garbage(UnixMs::new(6_000));
+        assert_eq!(registry.detector_count(), 1);
+        registry.collect_garbage(UnixMs::new(6_100));
+        assert_eq!(registry.detector_count(), 0);
     }
 
     #[test]

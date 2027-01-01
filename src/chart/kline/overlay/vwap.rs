@@ -7,34 +7,13 @@ use exchange::UnixMs;
 use exchange::unit::Price;
 use iced::theme::Palette;
 use iced::widget::canvas::{self, Path, Stroke};
-use iced::{Alignment, Color, Point, Size, Theme};
+use iced::{Alignment, Color, Point, Size};
 
 const VWAP_LABEL: &str = "VWAP";
 const VWAP_LABEL_SIZE: f32 = 7.0;
 const VWAP_LABEL_PAD_X: f32 = 4.0;
 const VWAP_LABEL_PAD_Y: f32 = 2.5;
 const VWAP_LABEL_LINE_GAP: f32 = 4.0;
-
-fn ui_tokens_from_palette(palette: &Palette) -> UiTokens {
-    let seed = iced::theme::palette::Seed {
-        background: palette.background.base.color,
-        text: palette.background.base.text,
-        primary: palette.primary.base.color,
-        success: palette.success.base.color,
-        warning: palette.warning.base.color,
-        danger: palette.danger.base.color,
-    };
-    let obsidian_theme = Theme::Custom(data::config::theme::default_theme().into());
-    let obsidian_palette = obsidian_theme.palette();
-    let name = if palette == obsidian_palette {
-        "FlowDepth Obsidian"
-    } else {
-        "Palette"
-    };
-    UiTokens::from_theme(&Theme::Custom(
-        iced::theme::Custom::with_fn(name, seed, |_| *palette).into(),
-    ))
-}
 
 fn vwap_label_pill(anchor: Point) -> (Point, Size) {
     let text_width = VWAP_LABEL.chars().count() as f32 * VWAP_LABEL_SIZE * 0.66;
@@ -124,7 +103,7 @@ pub(crate) fn draw_vwap_overlay<X, Y>(
     Y: Fn(Price) -> f32 + Copy,
 {
     let sessions = build_vwap_sessions(data_source, earliest, latest, config);
-    let tokens = ui_tokens_from_palette(palette);
+    let tokens = UiTokens::from_palette(palette);
     let vwap_color = palette.warning.strong.color.scale_alpha(0.96);
     let band_color = palette.secondary.strong.color.scale_alpha(0.62);
     for points in sessions {

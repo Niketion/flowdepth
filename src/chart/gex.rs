@@ -63,6 +63,7 @@ pub struct GexChart {
     last_liquidity_recalculation: Option<Instant>,
     logged_depth_state: Option<LiquidityDepthState>,
     quantwheel_quota: Option<exchange::options::quantwheel::QuantWheelQuota>,
+    profile_cache: iced::widget::canvas::Cache,
 }
 
 impl GexChart {
@@ -90,6 +91,7 @@ impl GexChart {
             last_liquidity_recalculation: None,
             logged_depth_state: None,
             quantwheel_quota: None,
+            profile_cache: iced::widget::canvas::Cache::default(),
         }
     }
 
@@ -108,6 +110,7 @@ impl GexChart {
             self.last_depth = None;
             self.last_liquidity_recalculation = None;
             self.quantwheel_quota = None;
+            self.profile_cache.clear();
             self.auto_fit();
         }
     }
@@ -124,9 +127,17 @@ impl GexChart {
         {
             return;
         }
+        let snapshot_changed = match (&self.snapshot, &snapshot) {
+            (Some(current), Some(next)) => !Arc::ptr_eq(current, next),
+            (None, None) => false,
+            _ => true,
+        };
         self.snapshot = snapshot;
         self.freshness = freshness;
         self.error = error;
+        if snapshot_changed {
+            self.profile_cache.clear();
+        }
         if self.liquidity_metrics.is_none() {
             self.recalculate_liquidity_at(Instant::now());
         }
@@ -190,6 +201,7 @@ impl GexChart {
             self.last_liquidity_recalculation = None;
             self.recalculate_liquidity_at(Instant::now());
         }
+        self.profile_cache.clear();
         self.last_tick = Instant::now();
     }
 
@@ -211,6 +223,7 @@ impl GexChart {
         self.last_depth = None;
         self.last_liquidity_recalculation = None;
         self.log_depth_state_transition();
+        self.profile_cache.clear();
         self.last_tick = Instant::now();
     }
 
@@ -301,6 +314,14 @@ impl GexChart {
         self.last_tick
     }
 
+    pub fn clear_cache(&self) {
+        self.profile_cache.clear();
+    }
+
+    pub(crate) fn profile_cache(&self) -> &iced::widget::canvas::Cache {
+        &self.profile_cache
+    }
+
     pub fn update(&mut self, message: Message) -> Action {
         match message {
             Message::ZoomIn if self.can_zoom_in() => {
@@ -345,6 +366,7 @@ impl GexChart {
             Message::SelectLiquidityReference => {}
         }
         self.clamp_center_offset();
+        self.profile_cache.clear();
         self.last_tick = Instant::now();
         Action::ViewChanged
     }

@@ -23,6 +23,14 @@ use iced::{
     },
 };
 
+static BRAND_MARK_SVG_HANDLE: std::sync::OnceLock<svg::Handle> = std::sync::OnceLock::new();
+
+fn brand_mark_handle() -> svg::Handle {
+    BRAND_MARK_SVG_HANDLE
+        .get_or_init(|| svg::Handle::from_memory(BRAND_MARK_SVG))
+        .clone()
+}
+
 const BRAND_MARK_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18" fill="none"><path d="M1.5 9.2C3.1 9.2 3.7 4.6 5.4 4.6C7.1 4.6 7.8 12.4 9.5 12.4C11.2 12.4 11.9 6.2 13.6 6.2C15 6.2 15.7 9.2 16.5 9.2" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round"/><path d="M1.5 14.1C3.1 14.1 4.1 11.7 5.8 11.7C7.5 11.7 8.1 15.1 9.8 15.1C11.5 15.1 12.2 12.6 13.9 12.6C15.1 12.6 15.8 14.1 16.5 14.1" stroke="#ffffff" stroke-width="1.4" stroke-linecap="round" opacity="0.55"/></svg>"##;
 
 /// Borrowed state needed to render the global header for the main window.
@@ -343,7 +351,7 @@ pub fn header_view<'a>(ctx: HeaderContext<'a>) -> Element<'a, crate::Message> {
     } = ctx;
     let _ = active_pane_title;
 
-    let brand_mark = svg(svg::Handle::from_memory(BRAND_MARK_SVG))
+    let brand_mark = svg(brand_mark_handle())
         .width(20.0)
         .height(20.0)
         .style(|theme: &Theme, _| svg::Style {

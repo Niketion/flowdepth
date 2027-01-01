@@ -49,9 +49,9 @@ impl canvas::Program<Message> for KlineChart {
         let klines = self.draw_kline_geometry(renderer, bounds, palette);
         let crosshair =
             self.draw_crosshair_geometry(interaction, renderer, theme, bounds, cursor, palette);
-        let drawings = self.draw_drawings(renderer, theme, bounds);
-
-        vec![klines, crosshair, drawings]
+        let mut geometries = vec![klines, crosshair];
+        geometries.extend(self.draw_drawings(renderer, theme, bounds));
+        geometries
     }
 
     fn mouse_interaction(

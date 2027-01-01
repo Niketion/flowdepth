@@ -180,7 +180,12 @@ impl State {
             Content::ShaderHeatmap { chart, .. } => chart
                 .as_mut()
                 .and_then(|c| c.invalidate(Some(now)).map(Action::Chart)),
-            Content::Gex { .. } => None,
+            Content::Gex { chart, .. } => {
+                if let Some(chart) = chart {
+                    chart.clear_cache();
+                }
+                None
+            }
         }
     }
 
@@ -282,6 +287,7 @@ impl State {
         self.settings.market_source = source;
         if let Content::News(news) = &mut self.content {
             news.config.market_source = source;
+            news.refresh_feed_requests_cache();
         }
     }
 

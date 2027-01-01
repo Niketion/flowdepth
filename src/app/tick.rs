@@ -43,7 +43,7 @@ pub(crate) fn handle(
         now,
     );
 
-    sync_gex(gex, workspace);
+    sync_gex(gex, workspace, now);
 
     let startup_task = startup_task(
         window_state,
@@ -102,9 +102,11 @@ fn run_maintenance(
     modals: &ModalState,
     now: Instant,
 ) {
-    market
-        .iceberg_detectors
-        .collect_garbage(exchange::UnixMs::now());
+    if market.iceberg_detectors.has_active_detectors() {
+        market
+            .iceberg_detectors
+            .collect_garbage(exchange::UnixMs::now());
+    }
     if DEBUG_WINDOW_DIAGNOSTICS {
         static LAST_TICK_LOG: std::sync::Mutex<Option<std::time::Instant>> =
             std::sync::Mutex::new(None);
@@ -149,14 +151,36 @@ fn connectivity_task(
     apply_connectivity_transition(transition, market, gex, workspace, main_window_id)
 }
 
-fn sync_gex(gex: &mut GexServices, workspace: &mut WorkspaceState) {
+fn sync_gex(gex: &mut GexServices, workspace: &mut WorkspaceState, now: Instant) {
     let consumers = workspace
         .layout_manager
         .iter_dashboards()
         .flat_map(Dashboard::gex_consumers)
         .collect::<Vec<_>>();
-    gex.gex_coordinator.set_consumers(consumers);
+    if consumers != gex.last_submitted_consumers {
+        gex.gex_coordinator.set_consumers(consumers.clone());
+        gex.last_submitted_consumers = consumers;
+    }
+    let revision = gex.gex_coordinator.state_revision();
+    let active_layout = workspace
+        .layout_manager
+        .active_layout_id()
+        .map(|layout| layout.unique);
+    let periodic_due = gex
+        .last_periodic_gex_sync
+        .is_none_or(|last| now.saturating_duration_since(last) >= Duration::from_secs(1));
+    let should_sync = gex.last_synced_gex_revision != Some(revision)
+        || gex.last_synced_gex_layout != active_layout
+        || periodic_due;
+    if !should_sync {
+        return;
+    }
     sync_gex_dashboard(gex, workspace, exchange::UnixMs::now());
+    gex.last_synced_gex_revision = Some(gex.gex_coordinator.state_revision());
+    gex.last_synced_gex_layout = active_layout;
+    if periodic_due {
+        gex.last_periodic_gex_sync = Some(now);
+    }
 }
 
 fn startup_dependencies_ready(

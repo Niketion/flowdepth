@@ -4,6 +4,7 @@ use data::config::theme::{
     contrast_ratio, darken, hex_to_color, lighten, mix_color,
 };
 use iced::{Color, Theme};
+use std::sync::OnceLock;
 
 pub mod spacing {
     pub const XXS: f32 = 2.0;
@@ -137,13 +138,27 @@ pub struct UiTokens {
     pub is_dark: bool,
 }
 
+fn obsidian_palette() -> &'static iced::theme::Palette {
+    static PALETTE: OnceLock<iced::theme::Palette> = OnceLock::new();
+    PALETTE.get_or_init(|| *Theme::Custom(data::config::theme::default_theme().into()).palette())
+}
+
 impl UiTokens {
+    pub fn from_palette(palette: &iced::theme::Palette) -> Self {
+        if palette == obsidian_palette() {
+            return Self::obsidian();
+        }
+        Self::from_palette_values(palette)
+    }
+
     pub fn from_theme(theme: &Theme) -> Self {
         if is_obsidian_theme(theme) {
             return Self::obsidian();
         }
+        Self::from_palette(theme.palette())
+    }
 
-        let palette = theme.palette();
+    fn from_palette_values(palette: &iced::theme::Palette) -> Self {
         let is_dark = palette.is_dark;
         let base_bg = palette.background.base.color;
         let base_text = palette.background.base.text;
@@ -446,6 +461,28 @@ mod tests {
         );
         assert_eq!(tokens.divider, tokens.border_subtle);
         assert_eq!(tokens.disabled_bg, tokens.app_bg);
+    }
+
+    #[test]
+    fn from_palette_matches_from_theme_for_all_predefined_themes() {
+        let themes = data::config::theme::predefined_themes();
+        assert_eq!(themes.len(), 24);
+        for theme in &themes {
+            let palette = theme.palette();
+            assert_eq!(
+                UiTokens::from_palette(palette),
+                UiTokens::from_theme(theme),
+                "{theme}"
+            );
+        }
+        assert_eq!(
+            UiTokens::from_palette(classic_theme().palette()),
+            UiTokens::from_theme(&classic_theme())
+        );
+        assert_eq!(
+            UiTokens::from_palette(custom_theme().palette()),
+            UiTokens::from_theme(&custom_theme())
+        );
     }
 
     #[test]

@@ -8,7 +8,11 @@ use std::sync::Arc;
 use crate::PendingDock;
 use crate::{
     Message, StartupLoading, StartupMainWindowTarget, StartupWarning,
-    connector::{client::DataSources, gex::GexDataCoordinator, iceberg::IcebergDetectorRegistry},
+    connector::{
+        client::DataSources,
+        gex::{GexConsumer, GexDataCoordinator},
+        iceberg::IcebergDetectorRegistry,
+    },
     debug_terminal,
     market_service::MarketConnectivity,
     modal::{self, LayoutManager, audio::AudioStream, network_editor::NetworkEditor},
@@ -64,6 +68,10 @@ pub(crate) struct GexServices {
     pub(crate) quantwheel_gex_client: Option<exchange::options::quantwheel::QuantWheelGexClient>,
     pub(crate) derive_options_client: Option<exchange::options::derive::DeriveOptionsClient>,
     pub(crate) gex_monitor_client: Option<exchange::options::gex_monitor::GexMonitorClient>,
+    pub(crate) last_synced_gex_revision: Option<u64>,
+    pub(crate) last_synced_gex_layout: Option<uuid::Uuid>,
+    pub(crate) last_periodic_gex_sync: Option<std::time::Instant>,
+    pub(crate) last_submitted_consumers: Vec<GexConsumer>,
 }
 
 pub(crate) struct ModalState {

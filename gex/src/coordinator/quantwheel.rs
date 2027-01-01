@@ -63,7 +63,10 @@ impl QuantWheelState {
         &mut self,
         subscribers: FxHashMap<OptionsUnderlying, usize>,
         expiry_filters: FxHashMap<OptionsUnderlying, GexExpiryFilter>,
-    ) {
+    ) -> bool {
+        if self.subscribers == subscribers && self.expiry_filters == expiry_filters {
+            return false;
+        }
         for (&underlying, &count) in &subscribers {
             let next_filter = expiry_filters[&underlying];
             if count > 0
@@ -75,6 +78,7 @@ impl QuantWheelState {
         }
         self.subscribers = subscribers;
         self.expiry_filters = expiry_filters;
+        true
     }
 
     pub(super) fn mark_subscribed_force_refresh(&mut self) {

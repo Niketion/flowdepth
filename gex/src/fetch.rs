@@ -43,7 +43,7 @@ pub struct GexProxyFetchCompletion {
     pub(crate) result: Result<GexProxyHistoryResponse, Arc<str>>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GexConsumer {
     pub source: GexSource,
     pub expiry_filter: GexExpiryFilter,

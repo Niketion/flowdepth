@@ -671,6 +671,7 @@ impl KlineChart {
             indicator.clear_all_caches();
         }
         self.chart.cache.clear_all();
+        self.drawings.clear_cache();
         self.last_tick = Instant::now() - std::time::Duration::from_secs(1);
     }
 

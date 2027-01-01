@@ -101,11 +101,12 @@ pub struct NewsTracker {
     reaction_state: reaction::State,
     reaction_history: HashMap<String, reaction::Snapshot>,
     feed_reactions: HashMap<reaction::Request, Result<Box<reaction::Snapshot>, String>>,
+    cached_feed_requests: Vec<reaction::Request>,
 }
 
 impl NewsTracker {
     pub fn new(config: Config) -> Self {
-        Self {
+        let mut tracker = Self {
             config,
             generation: 0,
             articles: vec![],
@@ -127,7 +128,10 @@ impl NewsTracker {
             reaction_state: reaction::State::Idle,
             reaction_history: HashMap::new(),
             feed_reactions: HashMap::new(),
-        }
+            cached_feed_requests: Vec::new(),
+        };
+        tracker.refresh_feed_requests_cache();
+        tracker
     }
 
     #[cfg(test)]
@@ -261,6 +265,7 @@ impl NewsTracker {
                 })),
             );
         }
+        self.refresh_feed_requests_cache();
     }
 
     fn merge(&mut self, articles: Vec<Article>) {
@@ -496,6 +501,7 @@ impl NewsTracker {
             }
         }
         self.clear_hidden_selection();
+        self.refresh_feed_requests_cache();
     }
 
     pub fn subscription(
@@ -558,6 +564,10 @@ impl NewsTracker {
         }
     }
 
+    pub(crate) fn refresh_feed_requests_cache(&mut self) {
+        self.cached_feed_requests = self.feed_requests();
+    }
+
     fn feed_requests(&self) -> Vec<reaction::Request> {
         let mut articles: Vec<_> = self
             .articles
@@ -580,11 +590,11 @@ impl NewsTracker {
         id: uuid::Uuid,
         proxy: Option<exchange::proxy::Proxy>,
     ) -> Subscription<Message> {
-        let requests = self.feed_requests();
+        let requests = &self.cached_feed_requests;
         if self.paused || requests.is_empty() {
             return Subscription::none();
         }
-        Subscription::run_with((id, requests, NewsNetwork(proxy)), |context| {
+        Subscription::run_with((id, requests.clone(), NewsNetwork(proxy)), |context| {
             let requests = context.1.clone();
             let network = context.2.clone();
             iced::futures::stream::unfold(0usize, move |mut index| {
@@ -2013,6 +2023,39 @@ mod tests {
         tracker.update(Message::Search("Bitcoin".into()));
         assert_eq!(tracker.feed_requests().len(), 1);
         assert_eq!(tracker.feed_requests()[0].asset, "BTC");
+    }
+
+    #[test]
+    fn cached_feed_requests_stay_identical_across_updates() {
+        let now = chrono::Utc::now().timestamp();
+        let mut tracker = NewsTracker::new(Config::default());
+        assert_eq!(tracker.cached_feed_requests, tracker.feed_requests());
+        tracker.update(Message::Fetched(Batch {
+            fetched: now,
+            sources: vec![],
+            articles: vec![
+                article("Bitcoin adoption", "https://example.com/a", now - 1000),
+                Article {
+                    assets: vec!["ETH".into()],
+                    ..article("Ethereum upgrade", "https://example.com/b", now - 1000)
+                },
+            ],
+        }));
+        assert_eq!(tracker.cached_feed_requests, tracker.feed_requests());
+        tracker.update(Message::Minimum(50));
+        assert_eq!(tracker.cached_feed_requests, tracker.feed_requests());
+        tracker.update(Message::Sort(false));
+        assert_eq!(tracker.cached_feed_requests, tracker.feed_requests());
+        tracker.update(Message::Search("Ethereum".into()));
+        assert_eq!(tracker.cached_feed_requests, tracker.feed_requests());
+        tracker.config.workspace_asset = Some("ETH".into());
+        tracker.config.market_source = data::layout::pane::MarketSource::Workspace;
+        tracker.refresh_feed_requests_cache();
+        assert_eq!(tracker.cached_feed_requests, tracker.feed_requests());
+        tracker.update(Message::Sort(true));
+        assert_eq!(tracker.cached_feed_requests, tracker.feed_requests());
+        tracker.update(Message::ResetFilters);
+        assert_eq!(tracker.cached_feed_requests, tracker.feed_requests());
     }
 
     #[test]
