@@ -303,6 +303,15 @@ jobs:
             fi
           done
 
+          (
+            cd dist
+            sha256sum \
+              flowsurface-x86_64-windows.zip \
+              flowsurface-x86_64-linux.tar.gz \
+              flowsurface-universal-macos.tar.gz > SHA256SUMS.txt
+          )
+          assets+=("dist/SHA256SUMS.txt")
+
           check_absent() {
             local kind="$1"
             local url="$2"
@@ -333,16 +342,21 @@ jobs:
           notes_file="${RUNNER_TEMP}/flowdepth-release-notes.md"
           short_sha="${RELEASE_SHA:0:7}"
           {
-            printf '# FlowDepth %s\n\n' "${RELEASE_TAG}"
+            printf '# FlowDepth %s\n\n' "${RELEASE_VERSION}"
             printf 'Official FlowDepth release `%s` from commit [`%s`](https://github.com/%s/commit/%s).\n\n' \
               "${RELEASE_VERSION}" "${short_sha}" "${GH_REPO}" "${RELEASE_SHA}"
             if [ "${RELEASE_PRERELEASE}" = "true" ]; then
-              printf '> This is a release candidate (prerelease) build. It does not replace the stable release channel.\n\n'
+              printf '> This is a release candidate (pre-release) build. It does not replace the stable release channel.\n\n'
             fi
             printf '## Assets\n\n'
             printf -- '- `flowsurface-x86_64-windows.zip` (Windows x64)\n'
             printf -- '- `flowsurface-x86_64-linux.tar.gz` (Linux x64)\n'
-            printf -- '- `flowsurface-universal-macos.tar.gz` (macOS universal)\n\n'
+            printf -- '- `flowsurface-universal-macos.tar.gz` (macOS universal)\n'
+            printf -- '- `SHA256SUMS.txt` (SHA-256 checksums)\n\n'
+            printf '## SHA-256 Checksums\n\n'
+            printf '```text\n'
+            cat dist/SHA256SUMS.txt
+            printf '```\n\n'
             printf 'The application binary remains named `flowsurface` for upstream compatibility.\n'
           } > "${notes_file}"
 
@@ -355,7 +369,7 @@ jobs:
           gh release create "${RELEASE_TAG}" \
             --repo "${GH_REPO}" \
             --target "${RELEASE_SHA}" \
-            --title "FlowDepth ${RELEASE_TAG}" \
+            --title "FlowDepth ${RELEASE_VERSION}" \
             --notes-file "${notes_file}" \
             "${release_flags[@]}" \
             "${assets[@]}"

@@ -37,6 +37,7 @@ archive_path() {
 
 package() {
   build
+  rm -rf "$ARCHIVE_DIR"
   mkdir -p "$ARCHIVE_DIR/bin"
   install -Dm755 "$BINARY" -t "$ARCHIVE_DIR/bin"
   if [ -d "assets" ]; then

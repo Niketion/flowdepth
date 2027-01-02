@@ -21,7 +21,8 @@ fi
 rustup target add "$TARGET_TRIPLE"
 cargo build --release --locked --target="$TARGET_TRIPLE"
 
-# create staging directory
+# create clean staging directory
+rm -rf target/release/win-portable
 mkdir -p target/release/win-portable
 
 # copy executable and assets (fix paths)
