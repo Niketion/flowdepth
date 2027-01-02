@@ -20,7 +20,7 @@ use iced::{
     Alignment, Element, Length, Theme, padding,
     widget::{button, column, container, responsive, row, rule, scrollable, text, text_input},
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 mod appearance;
 mod sections;
@@ -50,6 +50,7 @@ const CONTROL_HEIGHT: f32 = 30.0;
 const CONTENT_OUTER_PADDING: f32 = 56.0;
 const SECTION_CARD_PADDING: f32 = 32.0;
 const MAX_WORKSPACE_NAME_CHARS: usize = 36;
+const WORKSPACE_FEEDBACK_TTL: Duration = Duration::from_secs(4);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsCategory {
@@ -342,6 +343,12 @@ pub enum Action {
     ToggleFavorite(exchange::Ticker),
 }
 
+#[derive(Debug, Clone)]
+pub struct WorkspaceFeedback {
+    pub message: String,
+    pub started_at: Instant,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SettingsPageState {
     pub open: bool,
@@ -350,9 +357,27 @@ pub struct SettingsPageState {
     pub focused_theme_index: Option<usize>,
     pub workspaces_tab: WorkspacesTab,
     pub template_gallery: TemplateGalleryState,
+    pub update_animation_started_at: Option<Instant>,
+    pub workspace_feedback: Option<WorkspaceFeedback>,
 }
 
 impl SettingsPageState {
+    pub fn report_workspace_created(&mut self, message: impl Into<String>, now: Instant) {
+        self.workspace_feedback = Some(WorkspaceFeedback {
+            message: message.into(),
+            started_at: now,
+        });
+        self.workspaces_tab = WorkspacesTab::Saved;
+    }
+
+    pub fn prune_workspace_feedback(&mut self, now: Instant) {
+        if self.workspace_feedback.as_ref().is_some_and(|feedback| {
+            now.saturating_duration_since(feedback.started_at) >= WORKSPACE_FEEDBACK_TTL
+        }) {
+            self.workspace_feedback = None;
+        }
+    }
+
     pub fn update(&mut self, message: Message) {
         let _ = self.update_with_market_action(message, None);
     }
@@ -380,6 +405,9 @@ impl SettingsPageState {
                 self.search_query.clear();
                 self.focused_theme_index = None;
                 self.template_gallery.market_picker_open = false;
+                self.workspace_feedback = None;
+                self.update_animation_started_at =
+                    (self.category == SettingsCategory::About).then(Instant::now);
             }
             Message::OpenWorkspaces(tab) => {
                 self.open = true;
@@ -388,11 +416,15 @@ impl SettingsPageState {
                 self.search_query.clear();
                 self.focused_theme_index = None;
                 self.template_gallery.market_picker_open = false;
+                self.workspace_feedback = None;
+                self.update_animation_started_at = None;
             }
             Message::Close => {
                 self.open = false;
                 self.focused_theme_index = None;
                 self.template_gallery.market_picker_open = false;
+                self.workspace_feedback = None;
+                self.update_animation_started_at = None;
             }
             Message::SelectCategory(category) => {
                 self.open = true;
@@ -402,12 +434,16 @@ impl SettingsPageState {
                 }
                 self.focused_theme_index = None;
                 self.template_gallery.market_picker_open = false;
+                self.workspace_feedback = None;
+                self.update_animation_started_at =
+                    (category == SettingsCategory::About).then(Instant::now);
             }
             Message::SelectWorkspacesTab(tab) => {
                 self.workspaces_tab = tab;
                 if tab != WorkspacesTab::Templates {
                     self.template_gallery.market_picker_open = false;
                 }
+                self.workspace_feedback = None;
             }
             Message::SelectTemplate(template) => {
                 if template_spec(template).is_some() {

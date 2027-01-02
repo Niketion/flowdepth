@@ -395,6 +395,7 @@ pub struct UpdateState {
     pub rate_limit_reset_at: Option<chrono::DateTime<chrono::Utc>>,
     pub cached_snapshot: CachedReleaseSnapshot,
     pub in_flight: bool,
+    pub status_changed_at: Option<Instant>,
 }
 
 impl UpdateState {
@@ -421,6 +422,7 @@ impl UpdateState {
             rate_limit_reset_at: None,
             cached_snapshot: CachedReleaseSnapshot::default(),
             in_flight: false,
+            status_changed_at: None,
         }
     }
 
@@ -450,7 +452,6 @@ impl UpdateState {
         now: Instant,
         utc_now: chrono::DateTime<chrono::Utc>,
     ) -> bool {
-        let _ = now;
         if self.in_flight {
             return false;
         }
@@ -459,11 +460,13 @@ impl UpdateState {
         }
         self.in_flight = true;
         self.status = UpdateCheckStatus::Checking;
+        self.status_changed_at = Some(now);
         true
     }
 
     pub fn apply_result(&mut self, result: Result<CheckResponse, UpdateCheckError>, now: Instant) {
         self.in_flight = false;
+        self.status_changed_at = Some(now);
         match result {
             Ok(response) => {
                 self.last_checked_at = Some(response.checked_at);

@@ -114,6 +114,7 @@ pub struct State {
     pub notifications: Vec<Toast>,
     pub streams: ResolvedStream,
     pub status: Status,
+    pub ui_started_at: Instant,
     gex_liquidity_missing_logged: bool,
 }
 
@@ -130,6 +131,20 @@ impl State {
 
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn has_decorative_mascot_surface(&self) -> bool {
+        if matches!(self.content, Content::Starter) {
+            return true;
+        }
+        if self.content.initialized() {
+            return false;
+        }
+        match &self.streams {
+            ResolvedStream::Waiting { streams, .. } => !streams.is_empty(),
+            ResolvedStream::Ready(streams) => !streams.is_empty(),
+            _ => false,
+        }
     }
 
     pub fn supports_indicator_modal(&self) -> bool {
@@ -334,6 +349,7 @@ impl Default for State {
             streams: ResolvedStream::waiting(vec![]),
             notifications: vec![],
             status: Status::Ready,
+            ui_started_at: Instant::now(),
             gex_liquidity_missing_logged: false,
         }
     }

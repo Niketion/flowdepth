@@ -6,6 +6,7 @@ use crate::screen::dashboard::tickers_table::TickersTable;
 use crate::style::icons::UiIcon;
 use crate::style::{self, UiTokens};
 use crate::widget::column_drag::{self, DragEvent};
+use crate::widget::mascot::{self, NeriState};
 use crate::widget::workspace_preview;
 
 use iced::widget::{
@@ -667,6 +668,7 @@ impl LayoutManager {
         if filtered.is_empty() {
             return container(
                 column![
+                    mascot::neri::<Message>(NeriState::Searching, 64.0),
                     text("No matching workspaces")
                         .font(style::UI_FONT_MEDIUM)
                         .size(style::text_size::BODY)
@@ -684,7 +686,7 @@ impl LayoutManager {
                 .align_x(Alignment::Center),
             )
             .width(Length::Fill)
-            .height(Length::Fixed(96.0))
+            .height(Length::Fixed(148.0))
             .align_x(Alignment::Center)
             .align_y(Alignment::Center)
             .into();

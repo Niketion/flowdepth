@@ -159,6 +159,17 @@ impl Dashboard {
         self.workspace_market
     }
 
+    pub(crate) fn has_decorative_mascot_surface(&self) -> bool {
+        self.panes
+            .iter()
+            .any(|(_, pane)| pane.has_decorative_mascot_surface())
+            || self.popout.values().any(|(panes, _)| {
+                panes
+                    .iter()
+                    .any(|(_, pane)| pane.has_decorative_mascot_surface())
+            })
+    }
+
     /// Lightweight structural preview of the main pane grid for workspace
     /// switchers, galleries, and layout duplication.
     pub fn layout_preview(&self) -> crate::widget::workspace_preview::PreviewNode {

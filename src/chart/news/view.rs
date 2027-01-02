@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use super::visual::{self, Icon as NewsIcon};
 use super::{Message, NewsTracker, event_key, reaction};
 use crate::style;
+use crate::widget::mascot::{self, NeriState};
 use crate::widget::pick_list;
 use data::news::{Article, effective_assets, evidence};
 use iced::{
@@ -362,6 +363,23 @@ impl NewsTracker {
         .into()
     }
 
+    fn has_explicit_filters(&self) -> bool {
+        let config = &self.config;
+        !config.search.trim().is_empty()
+            || config
+                .source
+                .as_deref()
+                .is_some_and(|source| !source.trim().is_empty())
+            || config
+                .category
+                .as_deref()
+                .is_some_and(|category| !category.trim().is_empty())
+            || config.min_impact > 0
+            || !config.assets.trim().is_empty()
+            || config.lookback_hours > 0
+            || config.exclude_macro
+    }
+
     fn view_feed_table<'a>(
         &'a self,
         width: f32,
@@ -507,34 +525,57 @@ impl NewsTracker {
             tape = tape.push(divider_line(0.5));
         }
         if count == 0 {
+            let has_filters = self.has_explicit_filters();
+            let filter_zero = has_filters
+                && !(configured > 0 && healthy == 0)
+                && !(self.loading && self.fetched.is_none());
+            let idle_zero =
+                self.articles.is_empty() && !has_filters && (self.paused || self.fetched.is_none());
+            let neri_state = if filter_zero {
+                Some(NeriState::Searching)
+            } else if idle_zero {
+                Some(NeriState::Sleeping)
+            } else {
+                None
+            };
             let message = if self.loading && self.fetched.is_none() {
-                "Loading headlines..."
+                "Waiting for headlines…"
             } else if configured > 0 && healthy == 0 {
                 "Sources unavailable. Open source status or retry."
             } else if self.articles.is_empty() {
-                "No recent headlines received."
+                if self.paused {
+                    "Automatic updates are paused. No headlines received."
+                } else if self.fetched.is_none() {
+                    "Waiting for headlines…"
+                } else {
+                    "No recent headlines received."
+                }
             } else {
                 "No events match these filters."
             };
-            tape = tape.push(
-                container(
-                    column![
-                        text(message)
-                            .size(style::text_size::EMPHASIS)
-                            .style(style::secondary_text),
-                        visual::named_action(
-                            NewsIcon::Reset,
-                            "Reset filters".into(),
-                            Message::ResetFilters
-                        )
-                    ]
-                    .spacing(style::spacing::SM)
-                    .align_x(iced::Alignment::Center),
+            let mut empty_content = column![]
+                .spacing(style::spacing::SM)
+                .align_x(iced::Alignment::Center);
+            if let Some(state) = neri_state {
+                empty_content = empty_content.push(mascot::neri::<Message>(state, 84.0));
+            }
+            empty_content = empty_content
+                .push(
+                    text(message)
+                        .size(style::text_size::EMPHASIS)
+                        .style(style::secondary_text),
                 )
-                .padding(style::spacing::LG)
-                .width(Length::Fill)
-                .align_x(iced::Alignment::Center)
-                .style(card_style),
+                .push(visual::named_action(
+                    NewsIcon::Reset,
+                    "Reset filters".into(),
+                    Message::ResetFilters,
+                ));
+            tape = tape.push(
+                container(empty_content)
+                    .padding(style::spacing::LG)
+                    .width(Length::Fill)
+                    .align_x(iced::Alignment::Center)
+                    .style(card_style),
             );
         }
         let list: Element<_> = column![

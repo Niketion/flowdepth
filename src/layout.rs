@@ -448,7 +448,7 @@ pub fn import_template(bytes: &[u8]) -> Result<data::Layout, String> {
     let file: TemplateFile =
         serde_json::from_value(value).map_err(|error| format!("Template is corrupt: {error}"))?;
     if file.format != TEMPLATE_FORMAT {
-        return Err("File is not a Flowdepth dashboard template".to_string());
+        return Err("File is not a FlowDepth dashboard template".to_string());
     }
     if file.version != TEMPLATE_VERSION {
         return Err(format!(

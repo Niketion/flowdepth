@@ -172,45 +172,83 @@ impl<Message> canvas::Program<Message> for StartupBrandCanvas {
         let cyan = Color::from_rgb8(0x51, 0xD8, 0xD2).scale_alpha(shimmer);
         let tide = Color::from_rgb8(0x23, 0x8F, 0x95).scale_alpha(0.65 + 0.35 * shimmer);
 
-        let clip = Rectangle::new(Point::new(0.0, 0.0), Size::new(reveal_width, bounds.height));
-        frame.with_clip(clip, |frame| {
+        if let Some(upper) = startup_brand_wave(scale, true, reveal_width) {
             frame.stroke(
-                &startup_brand_wave(scale, true),
+                &upper,
                 canvas::Stroke::default()
                     .with_color(cyan)
                     .with_width((9.0 * 1.88 * scale).max(1.0))
                     .with_line_cap(canvas::LineCap::Round)
                     .with_line_join(canvas::LineJoin::Round),
             );
+        }
+        if let Some(lower) = startup_brand_wave(scale, false, reveal_width) {
             frame.stroke(
-                &startup_brand_wave(scale, false),
+                &lower,
                 canvas::Stroke::default()
                     .with_color(tide)
                     .with_width((6.0 * 1.88 * scale).max(1.0))
                     .with_line_cap(canvas::LineCap::Round)
                     .with_line_join(canvas::LineJoin::Round),
             );
-        });
+        }
 
         vec![frame.into_geometry()]
     }
 }
 
-fn startup_brand_wave(scale: f32, upper: bool) -> canvas::Path {
-    let point = |x: f32, y: f32| Point::new((30.0 + 1.88 * x) * scale, (45.0 + 1.88 * y) * scale);
-    canvas::Path::new(|builder| {
-        if upper {
-            builder.move_to(point(12.0, 38.0));
-            builder.bezier_curve_to(point(24.0, 38.0), point(25.0, 15.0), point(38.0, 15.0));
-            builder.bezier_curve_to(point(51.0, 15.0), point(52.0, 48.0), point(65.0, 48.0));
-            builder.bezier_curve_to(point(78.0, 48.0), point(79.0, 25.0), point(92.0, 25.0));
-        } else {
-            builder.move_to(point(12.0, 61.0));
-            builder.bezier_curve_to(point(25.0, 61.0), point(28.0, 50.0), point(39.0, 50.0));
-            builder.bezier_curve_to(point(52.0, 50.0), point(54.0, 68.0), point(66.0, 68.0));
-            builder.bezier_curve_to(point(78.0, 68.0), point(82.0, 48.0), point(92.0, 48.0));
+fn startup_brand_wave(scale: f32, upper: bool, visible_width: f32) -> Option<canvas::Path> {
+    const SEGMENTS_UPPER: [[(f32, f32); 4]; 3] = [
+        [(12.0, 38.0), (24.0, 38.0), (25.0, 15.0), (38.0, 15.0)],
+        [(38.0, 15.0), (51.0, 15.0), (52.0, 48.0), (65.0, 48.0)],
+        [(65.0, 48.0), (78.0, 48.0), (79.0, 25.0), (92.0, 25.0)],
+    ];
+    const SEGMENTS_LOWER: [[(f32, f32); 4]; 3] = [
+        [(12.0, 61.0), (25.0, 61.0), (28.0, 50.0), (39.0, 50.0)],
+        [(39.0, 50.0), (52.0, 50.0), (54.0, 68.0), (66.0, 68.0)],
+        [(66.0, 68.0), (78.0, 68.0), (82.0, 48.0), (92.0, 48.0)],
+    ];
+    let segments = if upper {
+        SEGMENTS_UPPER
+    } else {
+        SEGMENTS_LOWER
+    };
+    let mut points = Vec::with_capacity(SEGMENTS_UPPER.len() * 25);
+    for segment in segments {
+        for step in 0..=24 {
+            let t = step as f32 / 24.0;
+            let u = 1.0 - t;
+            let (x, y) = (
+                u * u * u * segment[0].0
+                    + 3.0 * u * u * t * segment[1].0
+                    + 3.0 * u * t * t * segment[2].0
+                    + t * t * t * segment[3].0,
+                u * u * u * segment[0].1
+                    + 3.0 * u * u * t * segment[1].1
+                    + 3.0 * u * t * t * segment[2].1
+                    + t * t * t * segment[3].1,
+            );
+            let point = Point::new((30.0 + 1.88 * x) * scale, (45.0 + 1.88 * y) * scale);
+            if point.x > visible_width {
+                continue;
+            }
+            let duplicate = points.last().is_some_and(|last: &Point| {
+                (last.x - point.x).abs() < 0.01 && (last.y - point.y).abs() < 0.01
+            });
+            if !duplicate {
+                points.push(point);
+            }
         }
-    })
+    }
+    if points.len() < 2 {
+        return None;
+    }
+    Some(canvas::Path::new(|builder| {
+        builder.move_to(points[0]);
+        for point in &points[1..] {
+            builder.line_to(*point);
+        }
+    }))
 }
 
 /// Pairs the canonical vector symbol with native Inter wordmark text and an

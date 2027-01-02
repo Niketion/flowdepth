@@ -4,6 +4,7 @@
 use crate::layout::Layout;
 use crate::layout::presets::WorkspacePreset;
 use crate::style::{self, UiTokens, radius, spacing, text_size};
+use crate::widget::mascot::{self, NeriState};
 use data::layout::pane::ContentKind;
 use data::sidebar;
 use exchange::{Ticker, TickerInfo};
@@ -18,7 +19,7 @@ const CARD_WIDTH: f32 = 560.0;
 const CARD_MAX_HEIGHT: f32 = 460.0;
 const CARD_CHROME_HEIGHT: f32 = 140.0;
 const ENTRY_HEIGHT: f32 = 46.0;
-const EMPTY_LIST_HEIGHT: f32 = 96.0;
+const EMPTY_LIST_HEIGHT: f32 = 136.0;
 const QUERY_MARKET_LIMIT: usize = 24;
 const EMPTY_QUERY_MARKET_LIMIT: usize = 6;
 const ADD_VIEW_SHORTCUT: &str = "Ctrl+Shift+A";
@@ -187,9 +188,14 @@ impl CommandPalette {
 
         let list_content: Element<'a, crate::Message> = if entries.is_empty() {
             container(
-                text("No matching commands or markets")
-                    .size(text_size::BODY)
-                    .style(style::muted_text),
+                column![
+                    mascot::neri::<crate::Message>(NeriState::Searching, 68.0),
+                    text("No matching commands or markets")
+                        .size(text_size::BODY)
+                        .style(style::secondary_text),
+                ]
+                .spacing(spacing::XS)
+                .align_x(Alignment::Center),
             )
             .width(Length::Fill)
             .height(Length::Fixed(list_height))

@@ -49,21 +49,6 @@ impl NeriState {
         NeriState::Repairing,
         NeriState::Celebrate,
     ];
-
-    /// Short, non-empty accessible description for the current state.
-    #[allow(dead_code)]
-    pub fn accessible_label(self) -> &'static str {
-        match self {
-            NeriState::Welcome => "Neri waving hello",
-            NeriState::Searching => "Neri searching markets",
-            NeriState::Connecting => "Neri connecting to market data",
-            NeriState::Sleeping => "Neri sleeping",
-            NeriState::Offline => "Neri offline",
-            NeriState::Updating => "Neri downloading an update",
-            NeriState::Repairing => "Neri repairing the data connection",
-            NeriState::Celebrate => "Neri celebrating",
-        }
-    }
 }
 
 /// Surface tone used to pick the readable Neri vector variant.
@@ -486,17 +471,6 @@ impl<Message> canvas::Program<Message> for AnimatedNeriCanvas {
     }
 }
 
-/// Renders Neri inside an explicit `width × height` box. The illustration
-/// keeps its `420:265` aspect ratio and is contained within the box.
-#[allow(dead_code)]
-pub fn neri_sized<'a, M: 'a>(state: NeriState, width: f32, height: f32) -> Element<'a, M> {
-    Element::new(NeriWidget {
-        state,
-        width: sanitize_extent(width),
-        height: sanitize_extent(height),
-    })
-}
-
 /// Reusable centered empty/status card content built from existing style
 /// tokens. The title and detail wrap on word boundaries.
 pub fn empty_state_card<'a, M: 'a>(
@@ -596,15 +570,11 @@ mod tests {
     }
 
     #[test]
-    fn all_states_have_labels_and_cached_valid_handles() {
+    fn all_states_have_cached_valid_handles() {
         assert_eq!(NeriState::ALL.len(), 8);
 
         for (index, state) in NeriState::ALL.into_iter().enumerate() {
             assert_eq!(state as usize, index);
-            assert!(
-                !state.accessible_label().trim().is_empty(),
-                "{state:?} must have a non-empty accessible label"
-            );
 
             for tone in [MascotTone::DarkSurface, MascotTone::LightSurface] {
                 let first = handle(state, tone);

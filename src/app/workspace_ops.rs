@@ -371,7 +371,7 @@ pub(crate) fn handle_layouts(
             return Task::perform(
                 async move {
                     let Some(file) = rfd::AsyncFileDialog::new()
-                        .add_filter("Flowdepth template", &["json"])
+                        .add_filter("FlowDepth template", &["json"])
                         .set_file_name(suggested_name)
                         .save_file()
                         .await
@@ -390,7 +390,7 @@ pub(crate) fn handle_layouts(
             return Task::perform(
                 async {
                     let Some(file) = rfd::AsyncFileDialog::new()
-                        .add_filter("Flowdepth template", &["json"])
+                        .add_filter("FlowDepth template", &["json"])
                         .pick_file()
                         .await
                     else {

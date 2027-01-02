@@ -32,8 +32,16 @@ pub(crate) fn handle(
     notifications: &Notifications,
     now: Instant,
 ) -> Task<Message> {
+    modals.settings_page.prune_workspace_feedback(now);
     run_maintenance(market, window_state, workspace, modals, now);
-    update_motion_clock(window_state, workspace, modals, notifications, now);
+    update_motion_clock(
+        window_state,
+        workspace,
+        modals,
+        notifications,
+        &market.market_connectivity,
+        now,
+    );
     let update_task = update_check_task(settings, now);
 
     let expected_streams = expected_streams(workspace);
@@ -103,8 +111,22 @@ fn update_motion_clock(
     workspace: &WorkspaceState,
     modals: &ModalState,
     notifications: &Notifications,
+    connectivity: &market_service::MarketConnectivity,
     now: Instant,
 ) {
+    let active = !workspace.effective_motion_preference().is_disabled()
+        && window_state.is_main_window_visible()
+        && decorative_surface_active(window_state, workspace, modals, notifications, connectivity);
+    window_state.advance_motion_clock(now, active);
+}
+
+fn decorative_surface_active(
+    window_state: &WindowState,
+    workspace: &WorkspaceState,
+    modals: &ModalState,
+    notifications: &Notifications,
+    connectivity: &market_service::MarketConnectivity,
+) -> bool {
     let dashboard = workspace.active_dashboard();
     let has_pane_toasts = dashboard
         .panes
@@ -114,16 +136,18 @@ fn update_motion_clock(
             .popout
             .values()
             .any(|(panes, _)| panes.iter().any(|(_, pane)| !pane.notifications.is_empty()));
-    let decorative_surface_active = window_state.startup_loading.is_active()
+    let reconnecting_overlay = connectivity.overlay_visible()
+        && connectivity.connected_count() > 0
+        && connectivity.connected_count() < connectivity.expected_count();
+    window_state.startup_loading.is_active()
         || modals.settings_page.open
         || modals.command_palette.is_open()
         || modals.market_switcher.is_open()
+        || workspace.sidebar.active_menu().is_some()
         || !notifications.toasts().is_empty()
-        || has_pane_toasts;
-    let active = !workspace.effective_motion_preference().is_disabled()
-        && window_state.is_main_window_visible()
-        && decorative_surface_active;
-    window_state.advance_motion_clock(now, active);
+        || has_pane_toasts
+        || reconnecting_overlay
+        || dashboard.has_decorative_mascot_surface()
 }
 
 fn run_maintenance(
@@ -481,4 +505,207 @@ fn chart_tick(
             layout_id: None,
             event: msg,
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        connector::ResolvedStream,
+        layout::presets::WorkspacePreset,
+        modal::{
+            LayoutManager, command_palette::CommandPalette, market_switcher::MarketSwitcher,
+            network_editor::NetworkEditor,
+        },
+        screen::dashboard::{Sidebar, tickers_table::TickersTable},
+        windowing::WindowingMode,
+    };
+    use data::layout::pane::ContentKind;
+    use exchange::{
+        Ticker, TickerInfo,
+        adapter::{AdapterHandles, Exchange, StreamKind, Venue},
+    };
+
+    fn test_window_state(now: Instant) -> WindowState {
+        let window = crate::window::Window::new(crate::window::Id::unique());
+        let mut startup_loading = crate::StartupLoading::new();
+        startup_loading.finished = true;
+        WindowState {
+            main_window: window,
+            windowing_mode: WindowingMode::SingleWindowEmbedded,
+            startup_loading,
+            startup_main_window_target: crate::StartupMainWindowTarget {
+                position: crate::window::Position::Centered,
+                size: crate::window::default_size(),
+            },
+            main_window_width: 1280.0,
+            main_window_minimized: false,
+            motion_clock: now,
+            closing_startup_window: None,
+            #[cfg(target_os = "windows")]
+            closing_main_window: false,
+        }
+    }
+
+    fn test_workspace(full_uninitialized: bool) -> WorkspaceState {
+        let client = reqwest::Client::new();
+        let handles = AdapterHandles::spawn_venues(&client, std::iter::empty::<Venue>(), None);
+        let (tickers_table, _task) = TickersTable::new(handles, data::MarketMetadata::default());
+        let mut layout_manager = LayoutManager::new();
+        if full_uninitialized {
+            let btc = TickerInfo::new(
+                Ticker::new("BTCUSDT", Exchange::BinanceLinear),
+                0.01,
+                0.001,
+                None,
+            );
+            let id = layout_manager.layouts[0].id.unique;
+            let dashboard = crate::layout::dashboard_from_data(
+                WorkspacePreset::FullWorkspace.build_dashboard(Some(btc)),
+                id,
+            )
+            .with_workspace_market(Some(btc));
+            layout_manager.get_mut(id).unwrap().dashboard = dashboard;
+        }
+        WorkspaceState {
+            layout_manager,
+            sidebar: Sidebar {
+                state: data::Sidebar::default(),
+                tickers_table,
+            },
+            save_state_enabled: false,
+            theme: data::Theme::default(),
+            favorite_drawing_tools: Vec::new(),
+            auto_save_workspaces: true,
+            restore_last_workspace: true,
+            motion_preference: None,
+            os_reduced_motion: false,
+        }
+    }
+
+    fn live_workspace() -> WorkspaceState {
+        let mut workspace = test_workspace(true);
+        let btc = TickerInfo::new(
+            Ticker::new("BTCUSDT", Exchange::BinanceLinear),
+            0.01,
+            0.001,
+            None,
+        );
+        let dashboard = workspace.active_dashboard_mut();
+        for (_, pane) in dashboard.panes.iter_mut() {
+            let streams = pane.set_content_and_streams(vec![btc], ContentKind::CandlestickChart);
+            pane.streams = ResolvedStream::Ready(streams);
+        }
+        workspace
+    }
+
+    fn test_modals() -> ModalState {
+        let network = data::Network::default();
+        ModalState {
+            command_palette: CommandPalette::default(),
+            market_switcher: MarketSwitcher::new(),
+            confirm_dialog: None,
+            startup_warning: None,
+            network_editor: NetworkEditor::new(&network),
+            debug_terminal: crate::debug_terminal::State::new(false),
+            settings_page: crate::screen::settings_page::SettingsPageState::default(),
+        }
+    }
+
+    #[test]
+    fn decorative_surface_active_tracks_only_visible_animated_surfaces() {
+        let now = Instant::now();
+        let window = test_window_state(now);
+        let modals = test_modals();
+        let notifications = Notifications::new();
+        let idle_connectivity = market_service::MarketConnectivity::new();
+
+        let live = live_workspace();
+        assert!(
+            !decorative_surface_active(&window, &live, &modals, &notifications, &idle_connectivity,),
+            "live trading panes must not advance decorative motion"
+        );
+
+        let starter = test_workspace(false);
+        assert!(decorative_surface_active(
+            &window,
+            &starter,
+            &modals,
+            &notifications,
+            &idle_connectivity,
+        ));
+
+        let connecting = test_workspace(true);
+        assert!(decorative_surface_active(
+            &window,
+            &connecting,
+            &modals,
+            &notifications,
+            &idle_connectivity,
+        ));
+
+        let mut settings_modals = test_modals();
+        settings_modals.settings_page.open = true;
+        assert!(decorative_surface_active(
+            &window,
+            &live,
+            &settings_modals,
+            &notifications,
+            &idle_connectivity,
+        ));
+
+        let mut toast_notifications = Notifications::new();
+        toast_notifications.push(crate::widget::toast::Toast::info("Saved"));
+        assert!(decorative_surface_active(
+            &window,
+            &live,
+            &modals,
+            &toast_notifications,
+            &idle_connectivity,
+        ));
+
+        let btc = TickerInfo::new(
+            Ticker::new("BTCUSDT", Exchange::BinanceLinear),
+            0.01,
+            0.001,
+            None,
+        );
+        let eth = TickerInfo::new(
+            Ticker::new("ETHUSDT", Exchange::BybitLinear),
+            0.01,
+            0.001,
+            None,
+        );
+        let streams = [
+            StreamKind::Trades { ticker_info: btc },
+            StreamKind::Trades { ticker_info: eth },
+        ];
+        let mut reconnecting = market_service::MarketConnectivity::new();
+        reconnecting.sync_expected(&streams, now);
+        reconnecting.record_connected(&streams[..1], now + Duration::from_millis(10));
+        reconnecting.tick(now + Duration::from_secs(2));
+        assert!(reconnecting.overlay_visible());
+        assert_eq!(reconnecting.connected_count(), 1);
+        assert_eq!(reconnecting.expected_count(), 2);
+        assert!(decorative_surface_active(
+            &window,
+            &live,
+            &modals,
+            &notifications,
+            &reconnecting,
+        ));
+
+        let mut offline = market_service::MarketConnectivity::new();
+        offline.sync_expected(&streams, now);
+        offline.tick(now + Duration::from_secs(2));
+        assert!(offline.overlay_visible());
+        assert_eq!(offline.connected_count(), 0);
+        assert!(!decorative_surface_active(
+            &window,
+            &live,
+            &modals,
+            &notifications,
+            &offline,
+        ));
+    }
 }

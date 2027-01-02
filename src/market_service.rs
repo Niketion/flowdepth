@@ -124,6 +124,10 @@ impl MarketConnectivity {
         self.last_reason.as_deref()
     }
 
+    pub fn incomplete_since(&self) -> Option<Instant> {
+        self.incomplete_since
+    }
+
     fn evaluate(&mut self, now: Instant) -> ConnectivityTransition {
         let complete = self.expected.is_empty() || self.expected.is_subset(&self.connected);
 

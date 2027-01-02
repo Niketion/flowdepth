@@ -4065,10 +4065,10 @@ fn visual_m14_4_render_workspace_scene(
         layout_name: spec.layout_name,
         brand_mark: crate::style::brand::mark_variant_for_theme(theme),
         active_market: spec.active_market,
-        active_pane_title: Some(if spec.focus_kind == Some(ContentKind::FootprintChart) {
-            "Footprint"
-        } else {
-            "Candlestick"
+        active_pane_title: Some(match spec.focus_kind {
+            Some(ContentKind::FootprintChart) => "Footprint",
+            Some(ContentKind::Starter) => "New View",
+            _ => "Candlestick",
         }),
         ticker_stats: stats,
         connectivity_phase: ConnectivityPhase::Online,
@@ -5349,5 +5349,528 @@ fn render_m14_5_visual_snapshots() {
         1920.0,
         1080.0,
         ContentKind::CandlestickChart,
+    );
+}
+
+fn visual_m15_starter_dashboard(ticker: TickerInfo) -> Dashboard {
+    Dashboard::empty(Uuid::new_v4()).with_workspace_market(Some(ticker))
+}
+
+fn visual_m15_render_starter(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+    stem: &str,
+) {
+    let btc = market_info("BTCUSDT");
+    let sidebar = visual_m14_4_sidebar(false, None);
+    let mut dashboard = visual_m15_starter_dashboard(btc);
+    let spec = VisualM14_4Snapshot {
+        stem,
+        logical_w: 1920.0,
+        logical_h: 1080.0,
+        physical_w: 1920,
+        physical_h: 1080,
+        scale: 1.0,
+        layout_name: "Blank Workspace",
+        active_market: Some(btc),
+        focus_kind: Some(ContentKind::Starter),
+        layout_manager: None,
+        market_switcher: None,
+    };
+    visual_m14_4_render_workspace_scene(renderer, theme, out_dir, spec, &mut dashboard, &sidebar);
+}
+
+fn visual_m15_render_settings(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+    stem: &str,
+    logical_w: f32,
+    logical_h: f32,
+    physical_w: u32,
+    physical_h: u32,
+    category: crate::screen::settings_page::SettingsCategory,
+    update_state: &crate::update::UpdateState,
+    scroll_pixels: f32,
+) {
+    let layout_manager = crate::modal::LayoutManager::new();
+    visual_render_settings_page_with(
+        renderer,
+        theme,
+        out_dir,
+        stem,
+        logical_w,
+        logical_h,
+        physical_w,
+        physical_h,
+        1.0,
+        category,
+        None,
+        &layout_manager,
+        update_state,
+        scroll_pixels,
+    );
+    visual_m14_4_persist_png(out_dir, stem, physical_w, physical_h);
+}
+
+fn visual_m15_render_empty_searches(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+    stem: &str,
+) {
+    let sidebar = visual_m14_4_sidebar(true, None);
+    let layouts: Vec<crate::layout::Layout> = Vec::new();
+    let mut palette = CommandPalette::default();
+    let palette_ctx = PaletteContext {
+        layouts: &layouts,
+        active_layout: None,
+        tickers: sidebar.tickers_info(),
+        can_toggle_maximize: false,
+        focused_is_maximized: false,
+        can_open_indicators: false,
+        debug_terminal_enabled: false,
+    };
+    let _ = palette.update(crate::modal::command_palette::Message::Toggle, &palette_ctx);
+    let _ = palette.update(
+        crate::modal::command_palette::Message::QueryChanged("zzzz-no-match".into()),
+        &palette_ctx,
+    );
+    let mut switcher = crate::modal::market_switcher::MarketSwitcher::new();
+    let _ = switcher.update(
+        crate::modal::market_switcher::Message::Toggle,
+        &sidebar.tickers_table,
+    );
+    let _ = switcher.update(
+        crate::modal::market_switcher::Message::SearchChanged("zzzz-no-match".into()),
+        &sidebar.tickers_table,
+    );
+    let palette_view = palette.view(&palette_ctx);
+    let switcher_view = switcher
+        .view(&sidebar.tickers_table, Some(market_info("BTCUSDT")))
+        .map(crate::Message::MarketSwitcher);
+    let mut element: Element<'_, crate::Message> = container(
+        iced::widget::row![palette_view, switcher_view]
+            .spacing(32)
+            .align_y(iced::Alignment::Start),
+    )
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .align_x(iced::Alignment::Center)
+    .align_y(iced::Alignment::Center)
+    .padding(48)
+    .style(|theme: &Theme| {
+        let tokens = UiTokens::from_theme(theme);
+        container::Style {
+            text_color: Some(tokens.text_primary),
+            background: Some(tokens.app_bg.into()),
+            ..Default::default()
+        }
+    })
+    .into();
+    render_visual_element(
+        renderer,
+        &mut element,
+        theme,
+        iced::Size::new(1920.0, 1080.0),
+        iced::Size::new(1920, 1080),
+        1.0,
+        out_dir,
+        stem,
+        iced::mouse::Cursor::Unavailable,
+    );
+    visual_m14_4_persist_png(out_dir, stem, 1920, 1080);
+}
+
+fn visual_m15_render_gex_offline(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+    stem: &str,
+) {
+    let btc = market_info("BTCUSDT");
+    let gex_pane = data::Pane::GexChart {
+        underlying: exchange::options::OptionsUnderlying::Btc,
+        liquidity_reference: Some(btc),
+        unsupported: true,
+        settings: Settings::default(),
+        link_group: None,
+    };
+    let chart_pane = visual_m14_4_extract_preset_pane(
+        WorkspacePreset::FullWorkspace,
+        Some(btc),
+        ContentKind::CandlestickChart,
+    );
+    let split = data::Pane::Split {
+        axis: data::layout::pane::Axis::Vertical,
+        ratio: 0.5,
+        a: Box::new(gex_pane),
+        b: Box::new(chart_pane),
+    };
+    let mut dashboard = crate::layout::dashboard_from_data(
+        data::Dashboard {
+            pane: split,
+            popout: Vec::new(),
+        },
+        Uuid::new_v4(),
+    )
+    .with_workspace_market(Some(btc));
+    visual_prime_dashboard(&mut dashboard, 1920.0, 1080.0);
+    let main_window = Window::new(window::Id::unique());
+    let focus_id = dashboard
+        .panes
+        .iter()
+        .find(|(_, pane)| pane.content.kind() == ContentKind::GexChart)
+        .map(|(id, _)| *id);
+    dashboard.focus = focus_id.map(|id| (main_window.id, id));
+    let sidebar = visual_m14_4_sidebar(false, None);
+    let now = std::time::Instant::now();
+    let motion =
+        crate::style::motion::MotionContext::new(data::MotionPreference::Standard, true, now);
+    let stats = TickerStats {
+        mark_price: Price::from_f64(50_125.25),
+        daily_price_chg: 1.85,
+        daily_volume: Qty::from_f64(2_450_000_000.0),
+    };
+    let health = dashboard.health_summary(main_window.id);
+    let header = shell::header_view(shell::HeaderContext {
+        layout_name: "GEX Workspace",
+        brand_mark: crate::style::brand::mark_variant_for_theme(theme),
+        active_market: Some(btc),
+        active_pane_title: Some("GEX"),
+        ticker_stats: Some(stats),
+        connectivity_phase: ConnectivityPhase::Offline,
+        connected_streams: 1,
+        expected_streams: 3,
+        menu_open: false,
+    });
+    let status_bar = shell::status_bar_view(shell::StatusBarContext {
+        health,
+        connectivity_phase: ConnectivityPhase::Offline,
+        connected_streams: 1,
+        expected_streams: 3,
+        offline_reason: Some("Market streams interrupted"),
+        debug_terminal_enabled: false,
+        active_venue: Some(Venue::Binance),
+        now_utc: chrono::DateTime::from_timestamp(1_735_689_600, 0),
+    });
+    let sidebar_view = sidebar
+        .view(None, false, false)
+        .map(crate::Message::Sidebar);
+    let dashboard_view = dashboard
+        .view(
+            &main_window,
+            &sidebar.tickers_table,
+            data::UserTimezone::Utc,
+            true,
+            motion,
+        )
+        .map(|event| crate::Message::Dashboard {
+            layout_id: None,
+            event,
+        });
+    let workspace_row = iced::widget::row![sidebar_view, dashboard_view]
+        .spacing(6)
+        .padding(6);
+    let base: Element<'_, crate::Message> = iced::widget::column![
+        header,
+        container(workspace_row)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .clip(true),
+        status_bar,
+    ]
+    .width(Length::Fixed(1920.0))
+    .height(Length::Fixed(1080.0))
+    .into();
+    let modal = crate::connection_lost_modal_content(
+        1,
+        3,
+        motion,
+        now - std::time::Duration::from_millis(600),
+    );
+    let mut element =
+        crate::modal::main_dialog_modal(base, modal, crate::Message::ConnectionOverlayNoop);
+    render_visual_element(
+        renderer,
+        &mut element,
+        theme,
+        iced::Size::new(1920.0, 1080.0),
+        iced::Size::new(1920, 1080),
+        1.0,
+        out_dir,
+        stem,
+        iced::mouse::Cursor::Unavailable,
+    );
+    visual_m14_4_persist_png(out_dir, stem, 1920, 1080);
+}
+
+fn visual_m15_render_startup(
+    renderer: &mut iced::Renderer,
+    theme: &Theme,
+    out_dir: &Path,
+    stem: &str,
+) {
+    let state = crate::StartupViewState {
+        progress: 0.72,
+        detail: "Connecting market streams (8/12)…".to_string(),
+    };
+    let mut element = crate::startup_loading_content(state, Some(0.75));
+    render_visual_element(
+        renderer,
+        &mut element,
+        theme,
+        iced::Size::new(1280.0, 720.0),
+        iced::Size::new(1280, 720),
+        1.0,
+        out_dir,
+        stem,
+        iced::mouse::Cursor::Unavailable,
+    );
+    visual_m14_4_persist_png(out_dir, stem, 1280, 720);
+}
+
+#[test]
+#[ignore = "requires local GPU; writes M15 visual verification screenshots"]
+fn render_m15_visual_snapshots() {
+    let out_dir = std::env::var_os("FLOWSURFACE_M15_VISUAL_OUT").map_or_else(
+        || PathBuf::from("target/m15_visual_snapshots"),
+        PathBuf::from,
+    );
+    std::fs::create_dir_all(&out_dir).expect("create M15 visual qualification output directory");
+    let runtime = tokio::runtime::Runtime::new().expect("create tokio runtime");
+    let _guard = runtime.enter();
+    let mut renderer = runtime
+        .block_on(<iced::Renderer as iced::advanced::renderer::Headless>::new(
+            iced::advanced::renderer::Settings {
+                default_text_size: iced::Pixels(12.0),
+                default_font: crate::style::UI_FONT,
+                ..Default::default()
+            },
+            Some("wgpu"),
+        ))
+        .expect("create GPU headless renderer");
+    {
+        let mut fonts = iced_wgpu::graphics::text::font_system()
+            .write()
+            .expect("font system");
+        fonts.load_font(std::borrow::Cow::Borrowed(
+            crate::style::INTER_REGULAR_BYTES,
+        ));
+        fonts.load_font(std::borrow::Cow::Borrowed(crate::style::INTER_MEDIUM_BYTES));
+        fonts.load_font(std::borrow::Cow::Borrowed(
+            crate::style::INTER_SEMIBOLD_BYTES,
+        ));
+        fonts.load_font(std::borrow::Cow::Borrowed(crate::style::AZERET_MONO_BYTES));
+        fonts.load_font(std::borrow::Cow::Borrowed(crate::style::ICONS_BYTES));
+    }
+
+    let obsidian = obsidian_theme();
+    let classic = classic_theme();
+    let light = Theme::Light;
+    let tokyonight = Theme::TokyoNight;
+    let btc = market_info("BTCUSDT");
+    let full_workspace_cases = [
+        (
+            "01_full_workspace_1920x1080_100",
+            &obsidian,
+            1920.0,
+            1080.0,
+            1920u32,
+            1080u32,
+            1.0f32,
+        ),
+        (
+            "02_full_workspace_1280x720_100",
+            &obsidian,
+            1280.0,
+            720.0,
+            1280,
+            720,
+            1.0,
+        ),
+        (
+            "03_full_workspace_2560x1440_100",
+            &obsidian,
+            2560.0,
+            1440.0,
+            2560,
+            1440,
+            1.0,
+        ),
+        (
+            "04_full_workspace_3840x2160_100",
+            &obsidian,
+            3840.0,
+            2160.0,
+            3840,
+            2160,
+            1.0,
+        ),
+        (
+            "05_full_workspace_1920x1080_125",
+            &obsidian,
+            1920.0,
+            1080.0,
+            2400,
+            1350,
+            1.25,
+        ),
+        (
+            "06_full_workspace_1920x1080_150",
+            &obsidian,
+            1920.0,
+            1080.0,
+            2880,
+            1620,
+            1.5,
+        ),
+        (
+            "07_full_workspace_classic",
+            &classic,
+            1920.0,
+            1080.0,
+            1920,
+            1080,
+            1.0,
+        ),
+        (
+            "08_full_workspace_light",
+            &light,
+            1920.0,
+            1080.0,
+            1920,
+            1080,
+            1.0,
+        ),
+        (
+            "09_full_workspace_tokyonight",
+            &tokyonight,
+            1920.0,
+            1080.0,
+            1920,
+            1080,
+            1.0,
+        ),
+    ];
+    for (stem, theme, logical_w, logical_h, physical_w, physical_h, scale) in full_workspace_cases {
+        visual_m14_4_render_selected_dashboard(
+            &mut renderer,
+            theme,
+            &out_dir,
+            stem,
+            logical_w,
+            logical_h,
+            physical_w,
+            physical_h,
+            scale,
+            btc,
+            ContentKind::CandlestickChart,
+            "Full Workspace",
+        );
+    }
+
+    let settings_update = crate::update::UpdateState::new(true, None);
+    visual_m15_render_settings(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "10_settings_appearance_obsidian_1920x1080",
+        1920.0,
+        1080.0,
+        1920,
+        1080,
+        crate::screen::settings_page::SettingsCategory::Appearance,
+        &settings_update,
+        215.0,
+    );
+    visual_m15_render_settings(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "11_settings_appearance_narrow_760x720",
+        760.0,
+        720.0,
+        760,
+        720,
+        crate::screen::settings_page::SettingsCategory::Appearance,
+        &settings_update,
+        5000.0,
+    );
+    visual_m15_render_settings(
+        &mut renderer,
+        &light,
+        &out_dir,
+        "12_settings_appearance_light_1920x1080",
+        1920.0,
+        1080.0,
+        1920,
+        1080,
+        crate::screen::settings_page::SettingsCategory::Appearance,
+        &settings_update,
+        215.0,
+    );
+
+    let mut about_update = crate::update::UpdateState::with_installed(
+        crate::update::InstalledBuild {
+            app_version: "0.8.10".to_string(),
+            git_sha: Some("9f3a1c2".to_string()),
+            git_branch: Some("main".to_string()),
+            is_release_tag: true,
+            is_official_release: true,
+        },
+        true,
+        None,
+    );
+    about_update.status =
+        crate::update::UpdateCheckStatus::Checked(crate::update::UpdateOutcome::UpdateAvailable(
+            visual_m14_3_available_update(crate::update::ReleaseAvailability::DownloadableRelease),
+        ));
+    about_update.status_changed_at = Some(std::time::Instant::now());
+    about_update.last_checked_at = chrono::DateTime::from_timestamp(1_735_689_600, 0);
+    visual_m15_render_settings(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "13_settings_about_updates_obsidian",
+        1920.0,
+        1080.0,
+        1920,
+        1080,
+        crate::screen::settings_page::SettingsCategory::About,
+        &about_update,
+        0.0,
+    );
+
+    visual_m15_render_starter(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "14_starter_workspace_obsidian",
+    );
+    visual_m15_render_starter(
+        &mut renderer,
+        &light,
+        &out_dir,
+        "15_starter_workspace_light",
+    );
+    visual_m15_render_empty_searches(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "16_empty_search_palette_and_market_picker",
+    );
+    visual_m15_render_gex_offline(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "17_gex_unavailable_and_offline_modal",
+    );
+    visual_m15_render_startup(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "18_startup_brand_reveal",
     );
 }

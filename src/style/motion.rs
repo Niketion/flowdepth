@@ -10,10 +10,6 @@ use data::MotionPreference;
 
 use crate::widget::mascot::NeriState;
 
-/// Shared timing token for hover microtransitions; hover surface styling itself
-/// is applied immediately by the existing widget styles.
-#[allow(dead_code)]
-pub const DURATION_HOVER_MS: u64 = 110;
 /// Toggle microtransition duration.
 pub const DURATION_TOGGLE_MS: u64 = 140;
 /// Dropdown and command palette entry duration.
@@ -218,12 +214,6 @@ impl UiTransition {
     /// Whether the transition is currently in progress.
     pub fn is_animating(&self, ctx: &MotionContext) -> bool {
         self.animates(ctx) && self.animation.is_animating(ctx.now)
-    }
-
-    /// Whether the target state is `true`.
-    #[allow(dead_code)]
-    pub fn target(&self) -> bool {
-        self.target
     }
 }
 

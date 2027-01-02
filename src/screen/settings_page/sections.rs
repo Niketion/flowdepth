@@ -7,7 +7,10 @@ use crate::{
     style::{self, text_size},
     update::{ReleaseAvailability, UpdateCheckStatus, UpdateOutcome},
     version,
-    widget::pick_list,
+    widget::{
+        mascot::{self, NeriState},
+        pick_list,
+    },
 };
 use data::{
     config::{MAX_SCALE, MIN_SCALE},
@@ -547,9 +550,18 @@ pub(super) fn about_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'
             }
             ReleaseAvailability::SourceTagOnly => "Source tag only · no binary release.",
         };
+        let update_started_at = ctx
+            .state
+            .update_animation_started_at
+            .or(update_state.status_changed_at)
+            .unwrap_or(ctx.motion.now);
+        let update_phase =
+            ctx.motion
+                .mascot_phase(NeriState::Updating, true, true, update_started_at);
         update_rows.push(
             container(
                 row![
+                    mascot::neri_animated::<AppMessage>(NeriState::Updating, 64.0, update_phase),
                     column![
                         text(format!("Update available: {}", info.available_version))
                             .size(text_size::BODY)

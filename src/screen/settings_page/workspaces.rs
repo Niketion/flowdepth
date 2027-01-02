@@ -7,6 +7,7 @@ use crate::{
     style::{self, UiTokens, text_size},
     widget::{
         column_drag,
+        mascot::{self, NeriState},
         workspace_preview::{self, PreviewNode},
     },
 };
@@ -149,7 +150,50 @@ pub(super) fn workspaces_sections<'a>(
     ctx: &SettingsPageContext<'a>,
     content_width: f32,
 ) -> Vec<Element<'a, AppMessage>> {
-    let mut sections = vec![workspaces_tab_bar(ctx.state.workspaces_tab)];
+    let mut sections = Vec::new();
+    if let Some(feedback) = &ctx.state.workspace_feedback {
+        let phase = ctx
+            .motion
+            .mascot_phase(NeriState::Celebrate, true, true, feedback.started_at);
+        sections.push(
+            container(
+                row![
+                    mascot::neri_animated::<AppMessage>(NeriState::Celebrate, 48.0, phase),
+                    column![
+                        text("Workspace ready")
+                            .size(text_size::BODY)
+                            .font(style::UI_FONT_SEMIBOLD)
+                            .style(style::title_text),
+                        text(&feedback.message)
+                            .size(text_size::SMALL)
+                            .style(style::secondary_text),
+                    ]
+                    .spacing(2)
+                    .width(Length::Fill),
+                ]
+                .spacing(style::spacing::SM)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding([style::spacing::SM, style::spacing::MD])
+            .style(|theme: &Theme| {
+                let tokens = UiTokens::from_theme(theme);
+                container::Style {
+                    text_color: Some(tokens.text_primary),
+                    background: Some(tokens.positive_subtle.into()),
+                    border: iced::Border {
+                        radius: style::radius::MD.into(),
+                        width: 1.0,
+                        color: tokens.positive.scale_alpha(0.55),
+                    },
+                    ..Default::default()
+                }
+            })
+            .into(),
+        );
+    }
+    sections.push(workspaces_tab_bar(ctx.state.workspaces_tab));
     match ctx.state.workspaces_tab {
         WorkspacesTab::Saved => sections.extend(saved_workspaces_sections(ctx)),
         WorkspacesTab::Templates => sections.extend(template_gallery_sections(ctx, content_width)),
@@ -507,7 +551,7 @@ fn saved_workspaces_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'
                 ),
                 setting_row(
                     "Restore last active workspace on startup",
-                    "Reopen the workspace that was active at exit. When off, Flowdepth starts with the first workspace.",
+                    "Reopen the workspace that was active at exit. When off, FlowDepth starts with the first workspace.",
                     restore_toggle,
                 ),
                 setting_row(

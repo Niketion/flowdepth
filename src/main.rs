@@ -37,12 +37,13 @@ use notify::Notifications;
 use screen::dashboard::{self, Dashboard};
 use widget::{
     confirm_dialog_container,
+    mascot::{self, NeriState},
     toast::{self, Toast},
     tooltip,
 };
 
 use iced::{
-    Alignment, Element, Length, Subscription, Task, Theme, keyboard, padding,
+    Alignment, Element, Length, Subscription, Task, keyboard, padding,
     widget::{
         button, column, container, progress_bar, row, text, tooltip::Position as TooltipPosition,
     },
@@ -205,47 +206,89 @@ struct StartupViewState {
     detail: String,
 }
 
-fn startup_fun_message() -> &'static str {
-    const MESSAGES: &[&str] = &[
-        "Oiling the gears…",
-        "Decoding market-maker intentions…",
-        "Calling Wall Street…",
-        "Teaching candles to behave…",
-        "Convincing liquidity to show up…",
-        "Counting invisible orders…",
-        "Calibrating the crystal ball…",
-        "Negotiating with the spread…",
-        "Waking up the order book…",
-        "Asking the whales to make room…",
-        "Polishing the price ladder…",
-        "Herding rogue candlesticks…",
-        "Synchronizing with New York…",
-        "Looking for the missing liquidity…",
-        "Reading tea leaves in the tape…",
-        "Turning coffee into alpha…",
-        "Checking if the trend is still your friend…",
-        "Summoning the opening bell…",
-        "Feeding the data hamsters…",
-        "Aligning bids and asks…",
-        "Looking under the spread…",
-        "Warming up the matching engine…",
-        "Making volatility feel welcome…",
-        "Asking the bears to wait outside…",
-        "Convincing bulls to take the stairs…",
-        "Counting ticks so you do not have to…",
-        "Finding support in all the right places…",
-        "Making resistance slightly less resistant…",
-        "Checking whether the candles are sentient…",
-        "Translating whale noises into charts…",
-        "Rehearsing a very convincing breakout…",
-        "Removing emotions from the order book…",
-    ];
-    let elapsed_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
+fn startup_loading_content(
+    state: StartupViewState,
+    reveal_progress: Option<f32>,
+) -> Element<'static, Message> {
+    let modal = container(
+        column![
+            style::brand::startup_brand_mark::<Message>(112.0, reveal_progress),
+            text("Starting FlowDepth")
+                .size(crate::style::text_size::TITLE)
+                .font(iced::Font {
+                    weight: iced::font::Weight::Bold,
+                    ..Default::default()
+                }),
+            text(style::brand::BRAND_TAGLINE)
+                .size(crate::style::text_size::SMALL)
+                .style(style::secondary_text),
+            progress_bar(0.0..=1.0, state.progress).girth(Length::Fixed(8.0)),
+            text(state.detail)
+                .size(crate::style::text_size::BODY)
+                .style(style::secondary_text),
+        ]
+        .width(Length::Fill)
+        .align_x(Alignment::Center)
+        .spacing(16),
+    )
+    .width(Length::Fixed(440.0))
+    .padding([28, 34])
+    .style(style::startup_modal);
 
-    MESSAGES[(elapsed_ms / 2_200) as usize % MESSAGES.len()]
+    container(modal)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_x(Alignment::Center)
+        .align_y(Alignment::Center)
+        .style(style::startup_backdrop)
+        .into()
+}
+
+fn connection_lost_modal_content(
+    connected: usize,
+    expected: usize,
+    motion: style::motion::MotionContext,
+    started_at: Instant,
+) -> Element<'static, Message> {
+    let mascot: Element<'static, Message> = if connected == 0 {
+        mascot::neri::<Message>(NeriState::Offline, 124.0)
+    } else {
+        let phase = motion.mascot_phase(NeriState::Connecting, true, true, started_at);
+        mascot::neri_animated::<Message>(NeriState::Connecting, 124.0, phase)
+    };
+
+    container(
+        column![
+            mascot,
+            text("Connection interrupted")
+                .size(crate::style::text_size::TITLE)
+                .font(style::UI_FONT_SEMIBOLD)
+                .style(style::title_text),
+            text("Market data is temporarily unavailable. Charts are paused to prevent incomplete or misleading updates.")
+                .wrapping(iced::widget::text::Wrapping::Word)
+                .width(Length::Fill)
+                .align_x(Alignment::Center)
+                .style(style::secondary_text),
+            text(format!(
+                "Reconnecting automatically… ({connected}/{expected} streams restored)"
+            ))
+            .size(crate::style::text_size::BODY)
+            .font(style::UI_FONT_MEDIUM)
+            .style(style::title_text),
+            text("As soon as the connection is restored, missing trades and candles will be fetched and the charts will resume.")
+                .wrapping(iced::widget::text::Wrapping::Word)
+                .width(Length::Fill)
+                .align_x(Alignment::Center)
+                .style(style::secondary_text),
+        ]
+        .spacing(14)
+        .align_x(Alignment::Center)
+        .width(Length::Fill),
+    )
+    .width(Length::Fixed(480.0))
+    .padding(28)
+    .style(style::dashboard_modal)
+    .into()
 }
 
 #[derive(Debug, Clone)]
@@ -1059,22 +1102,41 @@ impl Flowsurface {
                     &message,
                     modal::layout_manager::Message::SelectActive(_)
                         | modal::layout_manager::Message::ActivateHighlighted
-                        | modal::layout_manager::Message::AddLayout
                         | modal::layout_manager::Message::CreateFromPreset(_)
-                        | modal::layout_manager::Message::CreateFromTemplate { .. }
                 );
                 if switches_workspace {
                     self.modals
                         .settings_page
                         .update(screen::settings_page::Message::Close);
                 }
-                app::layout_window::handle_layouts(
+                let existing_ids = self
+                    .workspace
+                    .layout_manager
+                    .layouts
+                    .iter()
+                    .map(|layout| layout.id.unique)
+                    .collect::<Vec<_>>();
+                let task = app::layout_window::handle_layouts(
                     &self.window,
                     &self.market.data_sources.exchange,
                     &mut self.workspace,
                     &mut self.notifications,
                     message,
-                )
+                );
+                if self.modals.settings_page.open
+                    && let Some(created) = self
+                        .workspace
+                        .layout_manager
+                        .layouts
+                        .iter()
+                        .find(|layout| !existing_ids.contains(&layout.id.unique))
+                {
+                    self.modals.settings_page.report_workspace_created(
+                        format!("Workspace \"{}\" created.", created.id.name),
+                        Instant::now(),
+                    );
+                }
+                task
             }
             Message::MarketSwitcher(message) => {
                 if matches!(&message, modal::market_switcher::Message::Toggle)
@@ -1095,11 +1157,34 @@ impl Flowsurface {
                     message,
                 )
             }
-            Message::TemplateImported(result) => app::layout_window::handle_template_imported(
-                &mut self.workspace,
-                &mut self.notifications,
-                result,
-            ),
+            Message::TemplateImported(result) => {
+                let existing_ids = self
+                    .workspace
+                    .layout_manager
+                    .layouts
+                    .iter()
+                    .map(|layout| layout.id.unique)
+                    .collect::<Vec<_>>();
+                let task = app::layout_window::handle_template_imported(
+                    &mut self.workspace,
+                    &mut self.notifications,
+                    result,
+                );
+                if self.modals.settings_page.open
+                    && let Some(created) = self
+                        .workspace
+                        .layout_manager
+                        .layouts
+                        .iter()
+                        .find(|layout| !existing_ids.contains(&layout.id.unique))
+                {
+                    self.modals.settings_page.report_workspace_created(
+                        format!("Workspace \"{}\" imported.", created.id.name),
+                        Instant::now(),
+                    );
+                }
+                task
+            }
             Message::TemplateExported(result) => {
                 app::layout_window::handle_template_exported(&mut self.notifications, result)
             }
@@ -1281,38 +1366,7 @@ impl Flowsurface {
         } else {
             None
         };
-        let modal = container(
-            column![
-                style::brand::startup_brand_mark(112.0, reveal_progress),
-                text("Starting FlowDepth")
-                    .size(crate::style::text_size::TITLE)
-                    .font(iced::Font {
-                        weight: iced::font::Weight::Bold,
-                        ..Default::default()
-                    }),
-                progress_bar(0.0..=1.0, state.progress).girth(Length::Fixed(8.0)),
-                text(state.detail)
-                    .size(crate::style::text_size::BODY)
-                    .style(style::secondary_text),
-                text(startup_fun_message())
-                    .size(crate::style::text_size::SMALL)
-                    .style(style::muted_text),
-            ]
-            .width(Length::Fill)
-            .align_x(Alignment::Center)
-            .spacing(18),
-        )
-        .width(Length::Fixed(440.0))
-        .padding([28, 34])
-        .style(style::startup_modal);
-
-        container(modal)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center)
-            .style(style::startup_backdrop)
-            .into()
+        startup_loading_content(state, reveal_progress)
     }
 
     fn view(&self, id: window::Id) -> Element<'_, Message> {
@@ -1699,45 +1753,16 @@ impl Flowsurface {
     fn connection_lost_modal(&self) -> Element<'_, Message> {
         let connected = self.market.market_connectivity.connected_count();
         let expected = self.market.market_connectivity.expected_count();
-
-        let status_icon = container(text("!").size(36))
-            .width(Length::Fixed(64.0))
-            .height(Length::Fixed(64.0))
-            .align_x(Alignment::Center)
-            .align_y(Alignment::Center)
-            .style(|theme: &Theme| {
-                let palette = theme.palette();
-                container::Style {
-                    text_color: Some(palette.danger.base.color),
-                    background: Some(palette.danger.weak.color.into()),
-                    ..container::Style::default()
-                }
-            });
-
-        container(
-            column![
-                status_icon,
-                text("No connection").size(crate::style::text_size::TITLE),
-                text("Market data is temporarily unavailable. Charts are paused to prevent incomplete or misleading updates.")
-                    .wrapping(iced::widget::text::Wrapping::Word)
-                    .width(Length::Fill)
-                    .style(style::stale_text),
-                text(format!(
-                    "Reconnecting automatically… ({connected}/{expected} streams restored)"
-                ))
-                .size(crate::style::text_size::BODY),
-                text("As soon as the connection is restored, missing trades and candles will be fetched and the charts will resume.")
-                    .wrapping(iced::widget::text::Wrapping::Word)
-                    .width(Length::Fill),
-            ]
-            .spacing(14)
-            .align_x(Alignment::Center)
-            .width(Length::Fill),
-        )
-        .width(Length::Fixed(480.0))
-        .padding(28)
-        .style(style::dashboard_modal)
-        .into()
+        let motion = self.workspace.motion_context(
+            self.window.is_main_window_visible(),
+            self.window.motion_clock,
+        );
+        let started_at = self
+            .market
+            .market_connectivity
+            .incomplete_since()
+            .unwrap_or(self.window.motion_clock);
+        connection_lost_modal_content(connected, expected, motion, started_at)
     }
 
     fn startup_warning_modal(&self) -> Element<'_, Message> {
@@ -1756,7 +1781,7 @@ impl Flowsurface {
             .unwrap_or_else(|| "Backup could not be created.".to_string());
 
         let body = format!(
-            "Flowdepth could not load your saved layout.\n\nOriginal file:\n{}\n\nBackup:\n{}\n\nError:\n{}\n\nYou can continue with a default layout. If you continue, the next save will overwrite saved-state.json. Your backup will remain available.",
+            "FlowDepth could not load your saved layout.\n\nOriginal file:\n{}\n\nBackup:\n{}\n\nError:\n{}\n\nYou can continue with a default layout. If you continue, the next save will overwrite saved-state.json. Your backup will remain available.",
             original_path.display(),
             backup_text,
             error

@@ -244,13 +244,42 @@ impl State {
         )
     }
 
-    fn view_uninitialized<'a>(&'a self, kind: ContentKind) -> Element<'a, Message> {
+    fn view_uninitialized<'a>(
+        &'a self,
+        kind: ContentKind,
+        motion: MotionContext,
+    ) -> Element<'a, Message> {
+        let connecting_phase =
+            motion.mascot_phase(NeriState::Connecting, true, true, self.ui_started_at);
         match &self.streams {
-            ResolvedStream::Waiting { streams, .. } if !streams.is_empty() => {
-                center(text("Waiting for metadata…").size(crate::style::text_size::TITLE)).into()
-            }
+            ResolvedStream::Waiting { streams, .. } if !streams.is_empty() => center(
+                column![
+                    mascot::neri_animated::<Message>(
+                        NeriState::Connecting,
+                        100.0,
+                        connecting_phase,
+                    ),
+                    text("Waiting for market metadata…")
+                        .size(style::text_size::SECTION)
+                        .style(style::title_text),
+                ]
+                .spacing(style::spacing::SM)
+                .align_x(Alignment::Center),
+            )
+            .into(),
             ResolvedStream::Ready(streams) if !streams.is_empty() => center(
-                text("Waiting for pane initialization...").size(crate::style::text_size::TITLE),
+                column![
+                    mascot::neri_animated::<Message>(
+                        NeriState::Connecting,
+                        100.0,
+                        connecting_phase,
+                    ),
+                    text("Initializing view…")
+                        .size(style::text_size::SECTION)
+                        .style(style::title_text),
+                ]
+                .spacing(style::spacing::SM)
+                .align_x(Alignment::Center),
             )
             .into(),
             ResolvedStream::Blocked {
@@ -260,23 +289,26 @@ impl State {
                     .iter()
                     .map(|s| s.exchange())
                     .collect::<std::collections::BTreeSet<_>>();
+                let title = format!(
+                    "Couldn't resolve streams for {}",
+                    blocked_exchanges
+                        .iter()
+                        .map(|v| v.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                let detail = (!reason.is_empty()).then(|| reason.clone());
 
                 center(
-                    column![
-                        text(format!(
-                            "Couldn't resolve streams for {}",
-                            blocked_exchanges
-                                .iter()
-                                .map(|v| v.to_string())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        ))
-                        .size(crate::style::text_size::SECTION),
-                        text((if reason.is_empty() { "" } else { reason }).to_string())
-                            .size(crate::style::text_size::BODY),
-                    ]
-                    .spacing(8)
-                    .align_x(Alignment::Center),
+                    container(mascot::empty_state_card(
+                        NeriState::Repairing,
+                        104.0,
+                        title,
+                        detail,
+                        Vec::new(),
+                    ))
+                    .width(Length::Fill.max(380.0))
+                    .padding([style::spacing::LG, style::spacing::MD]),
                 )
                 .into()
             }
@@ -403,21 +435,37 @@ impl State {
         tickers_table: &'a TickersTable,
         motion: MotionContext,
     ) -> Element<'a, Message> {
+        let welcome_phase = motion.mascot_phase(NeriState::Welcome, true, true, self.ui_started_at);
         let base: Element<_> = widget::toast::Manager::new(
             responsive(move |size| -> Element<'a, Message> {
-                center(
-                    column![
-                        text("Choose a view to get started").size(crate::style::text_size::TITLE),
+                let mut content = column![]
+                    .align_x(Alignment::Center)
+                    .spacing(style::spacing::SM);
+                if size.height >= 360.0 {
+                    content = content.push(mascot::neri_animated::<Message>(
+                        NeriState::Welcome,
+                        112.0,
+                        welcome_phase,
+                    ));
+                }
+                content = content
+                    .push(text("Choose a view to get started").size(crate::style::text_size::TITLE))
+                    .push(
+                        text("Create a workspace view to explore market depth and order flow.")
+                            .size(style::text_size::BODY)
+                            .style(style::secondary_text)
+                            .width(Length::Fill)
+                            .align_x(Alignment::Center)
+                            .wrapping(iced::widget::text::Wrapping::Word),
+                    )
+                    .push(
                         container(widget::add_view::selector(
                             if size.width < 420.0 { 1 } else { 2 },
                             move |kind| Message::PaneEvent(id, Event::ContentSelected(kind)),
                         ))
-                        .width(Length::Fixed(size.width.min(620.0)))
-                    ]
-                    .align_x(Alignment::Center)
-                    .spacing(12),
-                )
-                .into()
+                        .width(Length::Fixed(size.width.min(620.0))),
+                    );
+                center(content).into()
             }),
             &self.notifications,
             Alignment::End,
@@ -465,7 +513,7 @@ impl State {
                 motion,
             )
         } else {
-            let base = self.view_uninitialized(ContentKind::ComparisonChart);
+            let base = self.view_uninitialized(ContentKind::ComparisonChart, motion);
             self.compose_stack_view(
                 base,
                 id,
@@ -529,7 +577,7 @@ impl State {
                 motion,
             )
         } else {
-            let base = self.view_uninitialized(ContentKind::GexChart);
+            let base = self.view_uninitialized(ContentKind::GexChart, motion);
             self.compose_stack_view(
                 base,
                 id,
@@ -575,7 +623,7 @@ impl State {
                 motion,
             )
         } else {
-            let base = self.view_uninitialized(ContentKind::TimeAndSales);
+            let base = self.view_uninitialized(ContentKind::TimeAndSales, motion);
             self.compose_stack_view(
                 base,
                 id,
@@ -621,7 +669,7 @@ impl State {
                 motion,
             )
         } else {
-            let base = self.view_uninitialized(ContentKind::Ladder);
+            let base = self.view_uninitialized(ContentKind::Ladder, motion);
             self.compose_stack_view(
                 base,
                 id,
@@ -676,7 +724,7 @@ impl State {
                 motion,
             )
         } else {
-            let base = self.view_uninitialized(ContentKind::HeatmapChart);
+            let base = self.view_uninitialized(ContentKind::HeatmapChart, motion);
             self.compose_stack_view(
                 base,
                 id,
@@ -730,7 +778,7 @@ impl State {
                 data::chart::KlineChartKind::Candles => ContentKind::CandlestickChart,
                 data::chart::KlineChartKind::Footprint { .. } => ContentKind::FootprintChart,
             };
-            let base = self.view_uninitialized(content_kind);
+            let base = self.view_uninitialized(content_kind, motion);
             self.compose_stack_view(
                 base,
                 id,
@@ -786,7 +834,7 @@ impl State {
                 motion,
             )
         } else {
-            let base = self.view_uninitialized(ContentKind::HeatmapChart);
+            let base = self.view_uninitialized(ContentKind::HeatmapChart, motion);
             self.compose_stack_view(
                 base,
                 id,
