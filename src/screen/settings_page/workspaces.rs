@@ -469,8 +469,9 @@ fn saved_workspaces_sections<'a>(ctx: &SettingsPageContext<'a>) -> Vec<Element<'
                     modal::layout_manager::Message::ExportLayout(id),
                 )),
             ));
-            let delete_message = can_delete
-                .then(|| AppMessage::Layouts(modal::layout_manager::Message::RemoveLayout(id)));
+            let delete_message = can_delete.then_some(AppMessage::Layouts(
+                modal::layout_manager::Message::RemoveLayout(id),
+            ));
             actions = actions.push(action_button(
                 "Delete",
                 Some(style::icons::UiIcon::Trash),
