@@ -312,13 +312,11 @@ where
             }
             _ => 0.0,
         };
-        let drawing_bounds = Rectangle::new(
-            Point::new(
-                bounds.x + (bounds.width - fitted.width) / 2.0,
-                bounds.y + amplitude + offset_y + (inner_size.height - fitted.height) / 2.0,
-            ),
-            fitted,
-        );
+        let fitted_w = fitted.width.round().max(1.0);
+        let fitted_h = fitted.height.round().max(1.0);
+        let x = (bounds.x + (bounds.width - fitted_w) / 2.0).round();
+        let y = (bounds.y + amplitude + offset_y + (inner_size.height - fitted_h) / 2.0).round();
+        let drawing_bounds = Rectangle::new(Point::new(x, y), Size::new(fitted_w, fitted_h));
 
         let accent = neri_accent_color(theme);
         let origin = drawing_bounds.position();

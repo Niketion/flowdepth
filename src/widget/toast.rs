@@ -385,10 +385,14 @@ impl<Message> overlay::Overlay<Message, Theme, Renderer> for Overlay<'_, '_, Mes
         shell: &mut Shell<'_, Message>,
     ) {
         if let Event::Window(window::Event::RedrawRequested(now)) = &event {
+            let motion = MotionContext {
+                now: (*now).max(self.motion.now),
+                ..self.motion
+            };
             if self
                 .entries
                 .iter()
-                .any(|entry| entry.transition.is_animating(&self.motion))
+                .any(|entry| entry.transition.is_animating(&motion))
             {
                 shell.request_redraw_at(*now + Duration::from_millis(16));
             }

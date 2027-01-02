@@ -101,10 +101,14 @@ impl<Message> Widget<Message, Theme, Renderer> for MotionReveal<'_, Message> {
         viewport: &Rectangle,
     ) {
         let state = tree.state.downcast_ref::<MotionRevealState>();
-        if let Event::Window(window::Event::RedrawRequested(now)) = event
-            && state.transition.is_animating(&self.ctx)
-        {
-            shell.request_redraw_at(*now + Duration::from_millis(16));
+        if let Event::Window(window::Event::RedrawRequested(now)) = event {
+            let ctx = MotionContext {
+                now: (*now).max(self.ctx.now),
+                ..self.ctx
+            };
+            if state.transition.is_animating(&ctx) {
+                shell.request_redraw_at(*now + Duration::from_millis(16));
+            }
         }
 
         self.content.as_widget_mut().update(

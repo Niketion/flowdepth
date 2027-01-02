@@ -438,6 +438,28 @@ mod tests {
     }
 
     #[test]
+    fn ui_transition_terminates_with_newer_redraw_timestamp() {
+        let t0 = Instant::now();
+        let stored = ctx(MotionPreference::Standard, t0);
+        let mut transition =
+            UiTransition::new(false, Duration::from_millis(DURATION_MODAL_TOAST_MS), false);
+        transition.set_target(true, &stored);
+        assert!(transition.is_animating(&stored));
+
+        let redraw_now = t0 + Duration::from_millis(DURATION_MODAL_TOAST_MS + 16);
+        let redraw = MotionContext {
+            now: redraw_now.max(stored.now),
+            ..stored
+        };
+        assert!(!transition.is_animating(&redraw));
+        assert_eq!(transition.progress(&redraw), 1.0);
+        assert!(
+            transition.is_animating(&stored),
+            "the stale stored timestamp would still report animating"
+        );
+    }
+
+    #[test]
     fn hidden_window_snaps_transitions() {
         let t0 = Instant::now();
         let hidden = MotionContext {
