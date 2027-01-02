@@ -8,23 +8,26 @@ pub const BUILD_IS_OFFICIAL_RELEASE_RAW: Option<&str> =
     option_env!("FLOWSURFACE_IS_OFFICIAL_RELEASE");
 
 pub fn app_build_version_parts() -> (String, Option<String>) {
-    let is_release_tag = matches!(BUILD_IS_RELEASE_TAG_RAW, Some("true"));
     let is_official_release = matches!(BUILD_IS_OFFICIAL_RELEASE_RAW, Some("true"));
 
-    let stable = format!("v{APP_VERSION}");
+    let release = format!("v{APP_VERSION}");
     let dev = format!("v{APP_VERSION}-dev");
-    let is_stable_build = is_release_tag && is_official_release;
+    // Validated official Release workflow builds include stable releases and
+    // release candidates, whether or not HEAD carries a tag. Their canonical
+    // display version comes from the Cargo package version, without a local
+    // development suffix.
+    let is_official_build = is_official_release;
 
     let Some(sha) = BUILD_GIT_SHA else {
-        return if is_stable_build {
-            (stable, None)
+        return if is_official_build {
+            (release, None)
         } else {
             (dev, None)
         };
     };
 
-    if is_stable_build {
-        return (stable, None);
+    if is_official_build {
+        return (release, None);
     }
 
     (dev, Some(sha.to_string()))

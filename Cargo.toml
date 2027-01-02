@@ -10,7 +10,7 @@ repository.workspace = true
 homepage.workspace = true
 
 [workspace.package]
-version = "0.8.10"
+version = "1.0.0-rc1"
 edition = "2024"
 repository = "https://github.com/Niketion/flowdepth"
 homepage = "https://github.com/Niketion/flowdepth"
@@ -33,12 +33,12 @@ enum-map = "2.7.3"
 url = "2.5.8"
 rand = "0.10.1"
 uuid = { version = "1.23.1", features = ["v4"] }
-indicator_engine = { version = "0.8.10", path = "indicator-engine", package = "flowsurface-indicator-engine" }
-cache = { version = "0.8.10", path = "cache", package = "flowsurface-cache" }
-gex = { version = "0.8.10", path = "gex", package = "flowsurface-gex" }
+indicator_engine = { version = "1.0.0-rc1", path = "indicator-engine", package = "flowsurface-indicator-engine" }
+cache = { version = "1.0.0-rc1", path = "cache", package = "flowsurface-cache" }
+gex = { version = "1.0.0-rc1", path = "gex", package = "flowsurface-gex" }
 
-data = { version = "0.8.10", path = "data", package = "flowsurface-data" }
-exchange = { version = "0.8.10", path = "exchange", package = "flowsurface-exchange" }
+data = { version = "1.0.0-rc1", path = "data", package = "flowsurface-data" }
+exchange = { version = "1.0.0-rc1", path = "exchange", package = "flowsurface-exchange" }
 arrow-ipc = { version = "59.1", default-features = false }
 arrow-array = { version = "59.1", default-features = false }
 arrow-schema = { version = "59.1", default-features = false }

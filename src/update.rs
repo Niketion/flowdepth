@@ -17,6 +17,7 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReleaseChannel {
     Stable,
+    Rc,
     Develop,
     Development,
 }
@@ -25,6 +26,7 @@ impl ReleaseChannel {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Stable => "Stable",
+            Self::Rc => "RC (Prerelease)",
             Self::Develop => "Develop (Prerelease)",
             Self::Development => "Development",
         }
@@ -163,6 +165,60 @@ impl std::fmt::Display for SemVer {
     }
 }
 
+/// Returns the release-candidate number for SemVer prerelease identifiers
+/// written as either `rcN` or `rc.N`.
+fn rc_number(semver: &SemVer) -> Option<u64> {
+    match semver.prerelease.as_slice() {
+        [PrereleaseId::AlphaNumeric(identifier)] => identifier
+            .strip_prefix("rc")
+            .filter(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|digits| digits.parse().ok()),
+        [
+            PrereleaseId::AlphaNumeric(identifier),
+            PrereleaseId::Numeric(number),
+        ] if identifier == "rc" => Some(*number),
+        _ => None,
+    }
+}
+
+fn is_rc_prerelease(semver: &SemVer) -> bool {
+    rc_number(semver).is_some()
+}
+
+fn canonical_rc_version(semver: &SemVer, number: u64) -> String {
+    format!(
+        "v{}.{}.{}-rc{number}",
+        semver.major, semver.minor, semver.patch
+    )
+}
+
+fn rc_channel_version_label(semver: &SemVer) -> String {
+    match rc_number(semver) {
+        Some(number) => canonical_rc_version(semver, number),
+        None => format!("v{semver}"),
+    }
+}
+
+fn compare_rc_channel_versions(left: &SemVer, right: &SemVer) -> Ordering {
+    left.major
+        .cmp(&right.major)
+        .then_with(|| left.minor.cmp(&right.minor))
+        .then_with(|| left.patch.cmp(&right.patch))
+        .then_with(|| match (rc_number(left), rc_number(right)) {
+            (Some(left), Some(right)) => left.cmp(&right),
+            (Some(_), None) if right.prerelease.is_empty() => Ordering::Less,
+            (None, Some(_)) if left.prerelease.is_empty() => Ordering::Greater,
+            _ => compare_prerelease(&left.prerelease, &right.prerelease),
+        })
+}
+
+enum InstalledReleaseClass {
+    Stable,
+    Rc(SemVer),
+    Develop,
+    Development,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstalledBuild {
     pub app_version: String,
@@ -189,13 +245,35 @@ impl InstalledBuild {
         }
     }
 
-    pub fn channel(&self) -> ReleaseChannel {
-        if self.is_release_tag && self.is_official_release {
-            ReleaseChannel::Stable
+    fn release_class(&self) -> InstalledReleaseClass {
+        if self.is_official_release {
+            // The build script sets this marker only after it validates the
+            // Release workflow dispatch metadata, the main branch, and the
+            // expected Cargo version. Tag detection remains metadata and is
+            // not required for untagged official workflow artifacts.
+            if let Some(semver) = self.semver()
+                && is_rc_prerelease(&semver)
+            {
+                InstalledReleaseClass::Rc(semver)
+            } else {
+                InstalledReleaseClass::Stable
+            }
         } else if self.git_branch.as_deref() == Some("develop") {
-            ReleaseChannel::Develop
+            // Legacy develop release artifacts and local develop checkouts
+            // lack the validated official marker, so they stay on the
+            // historical Develop channel.
+            InstalledReleaseClass::Develop
         } else {
-            ReleaseChannel::Development
+            InstalledReleaseClass::Development
+        }
+    }
+
+    pub fn channel(&self) -> ReleaseChannel {
+        match self.release_class() {
+            InstalledReleaseClass::Stable => ReleaseChannel::Stable,
+            InstalledReleaseClass::Rc(_) => ReleaseChannel::Rc,
+            InstalledReleaseClass::Develop => ReleaseChannel::Develop,
+            InstalledReleaseClass::Development => ReleaseChannel::Development,
         }
     }
 
@@ -207,6 +285,12 @@ impl InstalledBuild {
         };
         match self.channel() {
             ReleaseChannel::Stable => base,
+            ReleaseChannel::Rc => self
+                .semver()
+                .and_then(|semver| {
+                    rc_number(&semver).map(|number| canonical_rc_version(&semver, number))
+                })
+                .unwrap_or(base),
             ReleaseChannel::Develop => {
                 let mut label = format!("{base}-develop");
                 if let Some(sha) = self.git_sha.as_deref() {
@@ -662,10 +746,11 @@ pub fn evaluate_update(
     tags: &[GitHubTag],
     platform: TargetPlatform,
 ) -> UpdateOutcome {
-    match installed.channel() {
-        ReleaseChannel::Stable => evaluate_stable(installed, releases, tags, platform),
-        ReleaseChannel::Develop => evaluate_develop(installed, releases, platform),
-        ReleaseChannel::Development => evaluate_development(installed, releases, platform),
+    match installed.release_class() {
+        InstalledReleaseClass::Stable => evaluate_stable(installed, releases, tags, platform),
+        InstalledReleaseClass::Rc(semver) => evaluate_rc(installed, &semver, releases, platform),
+        InstalledReleaseClass::Develop => evaluate_develop(installed, releases, platform),
+        InstalledReleaseClass::Development => evaluate_development(installed, releases, platform),
     }
 }
 
@@ -754,6 +839,45 @@ fn evaluate_stable(
     UpdateOutcome::UpToDate {
         latest_version,
         channel: ReleaseChannel::Stable,
+        release_url,
+    }
+}
+
+fn evaluate_rc(
+    installed: &InstalledBuild,
+    installed_semver: &SemVer,
+    releases: &[GitHubRelease],
+    platform: TargetPlatform,
+) -> UpdateOutcome {
+    let newest = newest_rc_channel_release(releases);
+    if let Some((semver, release)) = &newest
+        && compare_rc_channel_versions(semver, installed_semver) == Ordering::Greater
+    {
+        let channel = if is_rc_prerelease(semver) {
+            ReleaseChannel::Rc
+        } else {
+            ReleaseChannel::Stable
+        };
+        return UpdateOutcome::UpdateAvailable(channel_available_update(
+            installed, semver, release, channel, platform,
+        ));
+    }
+
+    let (latest_version, release_url) = match &newest {
+        Some((semver, release))
+            if compare_rc_channel_versions(semver, installed_semver) == Ordering::Equal =>
+        {
+            (
+                rc_channel_version_label(semver),
+                Some(validated_release_url(&release.html_url, &release.tag_name)),
+            )
+        }
+        _ => (installed.display_version(), None),
+    };
+
+    UpdateOutcome::UpToDate {
+        latest_version,
+        channel: ReleaseChannel::Rc,
         release_url,
     }
 }
@@ -887,12 +1011,26 @@ fn stable_available_update(
     release: &GitHubRelease,
     platform: TargetPlatform,
 ) -> AvailableUpdate {
+    channel_available_update(installed, semver, release, ReleaseChannel::Stable, platform)
+}
+
+fn channel_available_update(
+    installed: &InstalledBuild,
+    semver: &SemVer,
+    release: &GitHubRelease,
+    channel: ReleaseChannel,
+    platform: TargetPlatform,
+) -> AvailableUpdate {
     let (download_url, asset_name, availability) = asset_fields(matching_asset(release, platform));
+    let available_version = match channel {
+        ReleaseChannel::Rc => rc_channel_version_label(semver),
+        _ => format!("v{semver}"),
+    };
     AvailableUpdate {
         installed_version: installed.display_version(),
-        available_version: format!("v{semver}"),
+        available_version,
         tag_name: release.tag_name.clone(),
-        channel: ReleaseChannel::Stable,
+        channel,
         release_url: validated_release_url(&release.html_url, &release.tag_name),
         download_url,
         asset_name,
@@ -925,11 +1063,31 @@ fn newest_stable_release(releases: &[GitHubRelease]) -> Option<(SemVer, &GitHubR
         .iter()
         .filter(|release| !release.draft && !release.prerelease)
         .filter_map(|release| {
-            let semver = SemVer::parse(&release.tag_name)?;
+            let semver = parse_official_version_tag(&release.tag_name)?;
             semver.prerelease.is_empty().then_some((semver, release))
         })
         .max_by(|(left, left_release), (right, right_release)| {
             left.cmp(right).then_with(|| {
+                published_sort_key(left_release).cmp(&published_sort_key(right_release))
+            })
+        })
+}
+
+fn newest_rc_channel_release(releases: &[GitHubRelease]) -> Option<(SemVer, &GitHubRelease)> {
+    releases
+        .iter()
+        .filter(|release| !release.draft)
+        .filter_map(|release| {
+            let semver = parse_official_version_tag(&release.tag_name)?;
+            let supported = if semver.prerelease.is_empty() {
+                !release.prerelease
+            } else {
+                release.prerelease && is_rc_prerelease(&semver)
+            };
+            supported.then_some((semver, release))
+        })
+        .max_by(|(left, left_release), (right, right_release)| {
+            compare_rc_channel_versions(left, right).then_with(|| {
                 published_sort_key(left_release).cmp(&published_sort_key(right_release))
             })
         })
@@ -956,11 +1114,16 @@ fn published_sort_key(release: &GitHubRelease) -> i64 {
 }
 
 fn parse_stable_tag_semver(tag: &str) -> Option<SemVer> {
-    if tag.starts_with("develop-") {
+    let semver = parse_official_version_tag(tag)?;
+    semver.prerelease.is_empty().then_some(semver)
+}
+
+fn parse_official_version_tag(tag: &str) -> Option<SemVer> {
+    let trimmed = tag.trim();
+    if trimmed.starts_with("develop-") {
         return None;
     }
-    let semver = SemVer::parse(tag)?;
-    semver.prerelease.is_empty().then_some(semver)
+    SemVer::parse(trimmed)
 }
 
 fn sha_matches(installed_sha: &str, tag_sha: &str) -> bool {
@@ -1151,6 +1314,26 @@ mod tests {
         }
     }
 
+    fn rc_build(version: &str) -> InstalledBuild {
+        InstalledBuild {
+            app_version: version.to_string(),
+            git_sha: Some("abcdef1234567".to_string()),
+            git_branch: Some("HEAD".to_string()),
+            is_release_tag: true,
+            is_official_release: true,
+        }
+    }
+
+    fn untagged_official_build(version: &str) -> InstalledBuild {
+        InstalledBuild {
+            app_version: version.to_string(),
+            git_sha: Some("abcdef1234567".to_string()),
+            git_branch: Some("main".to_string()),
+            is_release_tag: false,
+            is_official_release: true,
+        }
+    }
+
     fn develop_build(version: &str, sha: Option<&str>) -> InstalledBuild {
         InstalledBuild {
             app_version: version.to_string(),
@@ -1281,6 +1464,476 @@ mod tests {
         assert!(SemVer::parse("1.2").is_none());
         assert!(SemVer::parse("1.2.3-").is_none());
         assert!(SemVer::parse("not-a-version").is_none());
+    }
+
+    #[test]
+    fn channel_classification_distinguishes_official_rc_stable_and_local_builds() {
+        let rc = rc_build("1.0.0-rc1");
+        assert_eq!(rc.channel(), ReleaseChannel::Rc);
+        assert_eq!(rc.display_version(), "v1.0.0-rc1");
+        assert_eq!(ReleaseChannel::Rc.label(), "RC (Prerelease)");
+
+        let dotted_rc = rc_build("1.0.0-rc.1");
+        assert_eq!(dotted_rc.channel(), ReleaseChannel::Rc);
+        assert_eq!(dotted_rc.display_version(), "v1.0.0-rc1");
+
+        let stable = stable_build("1.0.0");
+        assert_eq!(stable.channel(), ReleaseChannel::Stable);
+        assert_eq!(stable.display_version(), "v1.0.0");
+
+        let untagged_rc = untagged_official_build("1.0.0-rc1");
+        assert!(!untagged_rc.is_release_tag);
+        assert_eq!(untagged_rc.channel(), ReleaseChannel::Rc);
+        assert_eq!(untagged_rc.display_version(), "v1.0.0-rc1");
+
+        let untagged_stable = untagged_official_build("1.0.0");
+        assert!(!untagged_stable.is_release_tag);
+        assert_eq!(untagged_stable.channel(), ReleaseChannel::Stable);
+        assert_eq!(untagged_stable.display_version(), "v1.0.0");
+
+        let local_develop = develop_build("1.0.0-rc1", Some("abcdef1234567"));
+        assert_eq!(local_develop.channel(), ReleaseChannel::Develop);
+        assert_eq!(
+            local_develop.display_version(),
+            "v1.0.0-rc1-develop (abcdef1)"
+        );
+
+        let legacy_develop_artifact = develop_build("0.8.10", Some("abc1234"));
+        assert_eq!(legacy_develop_artifact.channel(), ReleaseChannel::Develop);
+
+        let local_tagged = InstalledBuild {
+            app_version: "1.0.0-rc1".to_string(),
+            git_sha: Some("abcdef1".to_string()),
+            git_branch: Some("feature/rc".to_string()),
+            is_release_tag: true,
+            is_official_release: false,
+        };
+        assert_eq!(local_tagged.channel(), ReleaseChannel::Development);
+        assert_eq!(
+            local_tagged.display_version(),
+            "v1.0.0-rc1-dev (feature/rc @ abcdef1)"
+        );
+
+        let local_tagged_develop = InstalledBuild {
+            git_branch: Some("develop".to_string()),
+            ..local_tagged
+        };
+        assert_eq!(local_tagged_develop.channel(), ReleaseChannel::Develop);
+        assert_ne!(local_tagged_develop.channel(), ReleaseChannel::Rc);
+    }
+
+    #[test]
+    fn rc_versions_accept_rc1_and_rc_dot_1_and_order_numerically() {
+        let parse = |value| SemVer::parse(value).expect("valid semver");
+        assert_eq!(rc_number(&parse("1.0.0-rc1")), Some(1));
+        assert_eq!(rc_number(&parse("v1.0.0-rc.1")), Some(1));
+        assert_eq!(rc_number(&parse("1.0.0-rc10")), Some(10));
+        assert_eq!(rc_number(&parse("1.0.0-rc.10")), Some(10));
+        assert_eq!(rc_number(&parse("1.0.0")), None);
+        assert_eq!(rc_number(&parse("1.0.0-beta.1")), None);
+        assert_eq!(rc_number(&parse("1.0.0-rc")), None);
+        assert_eq!(rc_number(&parse("1.0.0-rcx")), None);
+
+        let rc1 = parse("1.0.0-rc1");
+        let rc_dot_1 = parse("1.0.0-rc.1");
+        let rc2 = parse("1.0.0-rc2");
+        let rc10 = parse("1.0.0-rc10");
+        let stable = parse("1.0.0");
+        assert_eq!(
+            compare_rc_channel_versions(&rc1, &rc_dot_1),
+            Ordering::Equal
+        );
+        assert_eq!(compare_rc_channel_versions(&rc2, &rc1), Ordering::Greater);
+        assert_eq!(compare_rc_channel_versions(&rc10, &rc2), Ordering::Greater);
+        assert_eq!(
+            compare_rc_channel_versions(&stable, &rc10),
+            Ordering::Greater
+        );
+        assert_eq!(compare_rc_channel_versions(&rc10, &stable), Ordering::Less);
+
+        // General SemVer ordering is intentionally unchanged.
+        assert!(parse("1.0.0-rc10") < parse("1.0.0-rc2"));
+    }
+
+    #[test]
+    fn stable_channel_ignores_rc_and_legacy_develop_releases_and_tags() {
+        let installed = stable_build("1.0.0");
+        let releases = vec![
+            release(
+                "v1.1.0-rc2",
+                false,
+                true,
+                "2027-01-02T00:00:00Z",
+                &["flowsurface-x86_64-windows.zip"],
+            ),
+            release(
+                "v1.1.0-rc10",
+                false,
+                true,
+                "2027-01-02T01:00:00Z",
+                &["flowsurface-x86_64-windows.zip"],
+            ),
+            release(
+                "develop-abc1234",
+                false,
+                true,
+                "2027-01-02T02:00:00Z",
+                &["flowsurface-x86_64-windows.zip"],
+            ),
+            release(
+                "develop-1.2.0",
+                false,
+                false,
+                "2027-01-02T03:00:00Z",
+                &["flowsurface-x86_64-windows.zip"],
+            ),
+            release("v1.0.0", false, false, "2027-01-01T00:00:00Z", &[]),
+        ];
+        let tags = vec![
+            tag("v1.1.0-rc.10"),
+            tag("v1.1.0-rc10"),
+            tag("develop-abc1234"),
+            tag("v1.0.0"),
+        ];
+        let outcome = evaluate_update(&installed, &releases, &tags, TargetPlatform::WindowsX64);
+        assert_eq!(
+            outcome,
+            UpdateOutcome::UpToDate {
+                latest_version: "v1.0.0".to_string(),
+                channel: ReleaseChannel::Stable,
+                release_url: Some(
+                    "https://github.com/Niketion/flowdepth/releases/tag/v1.0.0".to_string()
+                ),
+            }
+        );
+
+        let only_rc = vec![release(
+            "v1.1.0-rc10",
+            false,
+            true,
+            "2027-01-02T00:00:00Z",
+            &["flowsurface-x86_64-windows.zip"],
+        )];
+        let outcome = evaluate_update(
+            &stable_build("0.9.0"),
+            &only_rc,
+            &[tag("v1.1.0-rc.10")],
+            TargetPlatform::WindowsX64,
+        );
+        assert_eq!(
+            outcome,
+            UpdateOutcome::UpToDate {
+                latest_version: "v0.9.0".to_string(),
+                channel: ReleaseChannel::Stable,
+                release_url: None,
+            }
+        );
+    }
+
+    #[test]
+    fn untagged_official_workflow_artifacts_use_release_channels() {
+        let installed_rc = untagged_official_build("1.0.0-rc2");
+        let rc_releases = vec![release(
+            "v1.0.0-rc10",
+            false,
+            true,
+            "2027-01-02T00:00:00Z",
+            &["flowsurface-x86_64-windows.zip"],
+        )];
+        let outcome = evaluate_update(&installed_rc, &rc_releases, &[], TargetPlatform::WindowsX64);
+        let UpdateOutcome::UpdateAvailable(update) = outcome else {
+            panic!("expected rc update for untagged official build");
+        };
+        assert_eq!(update.installed_version, "v1.0.0-rc2");
+        assert_eq!(update.channel, ReleaseChannel::Rc);
+        assert_eq!(update.available_version, "v1.0.0-rc10");
+        assert_eq!(
+            update.availability,
+            ReleaseAvailability::DownloadableRelease
+        );
+
+        let installed_stable = untagged_official_build("1.0.0");
+        let stable_releases = vec![release(
+            "v1.1.0",
+            false,
+            false,
+            "2027-01-03T00:00:00Z",
+            &["flowsurface-x86_64-windows.zip"],
+        )];
+        let outcome = evaluate_update(
+            &installed_stable,
+            &stable_releases,
+            &[],
+            TargetPlatform::WindowsX64,
+        );
+        let UpdateOutcome::UpdateAvailable(update) = outcome else {
+            panic!("expected stable update for untagged official build");
+        };
+        assert_eq!(update.installed_version, "v1.0.0");
+        assert_eq!(update.channel, ReleaseChannel::Stable);
+        assert_eq!(update.available_version, "v1.1.0");
+    }
+
+    #[test]
+    fn rc_channel_requires_github_prerelease_flag_and_supported_rc_version() {
+        let installed = untagged_official_build("1.0.0-rc2");
+        let unsupported = vec![
+            release(
+                "v1.0.0-rc10",
+                false,
+                false,
+                "2027-01-02T00:00:00Z",
+                &["flowsurface-x86_64-windows.zip"],
+            ),
+            release(
+                "v1.0.0",
+                false,
+                true,
+                "2027-01-03T00:00:00Z",
+                &["flowsurface-x86_64-windows.zip"],
+            ),
+            release(
+                "v1.0.0-beta.10",
+                false,
+                true,
+                "2027-01-04T00:00:00Z",
+                &["flowsurface-x86_64-windows.zip"],
+            ),
+        ];
+        let outcome = evaluate_update(&installed, &unsupported, &[], TargetPlatform::WindowsX64);
+        assert_eq!(
+            outcome,
+            UpdateOutcome::UpToDate {
+                latest_version: "v1.0.0-rc2".to_string(),
+                channel: ReleaseChannel::Rc,
+                release_url: None,
+            }
+        );
+
+        let supported = vec![release(
+            "v1.0.0-rc.10",
+            false,
+            true,
+            "2027-01-05T00:00:00Z",
+            &[],
+        )];
+        let outcome = evaluate_update(&installed, &supported, &[], TargetPlatform::WindowsX64);
+        let UpdateOutcome::UpdateAvailable(update) = outcome else {
+            panic!("expected supported rc update");
+        };
+        assert_eq!(update.channel, ReleaseChannel::Rc);
+        assert_eq!(update.available_version, "v1.0.0-rc10");
+        assert_eq!(update.tag_name, "v1.0.0-rc.10");
+
+        let stable = untagged_official_build("0.9.0");
+        let stable_versioned_prerelease = vec![release(
+            "v1.0.0",
+            false,
+            true,
+            "2027-01-03T00:00:00Z",
+            &["flowsurface-x86_64-windows.zip"],
+        )];
+        let outcome = evaluate_update(
+            &stable,
+            &stable_versioned_prerelease,
+            &[],
+            TargetPlatform::WindowsX64,
+        );
+        assert_eq!(
+            outcome,
+            UpdateOutcome::UpToDate {
+                latest_version: "v0.9.0".to_string(),
+                channel: ReleaseChannel::Stable,
+                release_url: None,
+            }
+        );
+    }
+
+    #[test]
+    fn rc_channel_offers_newer_rc_and_stable_final_releases() {
+        let installed = rc_build("1.0.0-rc2");
+        let releases = vec![
+            release(
+                "v1.0.0-rc1",
+                false,
+                true,
+                "2027-01-01T00:00:00Z",
+                &["flowsurface-x86_64-windows.zip"],
+            ),
+            release(
+                "v1.0.0-rc10",
+                false,
+                true,
+                "2027-01-02T00:00:00Z",
+                &["flowsurface-x86_64-windows.zip"],
+            ),
+            release(
+                "v1.0.0-rc20",
+                true,
+                true,
+                "2027-01-03T00:00:00Z",
+                &["flowsurface-x86_64-windows.zip"],
+            ),
+            release(
+                "develop-abc1234",
+                false,
+                true,
+                "2027-01-03T00:00:00Z",
+                &["flowsurface-x86_64-windows.zip"],
+            ),
+            release("v0.9.0", false, false, "2026-12-01T00:00:00Z", &[]),
+        ];
+        let outcome = evaluate_update(
+            &installed,
+            &releases,
+            &[tag("v1.0.0-rc99")],
+            TargetPlatform::WindowsX64,
+        );
+        let UpdateOutcome::UpdateAvailable(update) = outcome else {
+            panic!("expected rc update");
+        };
+        assert_eq!(update.channel, ReleaseChannel::Rc);
+        assert_eq!(update.available_version, "v1.0.0-rc10");
+        assert_eq!(update.tag_name, "v1.0.0-rc10");
+        assert_eq!(
+            update.availability,
+            ReleaseAvailability::DownloadableRelease
+        );
+        assert_eq!(
+            update.asset_name.as_deref(),
+            Some("flowsurface-x86_64-windows.zip")
+        );
+        assert!(update.download_url.as_deref().is_some_and(|url| {
+            url.starts_with("https://github.com/Niketion/flowdepth/releases/download/")
+        }));
+        assert_eq!(
+            update.release_url,
+            "https://github.com/Niketion/flowdepth/releases/tag/v1.0.0-rc10"
+        );
+
+        let mut with_stable = releases.clone();
+        with_stable.push(release(
+            "v1.0.0",
+            false,
+            false,
+            "2027-01-04T00:00:00Z",
+            &["flowsurface-x86_64-windows.zip"],
+        ));
+        let outcome = evaluate_update(&installed, &with_stable, &[], TargetPlatform::WindowsX64);
+        let UpdateOutcome::UpdateAvailable(update) = outcome else {
+            panic!("expected stable final update for rc build");
+        };
+        assert_eq!(update.channel, ReleaseChannel::Stable);
+        assert_eq!(update.available_version, "v1.0.0");
+        assert_eq!(update.tag_name, "v1.0.0");
+    }
+
+    #[test]
+    fn rc_channel_never_downgrades_and_normalizes_rc1_forms() {
+        let installed = rc_build("1.0.0-rc10");
+        let older_releases = vec![
+            release(
+                "v1.0.0-rc2",
+                false,
+                true,
+                "2027-01-01T00:00:00Z",
+                &["flowsurface-x86_64-windows.zip"],
+            ),
+            release(
+                "v1.0.0-rc.9",
+                false,
+                true,
+                "2027-01-02T00:00:00Z",
+                &["flowsurface-x86_64-windows.zip"],
+            ),
+            release(
+                "v1.0.0-rc20",
+                true,
+                true,
+                "2027-01-03T00:00:00Z",
+                &["flowsurface-x86_64-windows.zip"],
+            ),
+            release(
+                "develop-abc1234",
+                false,
+                true,
+                "2027-01-04T00:00:00Z",
+                &["flowsurface-x86_64-windows.zip"],
+            ),
+            release("v0.9.0", false, false, "2026-12-01T00:00:00Z", &[]),
+        ];
+        let outcome = evaluate_update(&installed, &older_releases, &[], TargetPlatform::WindowsX64);
+        assert_eq!(
+            outcome,
+            UpdateOutcome::UpToDate {
+                latest_version: "v1.0.0-rc10".to_string(),
+                channel: ReleaseChannel::Rc,
+                release_url: None,
+            }
+        );
+
+        let equivalent_release = vec![release(
+            "v1.0.0-rc.10",
+            false,
+            true,
+            "2027-01-05T00:00:00Z",
+            &[],
+        )];
+        let outcome = evaluate_update(
+            &installed,
+            &equivalent_release,
+            &[],
+            TargetPlatform::WindowsX64,
+        );
+        assert_eq!(
+            outcome,
+            UpdateOutcome::UpToDate {
+                latest_version: "v1.0.0-rc10".to_string(),
+                channel: ReleaseChannel::Rc,
+                release_url: Some(
+                    "https://github.com/Niketion/flowdepth/releases/tag/v1.0.0-rc.10".to_string()
+                ),
+            }
+        );
+
+        let canonical_update = vec![release(
+            "v1.0.0-rc.3",
+            false,
+            true,
+            "2027-01-06T00:00:00Z",
+            &[],
+        )];
+        let outcome = evaluate_update(
+            &rc_build("1.0.0-rc.2"),
+            &canonical_update,
+            &[],
+            TargetPlatform::WindowsX64,
+        );
+        let UpdateOutcome::UpdateAvailable(update) = outcome else {
+            panic!("expected rc update");
+        };
+        assert_eq!(update.channel, ReleaseChannel::Rc);
+        assert_eq!(update.available_version, "v1.0.0-rc3");
+        assert_eq!(update.tag_name, "v1.0.0-rc.3");
+        assert_eq!(
+            update.availability,
+            ReleaseAvailability::ReleaseWithoutBinary
+        );
+
+        let outcome = evaluate_update(
+            &rc_build("1.0.0-rc.1"),
+            &[],
+            &[],
+            TargetPlatform::WindowsX64,
+        );
+        assert_eq!(
+            outcome,
+            UpdateOutcome::UpToDate {
+                latest_version: "v1.0.0-rc1".to_string(),
+                channel: ReleaseChannel::Rc,
+                release_url: None,
+            }
+        );
     }
 
     #[test]
