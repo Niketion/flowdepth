@@ -37,7 +37,11 @@ const EXCHANGE_TOGGLE_DEBOUNCE_MS: u64 = 1_000;
 /// Internal tick for debounce checks and loading-dot animation updates (milliseconds).
 const EXCHANGE_TOGGLE_DEBOUNCE_TICK_MS: u64 = 200;
 
-const DRAWER_CHROME_HEIGHT: f32 = 190.0;
+const DRAWER_CHROME_HEIGHT: f32 = 200.0;
+
+fn drawer_max_list_height(available_height: f32) -> f32 {
+    (available_height - DRAWER_CHROME_HEIGHT).max(market_picker::MIN_LIST_HEIGHT)
+}
 
 fn available_markets(venue: Venue) -> &'static [MarketKind] {
     match venue {
@@ -254,10 +258,7 @@ impl TickersTable {
             on_add: None,
             on_remove: None,
         };
-        let max_list_height = (available.height - DRAWER_CHROME_HEIGHT).clamp(
-            market_picker::MIN_LIST_HEIGHT,
-            market_picker::MAX_LIST_HEIGHT,
-        );
+        let max_list_height = drawer_max_list_height(available.height);
         let picker_view = self.picker.view(
             self,
             callbacks,
@@ -268,6 +269,7 @@ impl TickersTable {
                 mascot_phase: None,
                 highlighted: None,
                 max_list_height,
+                fill_height: true,
             },
         );
 
@@ -916,6 +918,23 @@ mod options_filter_tests {
             selected_exchanges: vec![],
             ..Settings::default()
         }
+    }
+
+    #[test]
+    fn drawer_list_height_scales_past_old_cap_without_overflow() {
+        let tall = drawer_max_list_height(1000.0);
+        assert!(tall > 420.0, "drawer list must not cap at 420 px");
+        assert_eq!(tall, 1000.0 - DRAWER_CHROME_HEIGHT);
+
+        for viewport in [720.0_f32, 1080.0, 1440.0, 2160.0] {
+            let list_height = drawer_max_list_height(viewport);
+            assert!(
+                list_height + DRAWER_CHROME_HEIGHT <= viewport,
+                "drawer list must fit inside {viewport} px"
+            );
+        }
+        assert!(drawer_max_list_height(1080.0) > drawer_max_list_height(720.0));
+        assert!(drawer_max_list_height(200.0) >= market_picker::MIN_LIST_HEIGHT);
     }
 
     #[test]

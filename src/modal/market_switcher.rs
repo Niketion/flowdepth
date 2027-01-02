@@ -2,8 +2,7 @@ use crate::screen::dashboard::tickers_table::TickersTable;
 use crate::style::motion::MotionContext;
 use crate::style::{self, UiTokens};
 use crate::widget::market_picker::{
-    self, MAX_LIST_HEIGHT, MIN_LIST_HEIGHT, MarketPicker, MarketPickerCallbacks,
-    MarketPickerContext,
+    self, MIN_LIST_HEIGHT, MarketPicker, MarketPickerCallbacks, MarketPickerContext,
 };
 use crate::widget::mascot::NeriState;
 use exchange::{Ticker, TickerInfo, adapter::Venue};
@@ -16,6 +15,10 @@ pub use crate::widget::market_picker::MarketFilter;
 
 pub const DROPDOWN_WIDTH: f32 = 420.0;
 const FIXED_CHROME_HEIGHT: f32 = 232.0;
+
+fn dropdown_max_list_height(available_height: f32) -> f32 {
+    (available_height - FIXED_CHROME_HEIGHT - 16.0).max(MIN_LIST_HEIGHT)
+}
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -183,8 +186,7 @@ impl MarketSwitcher {
         motion: Option<MotionContext>,
     ) -> Element<'a, Message> {
         let width = DROPDOWN_WIDTH.min(available.width.max(240.0));
-        let max_list_height =
-            (available.height - FIXED_CHROME_HEIGHT).clamp(MIN_LIST_HEIGHT, MAX_LIST_HEIGHT);
+        let max_list_height = dropdown_max_list_height(available.height);
         let header = row![
             column![
                 text("Workspace market")
@@ -245,6 +247,7 @@ impl MarketSwitcher {
                 mascot_phase,
                 highlighted: Some(self.highlighted),
                 max_list_height,
+                fill_height: false,
             },
         );
 
@@ -560,6 +563,21 @@ mod tests {
                     < 0.01
             );
         }
+    }
+
+    #[test]
+    fn dropdown_list_height_scales_with_viewport_without_premature_cap() {
+        assert!(dropdown_max_list_height(720.0) > 420.0);
+        assert!(dropdown_max_list_height(1080.0) > dropdown_max_list_height(720.0));
+        assert!(dropdown_max_list_height(1440.0) > dropdown_max_list_height(1080.0));
+        for viewport in [720.0_f32, 1080.0, 1440.0, 2160.0] {
+            let list_height = dropdown_max_list_height(viewport);
+            assert!(
+                list_height + FIXED_CHROME_HEIGHT <= viewport,
+                "dropdown must not overflow {viewport} px"
+            );
+        }
+        assert_eq!(dropdown_max_list_height(200.0), MIN_LIST_HEIGHT);
     }
 
     #[test]

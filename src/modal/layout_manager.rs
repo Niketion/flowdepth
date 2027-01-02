@@ -22,9 +22,16 @@ const ROW_HEIGHT: f32 = 58.0;
 const ROW_CONTENT_HEIGHT: f32 = 56.0;
 const PANEL_VERTICAL_PADDING: f32 = 12.0;
 const PANEL_FIXED_HEIGHT: f32 = 160.0;
-const MAX_LIST_HEIGHT: f32 = 420.0;
 const MAX_WORKSPACE_NAME_CHARS: usize = 36;
 const MENU_EXTRA_HEIGHT: f32 = 250.0;
+
+fn workspace_list_max_height(available_height: f32) -> f32 {
+    (available_height - PANEL_FIXED_HEIGHT - PANEL_VERTICAL_PADDING * 2.0 - 16.0).max(96.0)
+}
+
+fn nested_picker_height(available_height: f32) -> f32 {
+    (available_height - 210.0).clamp(260.0, 640.0)
+}
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -578,9 +585,7 @@ impl LayoutManager {
             DROPDOWN_WIDTH
         };
         let width = preferred_width.min(available.width.max(240.0));
-        let max_list_height =
-            (available.height - PANEL_FIXED_HEIGHT - PANEL_VERTICAL_PADDING * 2.0)
-                .clamp(96.0, MAX_LIST_HEIGHT);
+        let max_list_height = workspace_list_max_height(available.height);
 
         let header = row![
             text("Workspaces")
@@ -744,7 +749,7 @@ impl LayoutManager {
             .get(picker.source)
             .map(|layout| layout.id.name.as_str())
             .unwrap_or("workspace");
-        let picker_height = (available.height - 190.0).clamp(220.0, 320.0);
+        let picker_height = nested_picker_height(available.height);
 
         column![
             row![
@@ -1186,6 +1191,29 @@ mod tests {
         let unique = id.unique;
         manager.insert_layout_with_context(id, Dashboard::empty(unique), market, None);
         unique
+    }
+
+    #[test]
+    fn workspace_list_and_nested_picker_scale_with_viewport() {
+        assert!(workspace_list_max_height(720.0) > 420.0);
+        assert!(workspace_list_max_height(1080.0) > workspace_list_max_height(720.0));
+        assert!(workspace_list_max_height(1440.0) > workspace_list_max_height(1080.0));
+        for viewport in [720.0_f32, 1080.0, 1440.0, 2160.0] {
+            let list_height = workspace_list_max_height(viewport);
+            let panel_height =
+                list_height + PANEL_FIXED_HEIGHT + PANEL_VERTICAL_PADDING * 2.0 + 16.0;
+            assert!(
+                panel_height <= viewport,
+                "workspace panel must fit inside {viewport} px"
+            );
+        }
+
+        assert_eq!(nested_picker_height(720.0), 510.0);
+        assert_eq!(nested_picker_height(1080.0), 640.0);
+        assert_eq!(nested_picker_height(400.0), 260.0);
+        for viewport in [720.0_f32, 1080.0, 1440.0] {
+            assert!(nested_picker_height(viewport) + 210.0 <= viewport);
+        }
     }
 
     #[test]

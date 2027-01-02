@@ -15,7 +15,6 @@ pub const ROW_GAP: f32 = 4.0;
 pub const ROW_STRIDE: f32 = ROW_HEIGHT + ROW_GAP;
 pub const ROW_CONTENT_HEIGHT: f32 = 48.0;
 pub const OVERSCAN: usize = 4;
-pub const MAX_LIST_HEIGHT: f32 = 420.0;
 pub const MIN_LIST_HEIGHT: f32 = 96.0;
 
 const ROW_GAP_BEFORE_STAR: f32 = 6.0;
@@ -155,6 +154,7 @@ pub struct MarketPickerContext {
     pub mascot_phase: Option<f32>,
     pub highlighted: Option<usize>,
     pub max_list_height: f32,
+    pub fill_height: bool,
 }
 
 #[derive(Debug)]
@@ -419,17 +419,24 @@ impl MarketPicker {
         }
         let venues = column![venue_row_one, venue_row_two].spacing(4);
 
+        let fill_height = context.fill_height;
         let body: Element<'a, M> = if total_count == 0 {
             self.empty_state(
                 tickers,
                 callbacks.on_clear_filters.clone(),
                 context.mascot_phase,
+                fill_height,
             )
         } else {
             let max_list_height = context.max_list_height.max(ROW_HEIGHT);
             let total_height = total_count as f32 * ROW_STRIDE;
-            let list_height = total_height.min(max_list_height).max(ROW_HEIGHT);
-            let window = virtual_window(self.scroll_offset.y, list_height, total_count);
+            let (viewport_height, scroll_height) = if fill_height {
+                (max_list_height, Length::Fill)
+            } else {
+                let list_height = total_height.min(max_list_height).max(ROW_HEIGHT);
+                (list_height, Length::Fixed(list_height))
+            };
+            let window = virtual_window(self.scroll_offset.y, viewport_height, total_count);
             let multi_select = context.selected_tickers.is_some();
             let mut selected_set: FxHashSet<Ticker> = FxHashSet::default();
             if let Some(selected) = context.selected_tickers.as_deref() {
@@ -484,15 +491,18 @@ impl MarketPicker {
                 ),
             )
             .on_scroll(move |viewport| (on_scroll)(viewport))
-            .height(Length::Fixed(list_height))
+            .height(scroll_height)
             .style(style::scroll_bar)
             .into()
         };
 
-        column![search_row, tabs, venues, body]
+        let mut picker = column![search_row, tabs, venues, body]
             .spacing(8)
-            .width(Length::Fill)
-            .into()
+            .width(Length::Fill);
+        if fill_height {
+            picker = picker.height(Length::Fill);
+        }
+        picker.into()
     }
 
     fn empty_state<'a, M: Clone + 'a>(
@@ -500,6 +510,7 @@ impl MarketPicker {
         tickers: &'a TickersTable,
         clear_message: M,
         mascot_phase: Option<f32>,
+        fill_height: bool,
     ) -> Element<'a, M> {
         let catalog = tickers.indexed_catalog();
         let has_any_favorites = catalog.iter().any(|entry| entry.is_favorited);
@@ -542,7 +553,11 @@ impl MarketPicker {
 
         container(content)
             .width(Length::Fill)
-            .height(Length::Fixed(144.0))
+            .height(if fill_height {
+                Length::Fill
+            } else {
+                Length::Fixed(144.0)
+            })
             .padding([style::spacing::LG, style::spacing::MD])
             .align_x(Alignment::Center)
             .align_y(Alignment::Center)

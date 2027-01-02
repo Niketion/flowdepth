@@ -16,9 +16,11 @@ use rustc_hash::FxHashMap;
 use uuid::Uuid;
 
 const CARD_WIDTH: f32 = 560.0;
-const CARD_MAX_HEIGHT: f32 = 460.0;
+const CARD_VIEWPORT_FRACTION: f32 = 0.70;
+const CARD_MAX_LIST_HEIGHT: f32 = 680.0;
 const CARD_CHROME_HEIGHT: f32 = 140.0;
 const ENTRY_HEIGHT: f32 = 46.0;
+const CARD_MIN_LIST_HEIGHT: f32 = ENTRY_HEIGHT * 3.0;
 const EMPTY_LIST_HEIGHT: f32 = 136.0;
 const QUERY_MARKET_LIMIT: usize = 24;
 const EMPTY_QUERY_MARKET_LIMIT: usize = 6;
@@ -157,6 +159,14 @@ impl CommandPalette {
 
     pub fn view<'a>(&'a self, ctx: &PaletteContext<'_>) -> Element<'a, crate::Message> {
         let entries = matching_entries(ctx, &self.query);
+        iced::widget::responsive(move |available| self.view_sized(&entries, available)).into()
+    }
+
+    fn view_sized<'a>(
+        &'a self,
+        entries: &[CommandEntry],
+        available: iced::Size,
+    ) -> Element<'a, crate::Message> {
         let selected_index = if entries.is_empty() {
             None
         } else {
@@ -179,12 +189,7 @@ impl CommandPalette {
         .spacing(spacing::SM)
         .align_y(Alignment::Center);
 
-        let list_height = if entries.is_empty() {
-            EMPTY_LIST_HEIGHT
-        } else {
-            (entries.len() as f32 * ENTRY_HEIGHT)
-                .clamp(ENTRY_HEIGHT, CARD_MAX_HEIGHT - CARD_CHROME_HEIGHT)
-        };
+        let list_height = palette_list_height(entries.len(), available.height);
 
         let list_content: Element<'a, crate::Message> = if entries.is_empty() {
             container(
@@ -253,6 +258,20 @@ impl CommandPalette {
             }
         })
         .into()
+    }
+}
+
+fn palette_max_list_height(available_height: f32) -> f32 {
+    (available_height * CARD_VIEWPORT_FRACTION - CARD_CHROME_HEIGHT)
+        .clamp(CARD_MIN_LIST_HEIGHT, CARD_MAX_LIST_HEIGHT)
+}
+
+fn palette_list_height(entry_count: usize, available_height: f32) -> f32 {
+    let max_height = palette_max_list_height(available_height);
+    if entry_count == 0 {
+        EMPTY_LIST_HEIGHT.min(max_height)
+    } else {
+        (entry_count as f32 * ENTRY_HEIGHT).clamp(ENTRY_HEIGHT, max_height)
     }
 }
 
@@ -670,6 +689,30 @@ mod tests {
             layouts,
             tickers: ticker_map,
         }
+    }
+
+    #[test]
+    fn palette_list_height_scales_with_viewport_and_stays_compact() {
+        let tall_720 = palette_list_height(24, 720.0);
+        let tall_1080 = palette_list_height(24, 1080.0);
+        let tall_1440 = palette_list_height(24, 1440.0);
+
+        assert!(tall_720 > 0.0);
+        assert_eq!(tall_720, 720.0 * 0.70 - CARD_CHROME_HEIGHT);
+        assert!(tall_1080 > tall_720);
+        assert!(tall_1440 > tall_1080);
+        assert_eq!(tall_1440, CARD_MAX_LIST_HEIGHT);
+        for (viewport, list_height) in [(720.0, tall_720), (1080.0, tall_1080), (1440.0, tall_1440)]
+        {
+            assert!(
+                list_height + CARD_CHROME_HEIGHT <= viewport,
+                "palette must not overflow {viewport} px"
+            );
+        }
+
+        assert_eq!(palette_list_height(2, 1080.0), 2.0 * ENTRY_HEIGHT);
+        assert_eq!(palette_list_height(0, 1080.0), EMPTY_LIST_HEIGHT);
+        assert_eq!(palette_max_list_height(100.0), CARD_MIN_LIST_HEIGHT);
     }
 
     #[test]

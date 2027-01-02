@@ -3,8 +3,8 @@ use iced::{Element, widget::Id};
 
 use crate::dashboard::tickers_table::TickersTable;
 use crate::widget::market_picker::{
-    MAX_LIST_HEIGHT, MarketFilter, MarketPicker, MarketPickerCallbacks, MarketPickerContext,
-    PickerCallback, ROW_HEIGHT,
+    MarketFilter, MarketPicker, MarketPickerCallbacks, MarketPickerContext, PickerCallback,
+    ROW_HEIGHT,
 };
 
 const PANE_MODAL_CHROME_HEIGHT: f32 = 150.0;
@@ -104,8 +104,7 @@ impl MiniPanel {
     ) -> Element<'a, Message> {
         iced::widget::responsive(move |bounds| {
             let multi_select = selected_tickers.is_some();
-            let max_list_height =
-                (bounds.height - PANE_MODAL_CHROME_HEIGHT).clamp(ROW_HEIGHT, MAX_LIST_HEIGHT);
+            let max_list_height = (bounds.height - PANE_MODAL_CHROME_HEIGHT).max(ROW_HEIGHT);
             let on_search: PickerCallback<'a, String, Message> =
                 std::rc::Rc::new(Message::SearchChanged);
             let on_set_filter: PickerCallback<'a, MarketFilter, Message> =
@@ -151,6 +150,7 @@ impl MiniPanel {
                     mascot_phase: None,
                     highlighted: None,
                     max_list_height,
+                    fill_height: true,
                 },
             )
         })
