@@ -1,10 +1,18 @@
 # Flowdepth Architecture
 
-Status: Phase II M9–M14.4 implemented on Windows x64 (branch
-`refactor/enterprise-reengineering`, latest verified code commit `03cbd8c`,
-M14.4 code complete: 10 atomic commits `cef23df`..`03cbd8c` on top of M14.3
-documentation HEAD `b7286ff`; branch local, not pushed/merged/released; remote
-`Refactor CI` pending push). M14.4 is Done & Verified (complete 14-command local
+Status: Phase II M9–M15 implemented on Windows x64 (branch
+`refactor/enterprise-reengineering`, latest verified code commit `84383de`,
+M15 brand, Neri mascot, and motion design system complete: 8 atomic commits
+`5df8a22`..`84383de` on top of M14.5 baseline HEAD `5fc5163`; branch local, not
+pushed/merged/released; remote `Refactor CI` pending push). M15 is Done &
+Verified (complete 14-command local quality gate 981 default / 960 all-features,
+0 failed, 6 doctests, 9/9 core + 27/27 catalog indicators; 18 real-GPU wgpu
+headless renders in `render_m15_visual_snapshots` plus live isolated Windows 11
+desktop A/B/C/D verification; release replay and live desktop benchmarks in
+[BENCHMARKS.md](BENCHMARKS.md); Linux/macOS runtime GUI, non-Windows OS
+reduced-motion detection, Linux package installation, live exchange session,
+and trademark legal search pending). Previous M14.5 baseline HEAD `5fc5163`.
+Previous M14.4 is Done & Verified (complete 14-command local
 quality gate, AGY 20-render real-GPU wgpu headless visual verification, and
 isolated release desktop capture at default and `1280x720` dimensions; live
 interactive exchange WebSocket/REST session pending human execution). Previous
@@ -362,6 +370,17 @@ Cross-crate contracts:
 | Workspace manager and template gallery | `src/screen/settings_page.rs`, `src/screen/dashboard/sidebar.rs` | `WorkspacesTab::Saved` manager with drag reorder, duplicate, duplicate with market, provenance-gated Reset to template, export/delete, and Workspace Preferences (auto-save, startup restore, `Ctrl+1–9`); `WorkspacesTab::Templates` gallery from `WORKSPACE_TEMPLATE_CATALOG`; left-rail `Workspaces` entry opens the manager. |
 | Pane frame and drawing rail polish | `src/screen/dashboard/pane/{view,gex}.rs`, `src/style.rs`, `src/chart/kline/drawing.rs` | `should_paint_pane_selection_outline` limits the selection outline to the focused pane in multi-pane normal mode; one outer `pane_background` frame with transparent `pane_title_bar` and 1px inset `pane_header_shell`/body across pane types; `DrawingRailControlKind` shows a `7 px` lower-right chevron on category controls only on the fixed `36 px` rail (pinned favorites stay chevron-free). |
 
+### 1.7 M15 brand, mascot, and motion components (`84383de`)
+
+| Component | Location | Responsibility |
+| --- | --- | --- |
+| Brand registry | `src/style/brand.rs` | Canonical `BRAND_NAME`, `BRAND_WORDMARK_UPPER`, `BRAND_TAGLINE`, `LOGO_MIN_SIZE_PX`, and `MARK_ASPECT_RATIO`; embedded primary/light/dark SVG marks and app icon; theme-aware `mark_variant_for_theme`; native startup brand reveal on the single `UiTokens::from_theme` color source. |
+| Motion preference | `data/src/config/motion.rs` | `MotionPreference::{Standard, Reduced motion, Disabled}` (`snake_case`) with labels, descriptions, and capability helpers; saved as backward-compatible optional `motion_preference` in saved-state v1. |
+| Motion system | `src/style/motion.rs` | `os_prefers_reduced_motion()` (Windows `SPI_GETCLIENTAREAANIMATION`; `false` fallback elsewhere), `effective_preference`, `MotionContext`, `mascot_phase`, and accessibility-gated `UiTransition` with immediate-snap paths. |
+| Neri mascot | `src/widget/mascot.rs` | Eight-state theme-safe vector registry (`NeriState`, `NERI_SVGS`, `LIGHT_ACCESSORY_RECOLOR`), cached SVG handles, light-surface accessory recolor, static/animated `NeriWidget` with zero-MSAA `fill_quad` and integer-snapped bounds, and strict non-overlay surface rule. |
+| Motion reveal and toasts | `src/widget/motion_reveal.rs`, `src/widget/toast.rs`, `src/app/tick.rs` | `reveal()` 6 px entry translation with layout-neutral bounds, frame-timestamp `RedrawRequested(now)` animation checks, gated toast transitions, and 80 ms (12.5 FPS) ambient mascot cadence only when a decorative surface is active. |
+| Brand guide | `docs/BRAND_IDENTITY.md` | Strategy, asset layers, Neri states, motion preferences and lifecycle, deviations, licensing, and cross-platform verification status. |
+
 ## 2. Upstream isolation boundary
 
 Flowdepth shares a large code base with `flowsurface-rs/flowsurface`. The
@@ -492,6 +511,22 @@ M12 lines are at `8932952`; M13 facade lines are at `6ca3a05`.
 
 ### 3.3 Known limitations
 
+- M15 is complete and verified on Windows x64 at `84383de` (8 commits
+  `5df8a22`..`84383de` on top of M14.5 baseline `5fc5163`): canonical brand
+  assets, Neri eight-state mascot with the non-overlay rule, `MotionPreference`
+  and Windows reduced-motion detection, zero-MSAA native mascot motion at 80 ms
+  ambient cadence, `render_m15_visual_snapshots` (18 real-GPU renders), and
+  isolated live Windows 11 desktop A/B/C/D verification (Standard Active
+  Working Set `186.61 MiB`, -96.32 MiB / -34.0% vs pre-M15; Dedicated GPU
+  `85.77 MiB`, 0.00 MiB overhead). Local 14-command gate passed (981 default /
+  960 all-features, 0 failed; 6 doctests; 9/9 core + 27/27 catalog; standalone
+  `flowsurface-cache` 32/32, `flowsurface-gex` 47/47,
+  `workspace_architecture` 3/3); zero dependency/lockfile drift (`Cargo.toml`,
+  `Cargo.lock`, indicator engine and sources unchanged) and saved-state v1
+  preserved with optional `motion_preference`. Remote `Refactor CI` pending
+  push; Linux/macOS runtime GUI, non-Windows OS reduced-motion API detection,
+  Linux package installation, live exchange session, and trademark legal
+  search remain pending.
 - M14.4 is complete and verified on Windows x64 at `03cbd8c` (10 commits
   `cef23df`..`03cbd8c`): workspace domain model with canonical market context
   and per-pane `MarketSource`, coordinated workspace market switching, native

@@ -1,10 +1,11 @@
 # FlowDepth Brand Identity, Neri Mascot, and Motion Design
 
 Status: implementation-synchronized guide for the public FlowDepth identity,
-Neri mascot system, and motion design system. It reflects the M15 integration
-at commit `9ab3422` and the M15.5 public branding and distribution changes.
-FlowDepth remains experimental beta software; this document does not announce a
-stable release.
+Neri mascot system, and motion design system. It reflects the verified M15 code
+commit `84383de` (8 atomic commits on top of M14.5 baseline `5fc5163`),
+including the M15.5 public branding and distribution changes and the M15.6
+motion performance and redraw fixes. FlowDepth remains experimental beta
+software; this document does not announce a stable release.
 
 ## 1. Brand strategy
 
@@ -233,8 +234,15 @@ The legacy 512×512 `startup-loading.gif` was removed in commit `897b1e7`.
 geometry on a fixed-size canvas with a wave draw-in and shimmer over
 `DURATION_STARTUP_MS` (750 ms) under `Standard` motion and a visible window;
 otherwise it renders the static `app_icon_svg` immediately. Neri ambient
-motion uses native vector canvas accents over the cached theme-safe SVG. No GIF
-frames are decoded at runtime for startup or mascot motion.
+motion is drawn by `NeriWidget` in `src/widget/mascot.rs` with vector accents
+through `renderer.fill_quad` and no MSAA canvas target (`dfe128a`), avoiding
+the `+32.07 MiB` GPU VRAM cost of the earlier animated canvas. Ambient Neri
+cadence is throttled to 80 ms (12.5 FPS) on decorative surfaces (`dfe128a`),
+and mascot SVG drawing bounds are integer-snapped to prevent `vector::Cache`
+thrashing (`84383de`). `RedrawRequested(now)` checks in `src/widget/toast.rs`
+and `src/widget/motion_reveal.rs` use the frame timestamp to prevent
+intermittent CPU spins (`84383de`). No GIF frames are decoded at runtime for
+startup or mascot motion.
 
 ## 5. Documented design deviations from concept v0.2
 
@@ -322,17 +330,32 @@ places:
 
 ## 8. Cross-platform verification status
 
-- **Verified:** the M15 visual snapshot suite ran with the local GPU on
-  Windows and produced 1920×1080 screenshots for the FlowDepth Obsidian full
-  workspace, the Appearance/Motion settings page, and the starter workspace;
-  the curated copies are in `docs/brand/screenshots/`. Brand, Neri, motion
+- **Verified (Windows x64, `84383de`, `rustc 1.95.0`, `RUSTFLAGS="-D warnings"`, `--locked`):**
+  the complete 14-command local quality gate passed (981 default / 960
+  all-features tests, 0 failed; 6 doctests; 9/9 core + 27/27 catalog
+  indicators; standalone `flowsurface-cache` 32/32, `flowsurface-gex` 47/47,
+  `workspace_architecture` 3/3) with zero dependency or lockfile drift vs
+  `5fc5163`. The opt-in `render_m15_visual_snapshots` suite ran 18 real-GPU wgpu
+  headless renders across `1280×720`, `1920×1080`, `2560×1440`, and
+  `3840×2160`; 100%/125%/150% DPI; Obsidian, Classic, Light, and TokyoNight;
+  Settings Appearance wide/narrow/light, About+Updates, Starter
+  Obsidian/Light, Empty Search Palette + Market Picker, GEX Unavailable +
+  Reconnecting modal, and Startup Brand Reveal. Live isolated Windows 11
+  desktop before/after captures (`5fc5163` vs `84383de`) verified A/B/C/D
+  performance: Standard Active Working Set `186.61 MiB` (`-96.32 MiB` /
+  `-34.0%` vs pre-M15), Private `240.03 MiB` (`-30.50 MiB`), Dedicated GPU
+  `85.77 MiB` (`0.00 MiB` overhead), Startup ready `8,332 ms`, Active CPU
+  `234.4 ms` (4.7% while animating Neri at 12.5 FPS), Minimized CPU `125.0 ms`
+  (2.5%); Disabled Active CPU `171.9 ms` (3.4%). Brand, Neri, motion
   preference, transition gating, and predefined-theme tests run in the
-  workspace test suite. On Windows, reduced-motion detection uses
+  workspace suite. On Windows, reduced-motion detection uses
   `SPI_GETCLIENTAREAANIMATION`; the non-Windows fallback returns `false`.
-- **Not yet verified:** live interactive Windows desktop motion behavior under
-  OS reduced-motion changes, Linux and macOS runtime motion and mascot
-  rendering, non-Windows OS reduced-motion API detection, and an installed
-  Linux desktop package using the new icons and `flowdepth.desktop` entry.
-  Linux packaging changes are checked for shell syntax only. Do not claim
-  cross-platform GUI, package-install, or live exchange verification beyond
-  the checks actually run.
+- **Not yet verified:** remote cross-platform `Refactor CI` (branch remains
+  local, not pushed); Linux and macOS runtime motion and mascot rendering;
+  non-Windows OS reduced-motion API detection; an installed Linux desktop
+  package using the new icons and `flowdepth.desktop` entry (packaging changes
+  are checked for shell syntax only); and a live interactive exchange
+  WebSocket/REST session. No trademark legal search has been completed for the
+  FlowDepth name or Neri mascot. Do not claim cross-platform GUI,
+  package-install, or live exchange verification beyond the checks actually
+  run.

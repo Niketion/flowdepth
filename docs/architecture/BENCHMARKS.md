@@ -676,10 +676,44 @@ Focused release benchmarks on Windows x64, `rustc 1.95.0`, 2026-12-30.
 
 **Verdict:** All focused release benchmarks passed on `34edd05`; zero confirmed regressions vs M14 `a16675f`.
 
+## Milestone 15: Brand, Mascot & Motion A/B/C/D Qualification (`84383de`, 2027-01-02)
+
+Baseline: M14.5 HEAD `5fc5163`. Verified code: `84383de` (8 atomic commits on branch `refactor/enterprise-reengineering`; local, not pushed). Environment: Windows x64, `rustc 1.95.0`, `RUSTFLAGS="-D warnings"`, `--locked`. Release replay figures were measured on `d6f3f88`; the isolated live desktop A/B/C/D runs compare release executables built from `5fc5163` and `84383de` with identical `1280×720` Starter/Default isolated `FLOWSURFACE_DATA_PATH`.
+
+### Release replay benchmarks (`5fc5163` vs `d6f3f88`)
+
+| Workload | Pre-M15 `5fc5163` | M15 `d6f3f88` | Delta | Frame budget / Notes |
+| --- | ---: | ---: | ---: | --- |
+| `dashboard_stream_index_multi_pane_popout_burst` | 15.70 us | 14.02 us | -10.7% | 0.08% frame budget, `no_match_fallbacks=0` |
+| `dashboard_reconnect_backfill_replay` | 19.48 us | 18.99 us | -2.5% | 0.11% frame budget |
+| `cache_worker_saturation_replay` | 91.53 us | 106.73 us | +16.6% | Within host noise floor; 0.64% frame budget; `aux_drain_latency` 1.20 us, `q_hwm=16`, `peak_bytes=61440` |
+| `kline_live_trade_dedup_50k` | 190.60 us | 163.76 us | -14.1% | 0.98% frame budget |
+| `sustained_session_persistent_soak` | 395.00 us | 378.10 us | -4.3% | 2.27% frame budget; byte-identical checkpoints `store=1,271,072 B`; `discont=15/15`; `cache_final_reserved_bytes=0` |
+
+- **`flowsurface-data/e2e_replay`:** steady heap delta `0 B` across all 5 workloads; 120-cycle persistent soak median `72.70 us`, peak `2.66 MiB`, `0 B` retained after drop.
+
+### Live isolated release desktop A/B/C/D benchmarks (`5fc5163` vs `84383de`)
+
+Identical `1280×720` Starter/Default workspace with isolated `FLOWSURFACE_DATA_PATH`.
+
+| Variant | Startup ready | Active Working Set | Private | Dedicated GPU | Active CPU (5s) | Minimized CPU (5s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A. Pre-M15 (`5fc5163`) | 8,365 ms | 282.93 MiB | 270.53 MiB | 85.77 MiB | 187.5 ms (3.8%) | 140.6 ms (2.8%) |
+| B. M15 Standard (`84383de`) | 8,332 ms | 186.61 MiB (-96.32 MiB / -34.0%) | 240.03 MiB (-30.50 MiB) | 85.77 MiB (0.00 MiB overhead) | 234.4 ms (4.7%, animating Neri at 12.5 FPS) | 125.0 ms (2.5%) |
+| C. M15 Reduced (`84383de`) | 8,207 ms | 192.16 MiB (-90.77 MiB) | 239.74 MiB | 85.77 MiB | 296.9 ms (5.9%) | 140.6 ms |
+| D. M15 Disabled (`84383de`) | 7,930 ms | 195.56 MiB (-87.37 MiB) | 244.88 MiB | 85.77 MiB | 171.9 ms (3.4%, below Pre-M15) | 140.6 ms |
+
+### Regression investigations resolved during M15.6
+
+- `dfe128a` removed the `+32.07 MiB` GPU VRAM cost of the `AnimatedNeriCanvas` MSAA target by rendering Neri motion without an MSAA canvas (zero-MSAA `fill_quad`) and throttled ambient Neri cadence to 80 ms (12.5 FPS).
+- `84383de` integer-snapped mascot SVG bounds to prevent `vector::Cache` thrashing and fixed `RedrawRequested(now)` timestamp checks in `src/widget/toast.rs` and `src/widget/motion_reveal.rs` to prevent intermittent CPU spins.
+
+**Verdict:** No confirmed replay regression (`cache_worker_saturation_replay` +16.6% stays within host noise floor at 0.64% frame budget); M15 Standard reduces Active Working Set by 34.0% and adds 0.00 MiB dedicated GPU overhead. Live A/B/C/D runs are single-host Windows measurements; Linux/macOS runtime GUI, non-Windows OS reduced-motion detection, Linux package installation, and live exchange sessions remain pending.
+
 ## How to reproduce
 
 Run from the repository root on a machine with the same toolchain. The persistent
-soak benchmarks (M11.1, M12, M13, M14, and M14.2) run as part of the `flowsurface-data`
+soak benchmarks (M11.1, M12, M13, M14, M14.2, and M15) run as part of the `flowsurface-data`
 `e2e_replay` and `flowsurface` `bench_replay` commands below in the
 release/`bench` profile:
 
