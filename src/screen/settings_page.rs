@@ -1576,7 +1576,7 @@ mod tests {
         let theme = Theme::Custom(data::config::theme::default_theme().into());
         let network = data::Network::default();
         let network_editor = NetworkEditor::new(&network);
-        let (audio_stream, _) = AudioStream::new(data::AudioStream::default());
+        let audio_stream = AudioStream::headless(None);
         let layout_manager = LayoutManager::new();
         let tickers_table = test_tickers_table();
         let _element: Element<'_, AppMessage> = view(SettingsPageContext {
@@ -1690,7 +1690,7 @@ mod tests {
         let theme = Theme::Custom(data::config::theme::default_theme().into());
         let network = data::Network::default();
         let network_editor = NetworkEditor::new(&network);
-        let (audio_stream, _) = AudioStream::new(data::AudioStream::default());
+        let audio_stream = AudioStream::headless(None);
         let layout_manager = LayoutManager::new();
         let tickers_table = test_tickers_table();
         let update_state = crate::update::UpdateState::new(true, None);
