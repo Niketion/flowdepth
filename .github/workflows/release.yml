@@ -172,6 +172,7 @@ jobs:
       - quality
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ${{ matrix.target.os }}
+    timeout-minutes: 45
     permissions:
       contents: read
     strategy:
@@ -188,11 +189,16 @@ jobs:
             artifact: linux-x64
             command: bash scripts/package-linux.sh package x86_64
             package: target/release/flowsurface-x86_64-linux.tar.gz
-          - name: macOS universal
-            os: macos-15-intel
-            artifact: macos-universal
-            command: bash scripts/build-macos.sh universal
-            package: target/release/flowsurface-universal-macos.tar.gz
+          - name: macOS arm64
+            os: macos-latest
+            artifact: macos-arm64
+            command: bash scripts/build-macos.sh aarch64
+            package: target/release/flowsurface-aarch64-macos.tar.gz
+          - name: macOS x64
+            os: macos-latest
+            artifact: macos-x64
+            command: bash scripts/build-macos.sh x86_64
+            package: target/release/flowsurface-x86_64-macos.tar.gz
 
     steps:
       - name: Checkout dispatch commit
@@ -222,8 +228,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-release-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ matrix.target.artifact }}-cargo-release-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
+            ${{ matrix.target.artifact }}-cargo-release-
             ${{ runner.os }}-cargo-release-
             ${{ runner.os }}-cargo-
 
@@ -241,24 +248,79 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  package-macos-universal:
+    name: Package macOS universal
+    needs:
+      - validate
+      - quality
+      - package
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: macos-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - name: Download macOS arm64 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: flowdepth-macos-arm64
+          path: dist/arm64
+
+      - name: Download macOS x64 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: flowdepth-macos-x64
+          path: dist/x64
+
+      - name: Combine into universal macOS package
+        run: |
+          set -euo pipefail
+          mkdir -p dist/universal
+          tar -xzf dist/arm64/flowsurface-aarch64-macos.tar.gz -C dist/arm64
+          tar -xzf dist/x64/flowsurface-x86_64-macos.tar.gz -C dist/x64
+          lipo dist/arm64/flowsurface dist/x64/flowsurface -create -output dist/universal/flowsurface
+          lipo dist/universal/flowsurface -verify_arch arm64 x86_64
+          tar -czf dist/flowsurface-universal-macos.tar.gz -C dist/universal flowsurface
+
+      - name: Upload universal macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: flowdepth-macos-universal
+          path: dist/flowsurface-universal-macos.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
   publish:
     name: Publish release
     needs:
       - validate
       - quality
       - package
+      - package-macos-universal
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
 
     steps:
-      - name: Download platform artifacts
+      - name: Download Windows artifact
         uses: actions/download-artifact@v4
         with:
+          name: flowdepth-windows-x64
           path: dist
-          pattern: flowdepth-*
-          merge-multiple: true
+
+      - name: Download Linux artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: flowdepth-linux-x64
+          path: dist
+
+      - name: Download macOS universal artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: flowdepth-macos-universal
+          path: dist
 
       - name: Publish release
         env:
