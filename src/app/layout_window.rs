@@ -117,6 +117,7 @@ pub(crate) fn handle_window_event(
         window::Event::Resized(id, size) => {
             if id == window_state.main_window.id {
                 window_state.main_window_width = size.width;
+                window_state.main_window_height = size.height;
                 window_state.main_window_minimized = size.width <= 0.0 || size.height <= 0.0;
             }
         }
@@ -534,6 +535,7 @@ mod tests {
                 size: crate::window::default_size(),
             },
             main_window_width: 1280.0,
+            main_window_height: 720.0,
             main_window_minimized: false,
             motion_clock: std::time::Instant::now(),
             closing_startup_window: None,

@@ -75,6 +75,7 @@ pub struct PaletteContext<'a> {
     pub focused_is_maximized: bool,
     pub can_open_indicators: bool,
     pub debug_terminal_enabled: bool,
+    pub available_height: f32,
 }
 
 pub struct CommandPalette {
@@ -159,14 +160,6 @@ impl CommandPalette {
 
     pub fn view<'a>(&'a self, ctx: &PaletteContext<'_>) -> Element<'a, crate::Message> {
         let entries = matching_entries(ctx, &self.query);
-        iced::widget::responsive(move |available| self.view_sized(&entries, available)).into()
-    }
-
-    fn view_sized<'a>(
-        &'a self,
-        entries: &[CommandEntry],
-        available: iced::Size,
-    ) -> Element<'a, crate::Message> {
         let selected_index = if entries.is_empty() {
             None
         } else {
@@ -189,7 +182,7 @@ impl CommandPalette {
         .spacing(spacing::SM)
         .align_y(Alignment::Center);
 
-        let list_height = palette_list_height(entries.len(), available.height);
+        let list_height = palette_list_height(entries.len(), ctx.available_height);
 
         let list_content: Element<'a, crate::Message> = if entries.is_empty() {
             container(
@@ -638,6 +631,7 @@ mod tests {
                 focused_is_maximized: false,
                 can_open_indicators: false,
                 debug_terminal_enabled: false,
+                available_height: 720.0,
             }
         }
     }

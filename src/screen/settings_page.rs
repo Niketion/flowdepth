@@ -1082,6 +1082,7 @@ mod tests {
                 size: crate::window::default_size(),
             },
             main_window_width: 1280.0,
+            main_window_height: 720.0,
             main_window_minimized: false,
             motion_clock: std::time::Instant::now(),
             closing_startup_window: None,

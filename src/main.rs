@@ -379,6 +379,7 @@ enum Message {
 fn command_palette_context<'a>(
     workspace: &'a app::state::WorkspaceState,
     main_window: window::Id,
+    main_window_height: f32,
     debug_terminal_enabled: bool,
 ) -> modal::command_palette::PaletteContext<'a> {
     let dashboard = workspace.active_dashboard();
@@ -407,6 +408,7 @@ fn command_palette_context<'a>(
         focused_is_maximized,
         can_open_indicators,
         debug_terminal_enabled,
+        available_height: main_window_height,
     }
 }
 
@@ -584,6 +586,7 @@ impl Flowsurface {
                 startup_loading: StartupLoading::new(),
                 startup_main_window_target,
                 main_window_width: startup_main_window_target.size.width,
+                main_window_height: startup_main_window_target.size.height,
                 main_window_minimized: false,
                 motion_clock: Instant::now(),
                 closing_startup_window: None,
@@ -938,6 +941,7 @@ impl Flowsurface {
                     let ctx = command_palette_context(
                         &self.workspace,
                         self.window.main_window.id,
+                        self.window.main_window_height,
                         self.modals.debug_terminal.enabled(),
                     );
                     self.modals.command_palette.update(message, &ctx)
@@ -1702,6 +1706,7 @@ impl Flowsurface {
             let ctx = command_palette_context(
                 &self.workspace,
                 self.window.main_window.id,
+                self.window.main_window_height,
                 self.modals.debug_terminal.enabled(),
             );
             let palette_view = widget::motion_reveal::reveal(

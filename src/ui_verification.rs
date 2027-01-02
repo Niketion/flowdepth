@@ -1091,6 +1091,7 @@ fn views_construct_cleanly_across_resolutions_dpi_themes_and_data_states() {
                             focused_is_maximized: false,
                             can_open_indicators: true,
                             debug_terminal_enabled: false,
+                            available_height: 720.0,
                         });
                         let dashboard_view = dashboard.view(
                             &main_window,
@@ -3002,6 +3003,7 @@ fn render_m14_2_visual_snapshots() {
         focused_is_maximized: false,
         can_open_indicators: true,
         debug_terminal_enabled: false,
+        available_height: 720.0,
     };
     let _ = palette.update(crate::modal::command_palette::Message::Toggle, &palette_ctx);
     let mut palette_view: Element<'_, crate::Message> =
@@ -5431,6 +5433,7 @@ fn visual_m15_render_empty_searches(
         focused_is_maximized: false,
         can_open_indicators: false,
         debug_terminal_enabled: false,
+        available_height: 720.0,
     };
     let _ = palette.update(crate::modal::command_palette::Message::Toggle, &palette_ctx);
     let _ = palette.update(
