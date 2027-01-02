@@ -1,5 +1,5 @@
 name: Feature request
-description: Propose an improvement for Flowdepth
+description: Propose an improvement for FlowDepth
 title: "[Feature]: "
 labels:
   - enhancement
@@ -7,7 +7,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Describe the use case rather than a trading outcome. Open a discussion issue before implementing a major architectural change.
+        Describe the use case rather than a trading outcome. Open a discussion issue before implementing a major architectural change. Implementation pull requests target `develop`; `main` is the official release baseline.
   - type: textarea
     id: problem
     attributes:

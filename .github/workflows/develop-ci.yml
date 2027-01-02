@@ -1,13 +1,17 @@
-name: Develop CI
+name: CI
 
 on:
   push:
     branches:
+      - main
       - develop
 
   pull_request:
     branches:
+      - main
       - develop
+
+  workflow_call:
 
   workflow_dispatch:
 
@@ -20,17 +24,24 @@ env:
 
 jobs:
   quality:
-    name: Quality gate
-    if: >-
-      github.event_name != 'push' ||
-      !contains(join(github.event.commits.*.message, ' '), '[skip-ci]')
-    runs-on: ubuntu-latest
+    name: Quality gate (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+          - macos-15-intel
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Install Linux dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -57,208 +68,39 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      - name: Cargo check
-        run: cargo check --workspace --all-targets --all-features --locked
+      - name: Test release metadata predicates
+        shell: bash
+        run: |
+          mkdir -p target
+          rustc --edition 2024 --test -D warnings build.rs -o target/flowdepth-build-metadata-tests.exe
+          ./target/flowdepth-build-metadata-tests.exe
 
       - name: Cargo check (default features)
         run: cargo check --workspace --all-targets --locked
 
-      - name: Cargo clippy
-        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: Cargo check (all features)
+        run: cargo check --workspace --all-targets --all-features --locked
 
       - name: Cargo clippy (default features)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      - name: Run all tests
-        run: cargo test --workspace --all-targets --all-features --locked
+      - name: Cargo clippy (all features)
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
       - name: Run all tests (default features)
         run: cargo test --workspace --all-targets --locked
 
-      - name: Run doctests
-        run: cargo test --workspace --doc --all-features --locked
+      - name: Run all tests (all features)
+        run: cargo test --workspace --all-targets --all-features --locked
 
       - name: Run doctests (default features)
         run: cargo test --workspace --doc --locked
+
+      - name: Run doctests (all features)
+        run: cargo test --workspace --doc --all-features --locked
 
       - name: Validate bundled indicator sources
         run: cargo run --locked -p flowsurface-indicator-engine --bin flowsurface-indicator -- test data/indicators/sources --namespace core
 
       - name: Validate catalog indicator sources
         run: cargo run --locked -p flowsurface-indicator-engine --bin flowsurface-indicator -- test indicators/sources --namespace catalog
-
-  prepare-release:
-    name: Prepare develop prerelease
-    needs:
-      - quality
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    outputs:
-      tag: ${{ steps.release.outputs.tag }}
-
-    steps:
-      - name: Checkout repository history
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          fetch-tags: true
-
-      - name: Create draft prerelease
-        id: release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          short_sha="${GITHUB_SHA::7}"
-          tag="develop-${short_sha}"
-          notes_file="${RUNNER_TEMP}/develop-release-notes.md"
-          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
-
-          previous_tag=""
-          previous_distance=""
-          while IFS= read -r candidate; do
-            if [ "$candidate" = "$tag" ]; then
-              continue
-            fi
-
-            if git rev-parse --verify --quiet "refs/tags/${candidate}^{commit}" >/dev/null && \
-               git merge-base --is-ancestor "$candidate" "$GITHUB_SHA"; then
-              distance="$(git rev-list --count "${candidate}..${GITHUB_SHA}")"
-              if [ -z "$previous_distance" ] || [ "$distance" -lt "$previous_distance" ]; then
-                previous_tag="$candidate"
-                previous_distance="$distance"
-              fi
-            fi
-          done < <(
-            gh release list \
-              --limit 100 \
-              --json tagName,isDraft,isPrerelease \
-              --jq '.[] | select(.isDraft == false and .isPrerelease == true and (.tagName | startswith("develop-"))) | .tagName'
-          )
-
-          {
-            echo "# FlowDepth Beta"
-            echo
-            echo "Automated beta build from the \`develop\` branch at commit [\`${short_sha}\`](https://github.com/${GH_REPO}/commit/${GITHUB_SHA})."
-            echo
-            echo "Platforms: Windows x64, Linux x64, and universal macOS. The application binary remains named \`flowsurface\` for upstream compatibility."
-            echo
-            echo "> This is experimental beta software. Back up important layouts before updating; regressions may occur."
-            echo
-
-            if [ -n "$previous_tag" ]; then
-              echo "## Changes since [\`${previous_tag}\`](https://github.com/${GH_REPO}/releases/tag/${previous_tag})"
-              echo
-              git log "${previous_tag}..${GITHUB_SHA}" \
-                --pretty=format:'- [`%h`](https://github.com/'"${GH_REPO}"'/commit/%H) %s'
-              echo
-              echo
-              echo "[View full diff](https://github.com/${GH_REPO}/compare/${previous_tag}...${GITHUB_SHA})"
-            else
-              echo "## Changes"
-              echo
-              echo "No previous published develop build was found."
-              echo
-              git log -1 "$GITHUB_SHA" \
-                --pretty=format:'- [`%h`](https://github.com/'"${GH_REPO}"'/commit/%H) %s'
-              echo
-            fi
-          } > "$notes_file"
-
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release edit "$tag" \
-              --title "FlowDepth Beta develop-${short_sha}" \
-              --notes-file "$notes_file"
-          else
-            gh release create "$tag" \
-              --target "$GITHUB_SHA" \
-              --title "FlowDepth Beta develop-${short_sha}" \
-              --notes-file "$notes_file" \
-              --draft \
-              --prerelease
-          fi
-
-  build:
-    name: Build ${{ matrix.target.name }}
-    needs:
-      - prepare-release
-    runs-on: ${{ matrix.target.os }}
-    permissions:
-      contents: write
-    strategy:
-      fail-fast: false
-      matrix:
-        target:
-          - name: Windows x64
-            os: windows-latest
-            command: bash scripts/build-windows.sh x86_64
-            package: target/release/flowsurface-x86_64-windows.zip
-          - name: Linux x64
-            os: ubuntu-latest
-            command: bash scripts/package-linux.sh package x86_64
-            package: target/release/flowsurface-x86_64-linux.tar.gz
-          - name: macOS universal
-            os: macos-15-intel
-            command: bash scripts/build-macos.sh universal
-            package: target/release/flowsurface-universal-macos.tar.gz
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential \
-            pkg-config \
-            libudev-dev \
-            libxkbcommon-dev \
-            libasound2-dev
-
-      - name: Install configured Rust toolchain
-        run: rustup show
-
-      - name: Cache Cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-release-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-release-
-            ${{ runner.os }}-cargo-
-
-      - name: Build package
-        run: ${{ matrix.target.command }}
-
-      - name: Upload package to GitHub Release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
-          PACKAGE_PATH: ${{ matrix.target.package }}
-        run: gh release upload "$RELEASE_TAG" "$PACKAGE_PATH" --clobber
-
-  publish-release:
-    name: Publish develop prerelease
-    needs:
-      - prepare-release
-      - build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-
-    steps:
-      - name: Publish prerelease
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
-        run: gh release edit "$RELEASE_TAG" --draft=false --prerelease

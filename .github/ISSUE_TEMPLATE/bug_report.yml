@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a reproducible problem in Flowdepth
+description: Report a reproducible problem in FlowDepth
 title: "[Bug]: "
 labels:
   - bug
@@ -7,12 +7,12 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting a problem. Search existing issues first and remove sensitive information from logs, screenshots, and layouts.
+        Thanks for reporting a problem. Search existing issues first and remove sensitive information from logs, screenshots, and layouts. Official releases are tagged from `main` (for example `v1.0.0-rc1` or `v1.0.0`); development builds target `develop` and show a commit SHA.
   - type: input
     id: version
     attributes:
-      label: Flowdepth version or commit
-      description: Use the release tag (for example, develop-abcdef0) or full Git commit.
+      label: FlowDepth version or commit
+      description: Use the release tag (for example, v1.0.0-rc1 or v1.0.0) or the commit SHA and build label shown in the app.
     validations:
       required: true
   - type: input

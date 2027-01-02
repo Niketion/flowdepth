@@ -1,3 +1,5 @@
+> Open pull requests against `develop`. `main` is the official release baseline and receives release-ready commits. Release tags use `v` plus the Cargo version, for example `v1.0.0-rc1` (prerelease) or `v1.0.0` (stable).
+
 ## Description
 
 Describe the change and its user-visible effect.
@@ -15,10 +17,12 @@ Explain the problem or need. Link related issues where applicable.
 
 ## Checks performed
 
+CI runs the full quality gate on Linux, Windows and macOS for pull requests targeting `develop` or `main`.
+
 - [ ] `cargo fmt --all -- --check`
-- [ ] `cargo check --workspace --all-targets --all-features --locked`
-- [ ] `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`
-- [ ] `cargo test --workspace --all-targets --all-features --locked`
+- [ ] Default-features and all-features `cargo check`, Clippy and workspace tests with `--locked` and `RUSTFLAGS=-D warnings`
+- [ ] Doctests with default and all features
+- [ ] Indicator catalog validation for the core and catalog namespaces
 - [ ] Relevant manual testing described below
 
 Manual testing notes:
