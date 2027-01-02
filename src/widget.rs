@@ -23,6 +23,7 @@ pub mod market_picker;
 pub mod mascot;
 pub mod motion_reveal;
 pub mod multi_split;
+pub mod startup_splash;
 pub mod toast;
 pub mod tooltip;
 pub mod workspace_preview;

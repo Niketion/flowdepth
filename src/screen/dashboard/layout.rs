@@ -597,4 +597,26 @@ mod startup_load_status_tests {
         assert_eq!(status.loading_panes, 0);
         assert!(status.is_ready());
     }
+
+    #[test]
+    fn waiting_streams_and_placeholder_content_keep_startup_unfinished() {
+        let pane = pane::State::from_config(
+            pane::Content::TimeAndSales(None),
+            vec![data::stream::PersistStreamKind::Trades {
+                ticker: exchange::Ticker::new(
+                    "BTCUSDT",
+                    exchange::adapter::Exchange::BinanceLinear,
+                ),
+            }],
+            data::layout::pane::Settings::default(),
+        );
+        let dashboard =
+            Dashboard::from_config(Configuration::Pane(pane), Vec::new(), uuid::Uuid::new_v4());
+        let status = dashboard.startup_load_status(window::Id::unique());
+
+        assert_eq!(status.pane_count, 1);
+        assert_eq!(status.unresolved_streams, 1);
+        assert_eq!(status.initializing_panes, 1);
+        assert!(!status.is_ready());
+    }
 }

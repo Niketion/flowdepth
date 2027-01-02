@@ -38,15 +38,14 @@ use screen::dashboard::{self, Dashboard};
 use widget::{
     confirm_dialog_container,
     mascot::{self, NeriState},
+    startup_splash,
     toast::{self, Toast},
     tooltip,
 };
 
 use iced::{
     Alignment, Element, Length, Subscription, Task, keyboard, padding,
-    widget::{
-        button, column, container, progress_bar, row, text, tooltip::Position as TooltipPosition,
-    },
+    widget::{button, column, container, row, text, tooltip::Position as TooltipPosition},
 };
 use std::{
     borrow::Cow,
@@ -62,10 +61,8 @@ use windowing::WindowingMode;
 /// These are useful for debugging multi-window issues but noisy in normal use.
 const DEBUG_WINDOW_DIAGNOSTICS: bool = false;
 
-const STARTUP_MIN_VISIBLE: Duration = Duration::from_millis(900);
-const STARTUP_READY_SETTLE: Duration = Duration::from_millis(650);
-const STARTUP_WINDOW_WIDTH: f32 = 500.0;
-const STARTUP_WINDOW_HEIGHT: f32 = 420.0;
+const STARTUP_WINDOW_WIDTH: f32 = 640.0;
+const STARTUP_WINDOW_HEIGHT: f32 = 400.0;
 
 fn template_file_name(name: &str) -> String {
     let stem = name
@@ -163,16 +160,19 @@ struct StartupMainWindowTarget {
 #[derive(Debug)]
 struct StartupLoading {
     started_at: Instant,
-    ready_since: Option<Instant>,
     finished: bool,
+    visual_progress: f32,
+    last_visual_update: Instant,
 }
 
 impl StartupLoading {
     fn new() -> Self {
+        let now = Instant::now();
         Self {
-            started_at: Instant::now(),
-            ready_since: None,
+            started_at: now,
             finished: false,
+            visual_progress: 0.0,
+            last_visual_update: now,
         }
     }
 
@@ -180,68 +180,106 @@ impl StartupLoading {
         !self.finished
     }
 
+    /// Releases startup animation state once the splash window completes.
+    fn finish(&mut self, now: Instant) {
+        self.finished = true;
+        self.visual_progress = 0.0;
+        self.last_visual_update = now;
+    }
+
+    /// Transitions immediately on the first tick whose dependencies are ready.
+    ///
+    /// `startup_dependencies_ready` is synchronously accurate while the splash
+    /// is visible: metadata completion leaves saved panes `Waiting` with
+    /// placeholder content until later ticks resolve streams and initialize
+    /// charts, so readiness cannot flap true between metadata completion and
+    /// chart initialization. Once every guard clears there is no artificial
+    /// minimum-visible or settle delay.
+    ///
+    /// Subtle edge case: after `ResolveContent` creates a chart, the pane
+    /// remains `Ready` until its first interval-driven fetch marks it
+    /// `Loading`. If streams and connectivity finish inside that window, the
+    /// splash completes one fetch interval before historical data arrives;
+    /// this keeps workspaces whose charts never fetch (for example news) from
+    /// holding startup open.
     fn observe(&mut self, ready: bool, now: Instant) -> bool {
+        if self.finished || !ready {
+            return false;
+        }
+        self.finish(now);
+        true
+    }
+
+    /// Smooths visual progress in Standard visible mode and snaps it otherwise.
+    /// The displayed value never exceeds the truthful target.
+    fn animate(
+        &mut self,
+        target: f32,
+        preference: data::MotionPreference,
+        window_visible: bool,
+        now: Instant,
+    ) {
         if self.finished {
-            return false;
+            return;
         }
-        if !ready {
-            self.ready_since = None;
-            return false;
+        let target = if target.is_finite() {
+            target.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if preference == data::MotionPreference::Standard && window_visible {
+            let dt = now
+                .saturating_duration_since(self.last_visual_update)
+                .as_secs_f32();
+            self.visual_progress =
+                startup_splash::smooth_progress(self.visual_progress, target, dt);
+        } else {
+            self.visual_progress = target;
         }
+        self.last_visual_update = now;
+    }
 
-        let ready_since = *self.ready_since.get_or_insert(now);
-        if now.duration_since(self.started_at) >= STARTUP_MIN_VISIBLE
-            && now.duration_since(ready_since) >= STARTUP_READY_SETTLE
-        {
-            self.finished = true;
-            return true;
-        }
-
-        false
+    fn visual_progress(&self) -> f32 {
+        self.visual_progress
     }
 }
 
-struct StartupViewState {
-    progress: f32,
-    detail: String,
+fn startup_progress_snapshot(
+    workspace: &app::state::WorkspaceState,
+    window_state: &app::state::WindowState,
+    market: &app::state::MarketServices,
+    gex: &app::state::GexServices,
+) -> startup_splash::StartupProgressSnapshot {
+    let (metadata_loaded, metadata_total) = workspace.sidebar.metadata_loading_progress();
+    let mut dashboard = workspace
+        .active_dashboard()
+        .startup_load_status(window_state.main_window.id);
+    if gex.deribit_options_client.is_none() {
+        dashboard.loading_gex = 0;
+    }
+
+    startup_splash::StartupProgressSnapshot {
+        metadata_loading: workspace.sidebar.is_metadata_loading(),
+        metadata_loaded,
+        metadata_total,
+        unresolved_streams: dashboard.unresolved_streams,
+        initializing_panes: dashboard.initializing_panes,
+        loading_panes: dashboard.loading_panes,
+        loading_gex: dashboard.loading_gex,
+        pane_count: dashboard.pane_count,
+        connectivity_online: market.market_connectivity.is_online(),
+        connected_streams: market.market_connectivity.connected_count(),
+        expected_streams: market.market_connectivity.expected_count(),
+    }
 }
 
 fn startup_loading_content(
-    state: StartupViewState,
-    reveal_progress: Option<f32>,
+    state: startup_splash::StartupViewState,
+    visual_progress: f32,
+    motion: startup_splash::StartupSplashMotion,
+    variant: style::brand::BrandMarkVariant,
 ) -> Element<'static, Message> {
-    let modal = container(
-        column![
-            style::brand::startup_brand_mark::<Message>(112.0, reveal_progress),
-            text("Starting FlowDepth")
-                .size(crate::style::text_size::TITLE)
-                .font(iced::Font {
-                    weight: iced::font::Weight::Bold,
-                    ..Default::default()
-                }),
-            text(style::brand::BRAND_TAGLINE)
-                .size(crate::style::text_size::SMALL)
-                .style(style::secondary_text),
-            progress_bar(0.0..=1.0, state.progress).girth(Length::Fixed(8.0)),
-            text(state.detail)
-                .size(crate::style::text_size::BODY)
-                .style(style::secondary_text),
-        ]
-        .width(Length::Fill)
-        .align_x(Alignment::Center)
-        .spacing(16),
-    )
-    .width(Length::Fixed(440.0))
-    .padding([28, 34])
-    .style(style::startup_modal);
-
-    container(modal)
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .align_x(Alignment::Center)
-        .align_y(Alignment::Center)
-        .style(style::startup_backdrop)
-        .into()
+    startup_splash::view(state, visual_progress, motion, variant)
 }
 
 fn connection_lost_modal_content(
@@ -1258,119 +1296,44 @@ impl Flowsurface {
         }
     }
 
-    fn startup_view_state(&self) -> StartupViewState {
-        let (metadata_loaded, metadata_total) = self.workspace.sidebar.metadata_loading_progress();
-        let mut dashboard = self
-            .active_dashboard()
-            .startup_load_status(self.window.main_window.id);
-        if self.gex.deribit_options_client.is_none() {
-            dashboard.loading_gex = 0;
-        }
-
-        if self.workspace.sidebar.is_metadata_loading() {
-            let ratio = if metadata_total == 0 {
-                0.0
-            } else {
-                metadata_loaded as f32 / metadata_total as f32
-            };
-            return StartupViewState {
-                progress: 0.08 + ratio * 0.24,
-                detail: format!("Loading market metadata ({metadata_loaded}/{metadata_total})…"),
-            };
-        }
-        if dashboard.unresolved_streams > 0 {
-            return StartupViewState {
-                progress: 0.42,
-                detail: format!(
-                    "Resolving data sources for {} chart{}…",
-                    dashboard.unresolved_streams,
-                    if dashboard.unresolved_streams == 1 {
-                        ""
-                    } else {
-                        "s"
-                    }
-                ),
-            };
-        }
-        if dashboard.initializing_panes > 0 {
-            return StartupViewState {
-                progress: 0.56,
-                detail: format!(
-                    "Preparing {} chart{}…",
-                    dashboard.initializing_panes,
-                    if dashboard.initializing_panes == 1 {
-                        ""
-                    } else {
-                        "s"
-                    }
-                ),
-            };
-        }
-        if !self.market.market_connectivity.is_online() {
-            let connected = self.market.market_connectivity.connected_count();
-            let expected = self.market.market_connectivity.expected_count();
-            let ratio = if expected == 0 {
-                0.0
-            } else {
-                connected as f32 / expected as f32
-            };
-            return StartupViewState {
-                progress: 0.62 + ratio * 0.14,
-                detail: if expected == 0 {
-                    "Starting market services…".to_string()
-                } else {
-                    format!("Connecting market streams ({connected}/{expected})…")
-                },
-            };
-        }
-        if dashboard.loading_panes > 0 {
-            return StartupViewState {
-                progress: 0.82,
-                detail: format!(
-                    "Loading initial data for {} chart{}…",
-                    dashboard.loading_panes,
-                    if dashboard.loading_panes == 1 {
-                        ""
-                    } else {
-                        "s"
-                    }
-                ),
-            };
-        }
-        if dashboard.loading_gex > 0 {
-            return StartupViewState {
-                progress: 0.92,
-                detail: "Loading options and GEX data…".to_string(),
-            };
-        }
-
-        StartupViewState {
-            progress: 0.98,
-            detail: if dashboard.pane_count == 0 {
-                "Preparing workspace…".to_string()
-            } else {
-                "Opening workspace…".to_string()
-            },
-        }
+    fn startup_view_state(&self) -> startup_splash::StartupViewState {
+        startup_progress_snapshot(&self.workspace, &self.window, &self.market, &self.gex)
+            .view_state()
     }
 
     fn startup_loading_view(&self) -> Element<'_, Message> {
         let state = self.startup_view_state();
-        let reveal_progress = if self.workspace.effective_motion_preference()
-            == data::MotionPreference::Standard
-            && self.window.is_main_window_visible()
-        {
-            let elapsed = self
-                .window
-                .motion_clock
-                .saturating_duration_since(self.window.startup_loading.started_at);
-            let duration = Duration::from_millis(style::motion::DURATION_STARTUP_MS);
-            (elapsed < duration)
-                .then(|| (elapsed.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0))
+        let active = self.window.startup_loading.is_active();
+        let visual_progress = if active {
+            self.window.startup_loading.visual_progress()
         } else {
-            None
+            state.progress
         };
-        startup_loading_content(state, reveal_progress)
+        let splash_style = startup_splash::startup_splash_style(
+            active,
+            self.workspace.effective_motion_preference(),
+            self.window.is_main_window_visible(),
+        );
+        let motion = match splash_style {
+            startup_splash::StartupSplashStyle::Animated => {
+                let elapsed = self
+                    .window
+                    .motion_clock
+                    .saturating_duration_since(self.window.startup_loading.started_at)
+                    .as_secs_f32();
+                startup_splash::StartupSplashMotion::Animated {
+                    elapsed_secs: elapsed,
+                }
+            }
+            startup_splash::StartupSplashStyle::StaticFramed => {
+                startup_splash::StartupSplashMotion::StaticFramed
+            }
+            startup_splash::StartupSplashStyle::Static => {
+                startup_splash::StartupSplashMotion::Static
+            }
+        };
+        let variant = style::brand::mark_variant_for_theme(&self.workspace.theme.0);
+        startup_loading_content(state, visual_progress, motion, variant)
     }
 
     fn view(&self, id: window::Id) -> Element<'_, Message> {
@@ -1386,7 +1349,7 @@ impl Flowsurface {
             return container(column![])
                 .width(Length::Fill)
                 .height(Length::Fill)
-                .style(style::startup_backdrop)
+                .style(style::startup_surface)
                 .into();
         }
 
@@ -2283,25 +2246,157 @@ impl Flowsurface {
 
 #[cfg(test)]
 mod startup_tests {
-    use super::{STARTUP_MIN_VISIBLE, STARTUP_READY_SETTLE, StartupLoading};
+    use super::StartupLoading;
+    use crate::widget::startup_splash::StartupProgressSnapshot;
+    use data::MotionPreference;
     use std::time::{Duration, Instant};
 
-    #[test]
-    fn startup_finishes_only_after_dependencies_stay_ready() {
-        let now = Instant::now();
-        let mut startup = StartupLoading {
-            started_at: now - STARTUP_MIN_VISIBLE,
-            ready_since: None,
-            finished: false,
-        };
+    fn ready_snapshot() -> StartupProgressSnapshot {
+        StartupProgressSnapshot {
+            metadata_loading: false,
+            metadata_loaded: 4,
+            metadata_total: 4,
+            unresolved_streams: 0,
+            initializing_panes: 0,
+            loading_panes: 0,
+            loading_gex: 0,
+            pane_count: 2,
+            connectivity_online: true,
+            connected_streams: 3,
+            expected_streams: 3,
+        }
+    }
 
-        assert!(!startup.observe(true, now));
-        assert!(!startup.observe(false, now + Duration::from_millis(100)));
-        assert!(!startup.observe(true, now + Duration::from_millis(200)));
+    #[test]
+    fn startup_transitions_immediately_on_first_ready_tick() {
+        let now = Instant::now();
+        let mut startup = StartupLoading::new();
+        assert!(startup.is_active());
+        assert!(!startup.observe(false, now));
+        assert!(!startup.observe(false, now + Duration::from_millis(16)));
+        assert!(startup.observe(true, now + Duration::from_millis(16)));
+        assert!(!startup.is_active());
+        assert!(!startup.observe(true, now + Duration::from_millis(32)));
+    }
+
+    #[test]
+    fn startup_does_not_flap_ready_before_streams_and_charts_initialize() {
+        let now = Instant::now();
+        let mut startup = StartupLoading::new();
+        let mut snapshot = ready_snapshot();
+        snapshot.unresolved_streams = 2;
+        snapshot.initializing_panes = 2;
+        snapshot.connectivity_online = false;
+        assert!(!snapshot.dependencies_ready());
+        assert!(!startup.observe(snapshot.dependencies_ready(), now));
+
+        // Streams resolved, but saved panes still have placeholder content.
+        snapshot.unresolved_streams = 0;
+        snapshot.connectivity_online = true;
+        assert!(!snapshot.dependencies_ready());
+        assert!(!startup.observe(
+            snapshot.dependencies_ready(),
+            now + Duration::from_millis(16)
+        ));
+
+        // Chart initialized, initial data still loading.
+        snapshot.initializing_panes = 0;
+        snapshot.loading_panes = 1;
+        assert!(!snapshot.dependencies_ready());
+        assert!(!startup.observe(
+            snapshot.dependencies_ready(),
+            now + Duration::from_millis(32)
+        ));
+
+        snapshot.loading_panes = 0;
+        assert!(snapshot.dependencies_ready());
         assert!(startup.observe(
-            true,
-            now + Duration::from_millis(200) + STARTUP_READY_SETTLE
+            snapshot.dependencies_ready(),
+            now + Duration::from_millis(48)
         ));
         assert!(!startup.is_active());
+    }
+
+    #[test]
+    fn startup_visual_progress_smooths_only_in_standard_visible_mode() {
+        let now = Instant::now();
+        let mut startup = StartupLoading::new();
+        startup.animate(
+            0.5,
+            MotionPreference::Standard,
+            true,
+            now + Duration::from_millis(16),
+        );
+        let first = startup.visual_progress();
+        assert!(
+            first > 0.0 && first < 0.5,
+            "smoothed progress must stay below its target"
+        );
+        startup.animate(
+            0.5,
+            MotionPreference::Standard,
+            true,
+            now + Duration::from_millis(32),
+        );
+        let second = startup.visual_progress();
+        assert!(second > first && second < 0.5);
+
+        startup.animate(
+            0.5,
+            MotionPreference::Reduced,
+            true,
+            now + Duration::from_millis(48),
+        );
+        assert_eq!(startup.visual_progress(), 0.5);
+
+        startup.animate(
+            0.3,
+            MotionPreference::Standard,
+            true,
+            now + Duration::from_millis(64),
+        );
+        assert!(startup.visual_progress() >= 0.3 && startup.visual_progress() < 0.5);
+
+        let mut disabled = StartupLoading::new();
+        disabled.animate(
+            0.42,
+            MotionPreference::Disabled,
+            true,
+            now + Duration::from_millis(16),
+        );
+        assert_eq!(disabled.visual_progress(), 0.42);
+
+        let mut hidden = StartupLoading::new();
+        hidden.animate(
+            0.42,
+            MotionPreference::Standard,
+            false,
+            now + Duration::from_millis(16),
+        );
+        assert_eq!(hidden.visual_progress(), 0.42);
+    }
+
+    #[test]
+    fn startup_finish_releases_animation_state() {
+        let now = Instant::now();
+        let mut startup = StartupLoading::new();
+        startup.animate(
+            0.5,
+            MotionPreference::Reduced,
+            true,
+            now + Duration::from_millis(16),
+        );
+        assert_eq!(startup.visual_progress(), 0.5);
+        assert!(startup.observe(true, now + Duration::from_millis(32)));
+        assert!(!startup.is_active());
+        assert_eq!(startup.visual_progress(), 0.0);
+
+        startup.animate(
+            0.8,
+            MotionPreference::Standard,
+            true,
+            now + Duration::from_millis(48),
+        );
+        assert_eq!(startup.visual_progress(), 0.0);
     }
 }

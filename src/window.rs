@@ -32,7 +32,9 @@ pub fn startup_popup_settings(size: Size) -> Settings {
     popup.max_size = Some(size);
     popup.resizable = false;
     popup.decorations = false;
-    popup.transparent = true;
+    // The splash paints one opaque continuous surface; avoiding a layered
+    // transparent window prevents halo artifacts on Windows.
+    popup.transparent = false;
     popup.exit_on_close_request = false;
 
     #[cfg(target_os = "windows")]
@@ -207,6 +209,7 @@ fn platform_work_areas() -> Option<Vec<WorkArea>> {
 #[derive(Debug, Clone, Copy)]
 pub enum Event {
     CloseRequested(window::Id),
+    Closed(window::Id),
     #[cfg(target_os = "windows")]
     Opened(window::Id),
     Focused(window::Id),
@@ -229,6 +232,7 @@ fn filtered_events(
         iced::Event::Window(iced::window::Event::CloseRequested) => {
             Some(Event::CloseRequested(window))
         }
+        iced::Event::Window(iced::window::Event::Closed) => Some(Event::Closed(window)),
         iced::Event::Window(iced::window::Event::Focused) => Some(Event::Focused(window)),
         iced::Event::Window(iced::window::Event::Unfocused) => Some(Event::Unfocused(window)),
         iced::Event::Window(iced::window::Event::Resized(size)) => {
@@ -328,6 +332,40 @@ mod tests {
             pos_x: x,
             pos_y: y,
         }
+    }
+
+    #[test]
+    fn startup_popup_settings_are_opaque_borderless_and_fixed_size() {
+        let size = Size::new(640.0, 400.0);
+        let popup = startup_popup_settings(size);
+
+        assert_eq!(popup.size, size);
+        assert_eq!(popup.min_size, Some(size));
+        assert_eq!(popup.max_size, Some(size));
+        assert!(matches!(popup.position, Position::Centered));
+        assert!(!popup.resizable);
+        assert!(!popup.decorations);
+        assert!(!popup.transparent);
+        assert!(!popup.exit_on_close_request);
+        #[cfg(target_os = "windows")]
+        {
+            assert!(popup.platform_specific.skip_taskbar);
+            assert!(matches!(
+                popup.platform_specific.corner_preference,
+                iced::window::settings::platform::CornerPreference::Round
+            ));
+        }
+    }
+
+    #[test]
+    fn closed_window_event_is_forwarded_with_its_id() {
+        let id = window::Id::unique();
+        let event = filtered_events(
+            iced::Event::Window(iced::window::Event::Closed),
+            iced::event::Status::Ignored,
+            id,
+        );
+        assert!(matches!(event, Some(Event::Closed(closed)) if closed == id));
     }
 
     #[test]

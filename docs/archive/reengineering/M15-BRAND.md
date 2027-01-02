@@ -73,7 +73,9 @@ These files are compiled or packaged with the application and live under
 - [`assets/brand/app-icon.svg`](../../../assets/brand/app-icon.svg) and
   [`assets/brand/app-icon-256.png`](../../../assets/brand/app-icon-256.png): square
   application icon in vector and 256×256 raster forms. The SVG is embedded for
-  the in-app icon and startup reveal; both files feed desktop packaging.
+  the in-app application icon; both files feed desktop packaging. The startup
+  splash uses the standalone transparent brand symbol (`mark-primary.svg` /
+  `mark_variant_for_theme`) rather than the square OS icon.
 - [`assets/brand/neri/`](../../../assets/brand/neri): eight canonical Neri SVG
   states, embedded by `src/widget/mascot.rs`.
 - [`assets/icon.ico`](../../../assets/icon.ico): Windows executable icon embedded by
@@ -232,19 +234,42 @@ Lifecycle handling is explicit:
 ### Native startup and mascot motion
 
 The legacy 512×512 `startup-loading.gif` was removed in commit `897b1e7`.
-`style::brand::startup_brand_mark` now draws the canonical `app-icon.svg`
-geometry on a fixed-size canvas with a wave draw-in and shimmer over
-`DURATION_STARTUP_MS` (750 ms) under `Standard` motion and a visible window;
-otherwise it renders the static `app_icon_svg` immediately. Neri ambient
-motion is drawn by `NeriWidget` in `src/widget/mascot.rs` with vector accents
-through `renderer.fill_quad` and no MSAA canvas target (`dfe128a`), avoiding
-the `+32.07 MiB` GPU VRAM cost of the earlier animated canvas. Ambient Neri
-cadence is throttled to 80 ms (12.5 FPS) on decorative surfaces (`dfe128a`),
-and mascot SVG drawing bounds are integer-snapped to prevent `vector::Cache`
-thrashing (`84383de`). `RedrawRequested(now)` checks in `src/widget/toast.rs`
-and `src/widget/motion_reveal.rs` use the frame timestamp to prevent
-intermittent CPU spins (`84383de`). No GIF frames are decoded at runtime for
-startup or mascot motion.
+The redesigned startup splash (`src/widget/startup_splash.rs` and
+`style::brand::startup_brand_mark`) renders a single continuous `640×400`
+opaque `tokens.app_bg` surface (FlowDepth Obsidian `#0B1118` by default, with
+zero inner cards, panels, or icon tile borders):
+
+- **`Standard` motion (visible window):** draws the standalone transparent
+  `104:84` FlowDepth dual-wave brand symbol with a left-to-right reveal over
+  `DURATION_STARTUP_MS` (750 ms) followed by a subtle breathing shimmer, framed
+  by whisper-subtle expanding underwater sonar rings, three layered horizontal
+  liquidity wave ribbons with radial central mark clearance and smooth edge
+  fade, restrained drifting motes, a non-blocking `FLOWDEPTH` wordmark and
+  `"See beyond the surface."` tagline fade-in, and a refined `4.5 px` pill
+  progress bar paired with truthful five-stage status text and an `N / 5`
+  `AZERET_MONO` counter.
+- **`Reduced` motion:** renders the static standalone transparent brand mark
+  with calm static sonar rings and wave framing, immediate typography, snapped
+  progress, and no continuous motion clock ticking.
+- **`Disabled` motion (or hidden window):** renders the static standalone
+  transparent brand mark on plain `tokens.app_bg` with immediate typography,
+  snapped progress, and zero animation layers or clock updates.
+- **Immediate transition and resource release:** artificial startup holds
+  (`STARTUP_MIN_VISIBLE` and `STARTUP_READY_SETTLE`) have been removed so the
+  workspace opens immediately once truthful startup dependencies are ready.
+  Upon completion, startup visual progress state is reset, the splash window is
+  closed, `closing_startup_window` is cleared on `window::Event::Closed`, and
+  startup contributes zero post-launch ticks or GPU surfaces.
+
+Neri ambient motion is drawn by `NeriWidget` in `src/widget/mascot.rs` with
+vector accents through `renderer.fill_quad` and no MSAA canvas target
+(`dfe128a`), avoiding the `+32.07 MiB` GPU VRAM cost of the earlier animated
+canvas. Ambient Neri cadence is throttled to 80 ms (12.5 FPS) on decorative
+surfaces (`dfe128a`), and mascot SVG drawing bounds are integer-snapped to
+prevent `vector::Cache` thrashing (`84383de`). `RedrawRequested(now)` checks
+in `src/widget/toast.rs` and `src/widget/motion_reveal.rs` use the frame
+timestamp to prevent intermittent CPU spins (`84383de`). No GIF frames are
+decoded at runtime for startup or mascot motion.
 
 ## 5. Documented design deviations from concept v0.2
 

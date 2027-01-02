@@ -115,6 +115,11 @@ pub(crate) fn handle_window_event(
 
             return window::collect_window_specs(active_windows, Message::ExitRequested);
         }
+        window::Event::Closed(id) => {
+            if window_state.closing_startup_window == Some(id) {
+                window_state.closing_startup_window = None;
+            }
+        }
         window::Event::Resized(id, size) => {
             if id == window_state.main_window.id {
                 window_state.main_window_width = size.width;
@@ -508,6 +513,38 @@ mod tests {
     use exchange::unit::Price;
     use exchange::{Ticker, TickerInfo, adapter::Exchange};
     use uuid::Uuid;
+
+    #[test]
+    fn closed_startup_window_event_clears_closing_window_reference() {
+        let handles = test_handles();
+        let mut workspace = test_workspace(LayoutManager::new(), &handles);
+        let mut window_state = test_window_state();
+        let mut debug_terminal = crate::debug_terminal::State::new(false);
+        #[cfg(target_os = "windows")]
+        let mut docking = DockingState::default();
+        let startup_id = crate::window::Id::unique();
+        window_state.closing_startup_window = Some(startup_id);
+
+        let _ = handle_window_event(
+            &mut window_state,
+            #[cfg(target_os = "windows")]
+            &mut docking,
+            &mut workspace,
+            &mut debug_terminal,
+            crate::window::Event::Closed(crate::window::Id::unique()),
+        );
+        assert_eq!(window_state.closing_startup_window, Some(startup_id));
+
+        let _ = handle_window_event(
+            &mut window_state,
+            #[cfg(target_os = "windows")]
+            &mut docking,
+            &mut workspace,
+            &mut debug_terminal,
+            crate::window::Event::Closed(startup_id),
+        );
+        assert_eq!(window_state.closing_startup_window, None);
+    }
 
     fn test_handles() -> exchange::adapter::AdapterHandles {
         exchange::adapter::AdapterHandles::spawn_venues(

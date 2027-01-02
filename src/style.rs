@@ -500,29 +500,13 @@ pub fn dashboard_modal(theme: &Theme) -> Style {
     }
 }
 
-pub fn startup_backdrop(_theme: &Theme) -> Style {
-    Style {
-        background: Some(Color::TRANSPARENT.into()),
-        ..Default::default()
-    }
-}
-
-pub fn startup_modal(theme: &Theme) -> Style {
+/// Single continuous background surface for the startup splash window.
+pub fn startup_surface(theme: &Theme) -> Style {
     let tokens = UiTokens::from_theme(theme);
 
     Style {
         text_color: Some(tokens.text_primary),
-        background: Some(tokens.overlay_bg.into()),
-        border: Border {
-            width: 1.0,
-            color: tokens.border_default,
-            radius: radius::LG.into(),
-        },
-        shadow: Shadow {
-            offset: iced::Vector { x: 0.0, y: 10.0 },
-            blur_radius: 32.0,
-            color: Color::BLACK.scale_alpha(if tokens.is_dark { 0.55 } else { 0.25 }),
-        },
+        background: Some(tokens.app_bg.into()),
         ..Default::default()
     }
 }

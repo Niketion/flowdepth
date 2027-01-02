@@ -117,12 +117,20 @@ fn update_motion_clock(
     connectivity: &market_service::MarketConnectivity,
     now: Instant,
 ) {
-    if workspace.effective_motion_preference().is_disabled()
-        || !window_state.is_main_window_visible()
-    {
+    let preference = workspace.effective_motion_preference();
+    if preference.is_disabled() || !window_state.is_main_window_visible() {
         return;
     }
-    let fast = fast_decorative_surface_active(window_state, workspace, modals, notifications);
+    if window_state.startup_loading.is_active() {
+        // Startup owns the clock only while its full animation is active.
+        // Reduced and hidden splashes stay static, and finished startup never
+        // contributes ticking to the trading workspace.
+        if preference == data::MotionPreference::Standard {
+            window_state.advance_motion_clock(now, true);
+        }
+        return;
+    }
+    let fast = fast_decorative_surface_active(workspace, modals, notifications);
     let ambient_due = ambient_mascot_surface_active(workspace, connectivity)
         && now.saturating_duration_since(window_state.motion_clock) >= AMBIENT_MASCOT_CADENCE;
     if fast || ambient_due {
@@ -131,7 +139,6 @@ fn update_motion_clock(
 }
 
 fn fast_decorative_surface_active(
-    window_state: &WindowState,
     workspace: &WorkspaceState,
     modals: &ModalState,
     notifications: &Notifications,
@@ -145,8 +152,7 @@ fn fast_decorative_surface_active(
             .popout
             .values()
             .any(|(panes, _)| panes.iter().any(|(_, pane)| !pane.notifications.is_empty()));
-    window_state.startup_loading.is_active()
-        || modals.settings_page.open
+    modals.settings_page.open
         || modals.command_palette.is_open()
         || modals.market_switcher.is_open()
         || workspace.sidebar.active_menu().is_some()
@@ -167,13 +173,13 @@ fn ambient_mascot_surface_active(
 
 #[cfg(test)]
 fn decorative_surface_active(
-    window_state: &WindowState,
+    _window_state: &WindowState,
     workspace: &WorkspaceState,
     modals: &ModalState,
     notifications: &Notifications,
     connectivity: &market_service::MarketConnectivity,
 ) -> bool {
-    fast_decorative_surface_active(window_state, workspace, modals, notifications)
+    fast_decorative_surface_active(workspace, modals, notifications)
         || ambient_mascot_surface_active(workspace, connectivity)
 }
 
@@ -265,24 +271,6 @@ fn sync_gex(gex: &mut GexServices, workspace: &mut WorkspaceState, now: Instant)
     }
 }
 
-fn startup_dependencies_ready(
-    workspace: &WorkspaceState,
-    window_state: &WindowState,
-    market: &MarketServices,
-    gex: &GexServices,
-) -> bool {
-    let mut dashboard = workspace
-        .active_dashboard()
-        .startup_load_status(window_state.main_window.id);
-    if gex.deribit_options_client.is_none() {
-        dashboard.loading_gex = 0;
-    }
-
-    !workspace.sidebar.is_metadata_loading()
-        && dashboard.is_ready()
-        && market.market_connectivity.is_online()
-}
-
 fn startup_task(
     window_state: &mut WindowState,
     workspace: &mut WorkspaceState,
@@ -292,8 +280,26 @@ fn startup_task(
     expected_stream_count: usize,
     now: Instant,
 ) -> Task<Message> {
-    let startup_ready = startup_dependencies_ready(workspace, window_state, market, gex);
-    let startup_completed = window_state.startup_loading.observe(startup_ready, now);
+    if !window_state.startup_loading.is_active() {
+        return Task::none();
+    }
+
+    // The snapshot is synchronous. Metadata completion leaves saved panes
+    // `Waiting` with placeholder content until later ticks resolve streams and
+    // initialize charts, so `dependencies_ready` cannot flap true between
+    // metadata completion and chart initialization. The first ready tick
+    // completes startup immediately (no minimum-visible or settle delay).
+    let snapshot = crate::startup_progress_snapshot(workspace, window_state, market, gex);
+    let view_state = snapshot.view_state();
+    window_state.startup_loading.animate(
+        view_state.progress,
+        workspace.effective_motion_preference(),
+        window_state.is_main_window_visible(),
+        now,
+    );
+    let startup_completed = window_state
+        .startup_loading
+        .observe(snapshot.dependencies_ready(), now);
     if !startup_completed {
         return Task::none();
     }
@@ -302,10 +308,7 @@ fn startup_task(
         "STARTUP Ready | elapsed_ms={} panes={} streams={}",
         now.duration_since(window_state.startup_loading.started_at)
             .as_millis(),
-        workspace
-            .active_dashboard()
-            .startup_load_status(window_state.main_window.id)
-            .pane_count,
+        snapshot.pane_count,
         expected_stream_count
     );
     let dashboard_window = open_main_dashboard_window(window_state);
@@ -556,7 +559,7 @@ mod tests {
     fn test_window_state(now: Instant) -> WindowState {
         let window = crate::window::Window::new(crate::window::Id::unique());
         let mut startup_loading = crate::StartupLoading::new();
-        startup_loading.finished = true;
+        startup_loading.observe(true, now);
         WindowState {
             main_window: window,
             windowing_mode: WindowingMode::SingleWindowEmbedded,
@@ -825,6 +828,93 @@ mod tests {
         assert_eq!(
             window.motion_clock, fast_now,
             "fast decorative surfaces must keep the normal tick cadence"
+        );
+    }
+
+    #[test]
+    fn startup_motion_clock_only_advances_in_standard_visible_mode_and_stops_after_finish() {
+        let start = Instant::now();
+        let modals = test_modals();
+        let notifications = Notifications::new();
+        let idle_connectivity = market_service::MarketConnectivity::new();
+        let mut workspace = live_workspace();
+        workspace.motion_preference = Some(data::MotionPreference::Standard);
+
+        let mut window = test_window_state(start);
+        window.startup_loading = crate::StartupLoading::new();
+
+        let standard_tick = start + Duration::from_millis(16);
+        update_motion_clock(
+            &mut window,
+            &workspace,
+            &modals,
+            &notifications,
+            &idle_connectivity,
+            standard_tick,
+        );
+        assert_eq!(
+            window.motion_clock, standard_tick,
+            "standard visible startup must advance the clock every tick"
+        );
+
+        workspace.motion_preference = Some(data::MotionPreference::Reduced);
+        let reduced_tick = standard_tick + Duration::from_millis(16);
+        update_motion_clock(
+            &mut window,
+            &workspace,
+            &modals,
+            &notifications,
+            &idle_connectivity,
+            reduced_tick,
+        );
+        assert_eq!(
+            window.motion_clock, standard_tick,
+            "reduced-motion startup must not tick the animation clock"
+        );
+        assert!(window.startup_loading.is_active());
+
+        workspace.motion_preference = Some(data::MotionPreference::Disabled);
+        let disabled_tick = reduced_tick + Duration::from_millis(16);
+        update_motion_clock(
+            &mut window,
+            &workspace,
+            &modals,
+            &notifications,
+            &idle_connectivity,
+            disabled_tick,
+        );
+        assert_eq!(window.motion_clock, standard_tick);
+
+        workspace.motion_preference = Some(data::MotionPreference::Standard);
+        window.main_window_minimized = true;
+        let hidden_tick = disabled_tick + Duration::from_millis(16);
+        update_motion_clock(
+            &mut window,
+            &workspace,
+            &modals,
+            &notifications,
+            &idle_connectivity,
+            hidden_tick,
+        );
+        assert_eq!(
+            window.motion_clock, standard_tick,
+            "hidden startup window must stay static"
+        );
+        window.main_window_minimized = false;
+
+        assert!(window.startup_loading.observe(true, hidden_tick));
+        let finished_tick = hidden_tick + Duration::from_millis(32);
+        update_motion_clock(
+            &mut window,
+            &workspace,
+            &modals,
+            &notifications,
+            &idle_connectivity,
+            finished_tick,
+        );
+        assert_eq!(
+            window.motion_clock, standard_tick,
+            "finished startup must contribute zero animation ticking"
         );
     }
 }

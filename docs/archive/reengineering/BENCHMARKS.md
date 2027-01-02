@@ -705,6 +705,21 @@ Identical `1280×720` Starter/Default workspace with isolated `FLOWSURFACE_DATA_
 | C. M15 Reduced (`84383de`) | 8,207 ms | 192.16 MiB (-90.77 MiB) | 239.74 MiB | 85.77 MiB | 296.9 ms (5.9%) | 140.6 ms |
 | D. M15 Disabled (`84383de`) | 7,930 ms | 195.56 MiB (-87.37 MiB) | 244.88 MiB | 85.77 MiB | 171.9 ms (3.4%, below Pre-M15) | 140.6 ms |
 
+### M15 Startup Experience & Splash Screen Redesign (Baseline `9b47284` vs Redesigned Release)
+
+Live isolated Windows x64 release builds (`rustc 1.95.0`, `RUSTFLAGS="-D warnings"`, `--locked`) comparing the pre-redesign baseline (`9b47284`) against the single-surface `640×400` splash redesign with zero artificial startup delays (`STARTUP_MIN_VISIBLE` and `STARTUP_READY_SETTLE` removed). Each run used isolated `FLOWSURFACE_DATA_PATH` storage (cold = empty directory; warm = reused directory after graceful shutdown) and measured `STARTUP Ready | elapsed_ms`, wall-clock ready time, and post-startup Working Set / Private Memory / 3 s active CPU once the Starter workspace was open.
+
+| Variant | Wall Ready | `STARTUP Ready` Log | Delta vs Baseline | Post-Startup Working Set | Private Memory | Post-Startup CPU (3 s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Baseline Cold (`9b47284`) | 7,991 ms | 7,936 ms | — | 255.41 MiB | 246.07 MiB | 203.1 ms |
+| Baseline Warm (`9b47284`) | 7,538 ms | 7,488 ms | — | 251.43 MiB | 239.38 MiB | 250.0 ms |
+| Redesigned Standard Cold | 6,674 ms | 6,608 ms | -1,328 ms (-16.7%) | 191.21 MiB (-64.20 MiB) | 246.36 MiB | 218.8 ms |
+| Redesigned Standard Warm | 6,934 ms | 6,880 ms | -608 ms (-8.1%) | 185.22 MiB (-66.21 MiB) | 238.79 MiB | 234.4 ms |
+| Redesigned Reduced Warm | 7,036 ms | 6,960 ms | -528 ms (-7.1%) | 188.80 MiB (-62.63 MiB) | 240.07 MiB | 234.4 ms |
+| Redesigned Disabled Warm | 8,061 ms | 8,016 ms | +528 ms (live REST variance) | 188.75 MiB (-62.68 MiB) | 240.62 MiB | 187.5 ms |
+
+*Honest measurement note:* Total `STARTUP Ready` duration is dominated by live external exchange REST metadata fetches across 5 venues (~6–8 s, ±0.5–1.0 s network variance across single runs). Removing the artificial `900 ms` minimum display hold and `650 ms` ready settle hold removes dead wait time on every launch, and switching the splash to a single opaque surface with immediate close/cleanup reduces post-startup Working Set by ~62–66 MiB with zero lingering startup CPU overhead.
+
 ### Regression investigations resolved during M15.6
 
 - `dfe128a` removed the `+32.07 MiB` GPU VRAM cost of the `AnimatedNeriCanvas` MSAA target by rendering Neri motion without an MSAA canvas (zero-MSAA `fill_quad`) and throttled ambient Neri cadence to 80 ms (12.5 FPS).

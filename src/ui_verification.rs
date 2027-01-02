@@ -5614,24 +5614,24 @@ fn visual_m15_render_startup(
     theme: &Theme,
     out_dir: &Path,
     stem: &str,
+    state: crate::widget::startup_splash::StartupViewState,
+    visual_progress: f32,
+    motion: crate::widget::startup_splash::StartupSplashMotion,
 ) {
-    let state = crate::StartupViewState {
-        progress: 0.72,
-        detail: "Connecting market streams (8/12)…".to_string(),
-    };
-    let mut element = crate::startup_loading_content(state, Some(0.75));
+    let variant = crate::style::brand::mark_variant_for_theme(theme);
+    let mut element = crate::startup_loading_content(state, visual_progress, motion, variant);
     render_visual_element(
         renderer,
         &mut element,
         theme,
-        iced::Size::new(1280.0, 720.0),
-        iced::Size::new(1280, 720),
+        iced::Size::new(640.0, 400.0),
+        iced::Size::new(640, 400),
         1.0,
         out_dir,
         stem,
         iced::mouse::Cursor::Unavailable,
     );
-    visual_m14_4_persist_png(out_dir, stem, 1280, 720);
+    visual_m14_4_persist_png(out_dir, stem, 640, 400);
 }
 
 #[test]
@@ -5870,10 +5870,82 @@ fn render_m15_visual_snapshots() {
         &out_dir,
         "17_gex_unavailable_and_offline_modal",
     );
+    let stage_one = crate::widget::startup_splash::StartupProgressSnapshot {
+        metadata_loading: true,
+        metadata_loaded: 1,
+        metadata_total: 4,
+        unresolved_streams: 0,
+        initializing_panes: 0,
+        loading_panes: 0,
+        loading_gex: 0,
+        pane_count: 4,
+        connectivity_online: false,
+        connected_streams: 0,
+        expected_streams: 12,
+    }
+    .view_state();
+    let stage_three = crate::widget::startup_splash::StartupProgressSnapshot {
+        metadata_loading: false,
+        metadata_loaded: 4,
+        metadata_total: 4,
+        unresolved_streams: 0,
+        initializing_panes: 0,
+        loading_panes: 0,
+        loading_gex: 0,
+        pane_count: 4,
+        connectivity_online: false,
+        connected_streams: 8,
+        expected_streams: 12,
+    }
+    .view_state();
+    let standard_early =
+        crate::widget::startup_splash::StartupSplashMotion::Animated { elapsed_secs: 0.25 };
+    let standard_mid =
+        crate::widget::startup_splash::StartupSplashMotion::Animated { elapsed_secs: 1.6 };
+
     visual_m15_render_startup(
         &mut renderer,
         &obsidian,
         &out_dir,
         "18_startup_brand_reveal",
+        stage_one.clone(),
+        stage_one.progress,
+        standard_early,
+    );
+    visual_m15_render_startup(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "19_startup_standard_mid_obsidian",
+        stage_three.clone(),
+        stage_three.progress,
+        standard_mid,
+    );
+    visual_m15_render_startup(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "20_startup_reduced_obsidian",
+        stage_three.clone(),
+        stage_three.progress,
+        crate::widget::startup_splash::StartupSplashMotion::StaticFramed,
+    );
+    visual_m15_render_startup(
+        &mut renderer,
+        &obsidian,
+        &out_dir,
+        "21_startup_disabled_obsidian",
+        stage_three.clone(),
+        stage_three.progress,
+        crate::widget::startup_splash::StartupSplashMotion::Static,
+    );
+    visual_m15_render_startup(
+        &mut renderer,
+        &light,
+        &out_dir,
+        "22_startup_light_theme",
+        stage_three.clone(),
+        stage_three.progress,
+        standard_mid,
     );
 }

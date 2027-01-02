@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use crate::style::{self, UiTokens};
 use iced::widget::canvas;
 use iced::{
-    Alignment, Color, Element, Length, Point, Rectangle, Size, Theme,
+    Alignment, Color, Element, Length, Point, Rectangle, Theme,
     widget::{column, row, svg, text},
 };
 
@@ -15,6 +15,15 @@ pub const BRAND_WORDMARK_UPPER: &str = "FLOWDEPTH";
 pub const BRAND_TAGLINE: &str = "See beyond the surface.";
 pub const LOGO_MIN_SIZE_PX: f32 = 16.0;
 pub const MARK_ASPECT_RATIO: f32 = 104.0 / 84.0;
+pub const STARTUP_MARK_HEIGHT: f32 = 70.0;
+pub const MARK_UPPER_STROKE_WIDTH: f32 = 9.0;
+pub const MARK_LOWER_STROKE_WIDTH: f32 = 6.0;
+
+const MARK_VIEWBOX_WIDTH: f32 = 104.0;
+const MARK_VIEWBOX_HEIGHT: f32 = 84.0;
+const MARK_START_X: f32 = 12.0;
+const MARK_END_X: f32 = 92.0;
+const MARK_SAMPLE_STEPS: usize = 16;
 
 const MARK_PRIMARY_SVG: &[u8] = include_bytes!("../../assets/brand/mark-primary.svg");
 const MARK_LIGHT_SVG: &[u8] = include_bytes!("../../assets/brand/mark-light.svg");
@@ -102,31 +111,75 @@ fn sanitize_brand_size(size: f32) -> f32 {
     if size.is_finite() { size.max(0.0) } else { 0.0 }
 }
 
-/// Renders the startup FlowDepth brand mark with a native vector reveal.
+/// Canonical two-tone colors of the FlowDepth symbol.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MarkColors {
+    pub upper: Color,
+    pub lower: Color,
+}
+
+/// Returns the mark colors for the active theme.
 ///
-/// When `reveal_progress` is `None` (settled, reduced motion, or disabled) the
-/// cached static `app_icon_svg` is used. When it is `Some(progress)` the
-/// canonical `app-icon.svg` geometry is drawn on a fixed-size canvas with a
-/// subtle wave draw-in and shimmer, without layout shift or startup delay.
-pub fn startup_brand_mark<'a, M: 'a>(size: f32, reveal_progress: Option<f32>) -> Element<'a, M> {
-    let size = sanitize_brand_size(size);
-    match reveal_progress {
-        None => app_icon_svg(size).into(),
-        Some(progress) if !progress.is_finite() => app_icon_svg(size).into(),
-        Some(progress) => Element::new(
-            canvas(StartupBrandCanvas {
-                size,
-                progress: progress.clamp(0.0, 1.0),
-            })
-            .width(Length::Fixed(size))
-            .height(Length::Fixed(size)),
-        ),
+/// FlowDepth Obsidian keeps the two-tone brand palette; every other theme
+/// uses `tokens.text_primary` so the symbol stays readable on dark and light
+/// backgrounds without a backing tile.
+pub fn mark_colors_for_theme(theme: &Theme) -> MarkColors {
+    if mark_variant_for_theme(theme) == BrandMarkVariant::Primary {
+        MarkColors {
+            upper: Color::from_rgb8(0x51, 0xD8, 0xD2),
+            lower: Color::from_rgb8(0x23, 0x8F, 0x95),
+        }
+    } else {
+        let text_primary = UiTokens::from_theme(theme).text_primary;
+        MarkColors {
+            upper: text_primary,
+            lower: text_primary,
+        }
+    }
+}
+
+/// Optional animation parameters for the startup brand mark.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StartupMarkAnimation {
+    /// Eased left-to-right draw-in progress in `0.0..=1.0`.
+    pub reveal: f32,
+    /// Phase in radians for the subtle underwater breathing shimmer.
+    pub shimmer: f32,
+}
+
+/// Renders the standalone transparent FlowDepth symbol for the startup splash.
+///
+/// When `animation` is `None` (reduced motion, disabled, or settled) the cached
+/// static SVG mark is used. When it is `Some(animation)` the canonical `104:84`
+/// dual-wave geometry is drawn on a transparent canvas with a left-to-right
+/// reveal, a subtle breathing shimmer, and a soft halo under-stroke. The widget
+/// keeps the canonical aspect ratio and never draws a tile, rounded square, or
+/// border behind the symbol.
+pub fn startup_brand_mark<'a, M: 'a>(
+    height: f32,
+    variant: BrandMarkVariant,
+    animation: Option<StartupMarkAnimation>,
+) -> Element<'a, M> {
+    let height = sanitize_brand_size(height);
+    let width = (height * MARK_ASPECT_RATIO).round();
+    match animation {
+        Some(animation) if animation.reveal.is_finite() && animation.shimmer.is_finite() => {
+            Element::new(
+                canvas(StartupBrandCanvas {
+                    reveal: animation.reveal.clamp(0.0, 1.0),
+                    shimmer: animation.shimmer,
+                })
+                .width(Length::Fixed(width))
+                .height(Length::Fixed(height)),
+            )
+        }
+        _ => brand_mark(variant, height).into(),
     }
 }
 
 struct StartupBrandCanvas {
-    size: f32,
-    progress: f32,
+    reveal: f32,
+    shimmer: f32,
 }
 
 impl<Message> canvas::Program<Message> for StartupBrandCanvas {
@@ -136,60 +189,73 @@ impl<Message> canvas::Program<Message> for StartupBrandCanvas {
         &self,
         _state: &Self::State,
         renderer: &iced::Renderer,
-        _theme: &Theme,
+        theme: &Theme,
         bounds: Rectangle,
         _cursor: iced::mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
         let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let size = self.size.min(bounds.width).min(bounds.height);
-        if size <= 0.0 {
+        let scale = (bounds.width / MARK_VIEWBOX_WIDTH).min(bounds.height / MARK_VIEWBOX_HEIGHT);
+        if !scale.is_finite() || scale <= 0.0 {
             return vec![frame.into_geometry()];
         }
-        let scale = size / 256.0;
-
-        let background = canvas::Path::rounded_rectangle(
-            Point::new(8.0 * scale, 8.0 * scale),
-            Size::new(240.0 * scale, 240.0 * scale),
-            (56.0 * scale).into(),
-        );
-        frame.fill(&background, Color::from_rgb8(0x0B, 0x11, 0x18));
-
-        let border = canvas::Path::rounded_rectangle(
-            Point::new(9.5 * scale, 9.5 * scale),
-            Size::new(237.0 * scale, 237.0 * scale),
-            (54.0 * scale).into(),
-        );
-        frame.stroke(
-            &border,
-            canvas::Stroke::default()
-                .with_color(Color::from_rgb8(0x30, 0x44, 0x53))
-                .with_width((3.0 * scale).max(1.0)),
+        let origin = Point::new(
+            (bounds.width - MARK_VIEWBOX_WIDTH * scale) / 2.0,
+            (bounds.height - MARK_VIEWBOX_HEIGHT * scale) / 2.0,
         );
 
-        let eased = 1.0 - (1.0 - self.progress).powi(3);
-        let reveal_width = size * (0.12 + 0.88 * eased);
-        let shimmer = 0.85 + 0.15 * (self.progress * std::f32::consts::PI).sin();
-        let cyan = Color::from_rgb8(0x51, 0xD8, 0xD2).scale_alpha(shimmer);
-        let tide = Color::from_rgb8(0x23, 0x8F, 0x95).scale_alpha(0.65 + 0.35 * shimmer);
+        let colors = mark_colors_for_theme(theme);
+        let variant = mark_variant_for_theme(theme);
+        let tokens = UiTokens::from_theme(theme);
+        let halo_color = if variant == BrandMarkVariant::Primary {
+            colors.upper
+        } else {
+            tokens.accent
+        };
+        let shimmer_wave = self.shimmer.sin();
+        let halo_alpha = 0.11 + 0.03 * shimmer_wave;
+        let core_alpha = 0.94 + 0.04 * shimmer_wave;
 
-        if let Some(upper) = startup_brand_wave(scale, true, reveal_width) {
+        let upper_path = startup_brand_wave_path(origin, scale, self.reveal, true);
+        let lower_path = startup_brand_wave_path(origin, scale, self.reveal, false);
+
+        if let Some(path) = &upper_path {
+            let width = MARK_UPPER_STROKE_WIDTH * scale;
             frame.stroke(
-                &upper,
-                canvas::Stroke::default()
-                    .with_color(cyan)
-                    .with_width((9.0 * 1.88 * scale).max(1.0))
-                    .with_line_cap(canvas::LineCap::Round)
-                    .with_line_join(canvas::LineJoin::Round),
+                path,
+                halo_stroke(halo_color, halo_alpha * 0.40, width + 5.0 * scale),
+            );
+            frame.stroke(
+                path,
+                halo_stroke(halo_color, halo_alpha * 0.85, width + 2.4 * scale),
             );
         }
-        if let Some(lower) = startup_brand_wave(scale, false, reveal_width) {
+        if let Some(path) = &lower_path {
+            let width = MARK_LOWER_STROKE_WIDTH * scale;
             frame.stroke(
-                &lower,
-                canvas::Stroke::default()
-                    .with_color(tide)
-                    .with_width((6.0 * 1.88 * scale).max(1.0))
-                    .with_line_cap(canvas::LineCap::Round)
-                    .with_line_join(canvas::LineJoin::Round),
+                path,
+                halo_stroke(halo_color, halo_alpha * 0.40, width + 5.0 * scale),
+            );
+            frame.stroke(
+                path,
+                halo_stroke(halo_color, halo_alpha * 0.85, width + 2.4 * scale),
+            );
+        }
+        if let Some(path) = &upper_path {
+            frame.stroke(
+                path,
+                core_stroke(
+                    colors.upper.scale_alpha(core_alpha),
+                    MARK_UPPER_STROKE_WIDTH * scale,
+                ),
+            );
+        }
+        if let Some(path) = &lower_path {
+            frame.stroke(
+                path,
+                core_stroke(
+                    colors.lower.scale_alpha(core_alpha),
+                    MARK_LOWER_STROKE_WIDTH * scale,
+                ),
             );
         }
 
@@ -197,7 +263,28 @@ impl<Message> canvas::Program<Message> for StartupBrandCanvas {
     }
 }
 
-fn startup_brand_wave(scale: f32, upper: bool, visible_width: f32) -> Option<canvas::Path> {
+fn halo_stroke(color: Color, alpha: f32, width: f32) -> canvas::Stroke<'static> {
+    canvas::Stroke::default()
+        .with_color(color.scale_alpha(alpha.clamp(0.0, 1.0)))
+        .with_width(width.max(1.0))
+        .with_line_cap(canvas::LineCap::Round)
+        .with_line_join(canvas::LineJoin::Round)
+}
+
+fn core_stroke(color: Color, width: f32) -> canvas::Stroke<'static> {
+    canvas::Stroke::default()
+        .with_color(color)
+        .with_width(width.max(1.0))
+        .with_line_cap(canvas::LineCap::Round)
+        .with_line_join(canvas::LineJoin::Round)
+}
+
+fn startup_brand_wave_path(
+    origin: Point,
+    scale: f32,
+    reveal: f32,
+    upper: bool,
+) -> Option<canvas::Path> {
     const SEGMENTS_UPPER: [[(f32, f32); 4]; 3] = [
         [(12.0, 38.0), (24.0, 38.0), (25.0, 15.0), (38.0, 15.0)],
         [(38.0, 15.0), (51.0, 15.0), (52.0, 48.0), (65.0, 48.0)],
@@ -208,38 +295,61 @@ fn startup_brand_wave(scale: f32, upper: bool, visible_width: f32) -> Option<can
         [(39.0, 50.0), (52.0, 50.0), (54.0, 68.0), (66.0, 68.0)],
         [(66.0, 68.0), (78.0, 68.0), (82.0, 48.0), (92.0, 48.0)],
     ];
+    let reveal = if reveal.is_finite() {
+        reveal.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    if reveal <= 0.0 {
+        return None;
+    }
+    let max_x = MARK_START_X + (MARK_END_X - MARK_START_X) * reveal;
     let segments = if upper {
         SEGMENTS_UPPER
     } else {
         SEGMENTS_LOWER
     };
-    let mut points = Vec::with_capacity(SEGMENTS_UPPER.len() * 25);
-    for segment in segments {
-        for step in 0..=24 {
-            let t = step as f32 / 24.0;
-            let u = 1.0 - t;
-            let (x, y) = (
-                u * u * u * segment[0].0
-                    + 3.0 * u * u * t * segment[1].0
-                    + 3.0 * u * t * t * segment[2].0
-                    + t * t * t * segment[3].0,
-                u * u * u * segment[0].1
-                    + 3.0 * u * u * t * segment[1].1
-                    + 3.0 * u * t * t * segment[2].1
-                    + t * t * t * segment[3].1,
-            );
-            let point = Point::new((30.0 + 1.88 * x) * scale, (45.0 + 1.88 * y) * scale);
-            if point.x > visible_width {
+
+    let mut sampled: Vec<(f32, f32)> = Vec::with_capacity(segments.len() * (MARK_SAMPLE_STEPS + 1));
+    for (segment_index, segment) in segments.iter().enumerate() {
+        for step in 0..=MARK_SAMPLE_STEPS {
+            if segment_index > 0 && step == 0 {
                 continue;
             }
-            let duplicate = points.last().is_some_and(|last: &Point| {
-                (last.x - point.x).abs() < 0.01 && (last.y - point.y).abs() < 0.01
-            });
-            if !duplicate {
-                points.push(point);
-            }
+            let t = step as f32 / MARK_SAMPLE_STEPS as f32;
+            let u = 1.0 - t;
+            let x = u * u * u * segment[0].0
+                + 3.0 * u * u * t * segment[1].0
+                + 3.0 * u * t * t * segment[2].0
+                + t * t * t * segment[3].0;
+            let y = u * u * u * segment[0].1
+                + 3.0 * u * u * t * segment[1].1
+                + 3.0 * u * t * t * segment[2].1
+                + t * t * t * segment[3].1;
+            sampled.push((x, y));
         }
     }
+
+    let mut points = Vec::with_capacity(sampled.len());
+    for (index, &(x, y)) in sampled.iter().enumerate() {
+        if x <= max_x {
+            points.push(Point::new(origin.x + x * scale, origin.y + y * scale));
+            continue;
+        }
+        if index > 0 {
+            let (prev_x, prev_y) = sampled[index - 1];
+            if x > prev_x && max_x > prev_x {
+                let ratio = (max_x - prev_x) / (x - prev_x);
+                let cut_y = prev_y + (y - prev_y) * ratio;
+                points.push(Point::new(
+                    origin.x + max_x * scale,
+                    origin.y + cut_y * scale,
+                ));
+            }
+        }
+        break;
+    }
+
     if points.len() < 2 {
         return None;
     }
@@ -294,6 +404,7 @@ pub fn brand_lockup<'a, M: 'a>(
 mod tests {
     use super::*;
     use data::config::theme::{default_theme, legacy_flowsurface_theme, predefined_themes};
+    use iced::Size;
 
     fn handle_bytes(handle: &svg::Handle) -> &[u8] {
         match handle.data() {
@@ -344,18 +455,55 @@ mod tests {
     }
 
     #[test]
-    fn startup_brand_mark_keeps_fixed_size_for_static_and_reveal_modes() {
-        let expected = Size::new(Length::Fixed(112.0), Length::Fixed(112.0));
-        let static_mark = startup_brand_mark::<()>(112.0, None);
+    fn startup_brand_mark_keeps_canonical_aspect_ratio_for_static_and_animated_modes() {
+        let expected = Size::new(Length::Fixed(87.0), Length::Fixed(70.0));
+        let static_mark =
+            startup_brand_mark::<()>(STARTUP_MARK_HEIGHT, BrandMarkVariant::Primary, None);
         assert_eq!(static_mark.as_widget().size(), expected);
 
-        for progress in [0.0, 0.25, 0.5, 1.0] {
-            let animated = startup_brand_mark::<()>(112.0, Some(progress));
+        for reveal in [0.0, 0.25, 0.5, 1.0] {
+            let animated = startup_brand_mark::<()>(
+                STARTUP_MARK_HEIGHT,
+                BrandMarkVariant::Primary,
+                Some(StartupMarkAnimation {
+                    reveal,
+                    shimmer: 1.2,
+                }),
+            );
             assert_eq!(animated.as_widget().size(), expected);
         }
 
-        let invalid = startup_brand_mark::<()>(112.0, Some(f32::NAN));
+        let invalid = startup_brand_mark::<()>(
+            STARTUP_MARK_HEIGHT,
+            BrandMarkVariant::Primary,
+            Some(StartupMarkAnimation {
+                reveal: f32::NAN,
+                shimmer: 0.0,
+            }),
+        );
         assert_eq!(invalid.as_widget().size(), expected);
+        assert_eq!(MARK_ASPECT_RATIO, 104.0 / 84.0);
+        assert_eq!(MARK_UPPER_STROKE_WIDTH, 9.0);
+        assert_eq!(MARK_LOWER_STROKE_WIDTH, 6.0);
+    }
+
+    #[test]
+    fn mark_colors_match_canonical_primary_and_theme_tokens() {
+        let obsidian = Theme::Custom(default_theme().into());
+        let primary = mark_colors_for_theme(&obsidian);
+        assert_eq!(primary.upper, Color::from_rgb8(0x51, 0xD8, 0xD2));
+        assert_eq!(primary.lower, Color::from_rgb8(0x23, 0x8F, 0x95));
+
+        for theme in [
+            Theme::Light,
+            Theme::TokyoNight,
+            Theme::Custom(legacy_flowsurface_theme().into()),
+        ] {
+            let colors = mark_colors_for_theme(&theme);
+            let tokens = UiTokens::from_theme(&theme);
+            assert_eq!(colors.upper, tokens.text_primary, "{theme}");
+            assert_eq!(colors.lower, tokens.text_primary, "{theme}");
+        }
     }
 
     #[test]
