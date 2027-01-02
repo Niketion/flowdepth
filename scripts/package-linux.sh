@@ -42,6 +42,21 @@ package() {
   if [ -d "assets" ]; then
     cp -r assets "$ARCHIVE_DIR/"
   fi
+  install -Dm644 assets/brand/app-icon-256.png \
+    "$ARCHIVE_DIR/share/icons/hicolor/256x256/apps/flowdepth.png"
+  install -Dm644 assets/brand/app-icon.svg \
+    "$ARCHIVE_DIR/share/icons/hicolor/scalable/apps/flowdepth.svg"
+  mkdir -p "$ARCHIVE_DIR/share/applications"
+  cat > "$ARCHIVE_DIR/share/applications/flowdepth.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=FlowDepth
+Comment=See beyond the surface.
+Exec=flowsurface
+Icon=flowdepth
+Terminal=false
+Categories=Finance;
+EOF
   tar czvf "$ARCHIVE_PATH" -C "$ARCHIVE_DIR" .
   echo "Packaged archive: $ARCHIVE_PATH"
 }

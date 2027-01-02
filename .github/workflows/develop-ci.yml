@@ -139,7 +139,7 @@ jobs:
           )
 
           {
-            echo "# Flowdepth Beta"
+            echo "# FlowDepth Beta"
             echo
             echo "Automated beta build from the \`develop\` branch at commit [\`${short_sha}\`](https://github.com/${GH_REPO}/commit/${GITHUB_SHA})."
             echo
@@ -169,12 +169,12 @@ jobs:
 
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release edit "$tag" \
-              --title "Flowdepth Beta develop-${short_sha}" \
+              --title "FlowDepth Beta develop-${short_sha}" \
               --notes-file "$notes_file"
           else
             gh release create "$tag" \
               --target "$GITHUB_SHA" \
-              --title "Flowdepth Beta develop-${short_sha}" \
+              --title "FlowDepth Beta develop-${short_sha}" \
               --notes-file "$notes_file" \
               --draft \
               --prerelease

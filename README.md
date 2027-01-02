@@ -1,6 +1,12 @@
-# Flowdepth: crypto order flow, below the surface
-
-> Flowdepth is an independent open-source desktop terminal for crypto order flow and options analytics, built natively in Rust.
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/brand/wordmark-dark-bg.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./docs/brand/wordmark-light-bg.svg">
+    <img src="./docs/brand/wordmark-light-bg.svg" alt="FlowDepth wordmark" width="420">
+  </picture>
+  <h3>See beyond the surface.</h3>
+  <p>FlowDepth is an independent open-source desktop terminal for crypto order flow and options analytics, built natively in Rust.</p>
+</div>
 
 [![Develop CI](https://github.com/Niketion/flowdepth/actions/workflows/develop-ci.yml/badge.svg?branch=develop)](https://github.com/Niketion/flowdepth/actions/workflows/develop-ci.yml)
 [![Latest GitHub release](https://img.shields.io/github/v/release/Niketion/flowdepth?include_prereleases&label=latest%20beta)](https://github.com/Niketion/flowdepth/releases)
@@ -10,31 +16,31 @@
 [![Made with iced](https://iced.rs/badge.svg)](https://github.com/iced-rs/iced)
 [![Flowsurface Discord](https://img.shields.io/badge/Discord-Flowsurface%20community-5865F2.svg?logo=discord&logoColor=white)](https://discord.gg/RN2XAF7ZuR)
 
-Flowdepth combines crypto order-flow charts with footprint and L2 heatmap views, adaptive volume bubbles, Binance iceberg/replenishment detection, Deribit GEX, and Derive observed maker flow. A persistent market-data cache, automatic reconnect, and historical gap recovery help charts remain useful through longer sessions and network interruptions.
+FlowDepth combines crypto order-flow charts with footprint and L2 heatmap views, adaptive volume bubbles, Binance iceberg/replenishment detection, Deribit GEX, and Derive observed maker flow. A persistent market-data cache, automatic reconnect, and historical gap recovery help charts remain useful through longer sessions and network interruptions.
 
 > [!IMPORTANT]
-> **Beta status:** Flowdepth is experimental but usable beta software and is evolving quickly. Back up important layouts before updating. Beta releases may contain regressions.
-> Flowdepth is developed and released independently. It originated from [Flowsurface](https://github.com/flowsurface-rs/flowsurface) and preserves its Git history, license, and contributor attribution.
+> **Beta status:** FlowDepth is experimental but usable beta software and is evolving quickly. Back up important layouts before updating. Beta releases may contain regressions.
+> FlowDepth is developed and released independently. It originated from [Flowsurface](https://github.com/flowsurface-rs/flowsurface) and preserves its Git history, license, and contributor attribution.
 
 <div align="center">
   <img
-    src="https://github.com/user-attachments/assets/8b15b4a7-e689-465f-86cc-a9b3dad50de0"
-    alt="Flowdepth desktop terminal showing crypto market charts"
+    src="./docs/brand/screenshots/full-workspace-obsidian.png"
+    alt="FlowDepth desktop terminal showing the FlowDepth Obsidian full workspace"
     style="max-width: 100%; height: auto;"
   />
 </div>
 
-## Why Flowdepth?
+## Why FlowDepth?
 
-Flowdepth is built for traders and market observers who want deeper crypto order-flow tooling in a native desktop application. Its independent roadmap focuses on richer execution and liquidity visualization, resilient market-data ingestion and recovery, and crypto-options analytics.
+FlowDepth is built for traders and market observers who want deeper crypto order-flow tooling in a native desktop application. Its independent roadmap focuses on richer execution and liquidity visualization, resilient market-data ingestion and recovery, and crypto-options analytics.
 
 Detection and analytics such as possible iceberg activity, GEX, and observed maker flow describe market data; they are not certain trading signals.
 
 ## Download
 
-Automated beta builds are available from the [Flowdepth Releases page](https://github.com/Niketion/flowdepth/releases). They are generated from the `develop` branch after the full quality gate succeeds.
+Automated beta builds are available from the [FlowDepth Releases page](https://github.com/Niketion/flowdepth/releases). They are generated from the `develop` branch after the full quality gate succeeds.
 
-Beta builds published before Flowdepth became a standalone repository remain available in the read-only [legacy release archive](https://github.com/Niketion/flowdepth-fork-archive/releases).
+Beta builds published before FlowDepth became a standalone repository remain available in the read-only [legacy release archive](https://github.com/Niketion/flowdepth-fork-archive/releases).
 
 For a quick start:
 
@@ -69,7 +75,7 @@ Windows and macOS beta binaries are not currently signed. Windows SmartScreen ma
 
 Live trades are captured over WebSocket. Binance charts can optionally backfill the visible range from [data.binance.vision](https://data.binance.vision/) daily files, the paginated REST API, or both. Historical trade fetching for Bybit and Hyperliquid is not available; OKX support remains work in progress.
 
-By default, Flowdepth captures and plots live trades in real time via WebSocket.
+By default, FlowDepth captures and plots live trades in real time via WebSocket.
 
 To backfill the visible time range on footprint charts, enable **trade fetching**
 in Settings → Network. Three modes are available:
@@ -143,22 +149,23 @@ cargo build --release --locked
 cargo run --release --locked
 ```
 
-The application binary and Rust package are currently still named `flowsurface` for compatibility with the original codebase. The standalone project is named Flowdepth; internal crate and module names intentionally retain their historical names.
+The application binary and Rust package are currently still named `flowsurface` for compatibility with the original codebase. The standalone project is named FlowDepth; internal crate and module names intentionally retain their historical names.
 
 ## Technical documentation
 
 - [Adaptive volume bubbles](./docs/adaptive-volume-bubbles.md)
 - [Binance iceberg/replenishment detector](./docs/binance-iceberg-detector.md)
 - [Derive maker flow and GEX architecture](./docs/derive-maker-flow.md)
+- [Brand identity, Neri mascot, and motion design](./docs/BRAND_IDENTITY.md)
 - [Contributing guide](./CONTRIBUTING.md)
 - [Security policy](./SECURITY.md)
 - [Code of Conduct](./CODE_OF_CONDUCT.md)
 
 ## Development model
 
-`develop` is Flowdepth's default integration branch and the source of automated beta releases. Feature and fix branches are merged into `develop` after the formatting, build, Clippy, and test gates pass. Stable releases will use `main` when a stable channel is introduced.
+`develop` is FlowDepth's default integration branch and the source of automated beta releases. Feature and fix branches are merged into `develop` after the formatting, build, Clippy, and test gates pass. Stable releases will use `main` when a stable channel is introduced.
 
-The repository retains Flowsurface as an optional `upstream` remote for attribution, review, and selective integration. Because Flowdepth is no longer part of GitHub's fork network, compare the codebases locally when needed:
+The repository retains Flowsurface as an optional `upstream` remote for attribution, review, and selective integration. Because FlowDepth is no longer part of GitHub's fork network, compare the codebases locally when needed:
 
 ```bash
 git remote add upstream https://github.com/flowsurface-rs/flowsurface.git
@@ -169,23 +176,23 @@ git diff upstream/main...develop
 
 ## Project lineage
 
-Flowdepth is an independent repository originally derived from [Flowsurface](https://github.com/flowsurface-rs/flowsurface). The full shared Git history is intentionally preserved, together with the GPL license and attribution of the original contributors. Flowdepth has its own roadmap, development branches, releases, and support lifecycle.
+FlowDepth is an independent repository originally derived from [Flowsurface](https://github.com/flowsurface-rs/flowsurface). The full shared Git history is intentionally preserved, together with the GPL license and attribution of the original contributors. FlowDepth has its own roadmap, development branches, releases, and support lifecycle.
 
-Flowdepth is not part of the Flowsurface GitHub fork network and is not an official Flowsurface release. The Rust package and executable retain the `flowsurface` name for source and build compatibility while the migration to standalone project naming is evaluated separately.
+FlowDepth is not part of the Flowsurface GitHub fork network and is not an official Flowsurface release. The Rust package and executable retain the `flowsurface` name for source and build compatibility while the migration to standalone project naming is evaluated separately.
 
 ## Credits
 
-- [Flowsurface](https://github.com/flowsurface-rs/flowsurface) and its contributors, whose work forms the historical foundation of Flowdepth.
+- [Flowsurface](https://github.com/flowsurface-rs/flowsurface) and its contributors, whose work forms the historical foundation of FlowDepth.
 - [Kraken Desktop](https://www.kraken.com/desktop), formerly [Cryptowatch](https://blog.kraken.com/product/cryptowatch-to-sunset-kraken-pro-to-integrate-cryptowatch-features), which inspired the original project.
 - [Halloy](https://github.com/squidowl/halloy), an open-source reference for foundational design and architecture.
 - [iced](https://github.com/iced-rs/iced), the Rust GUI library used by the application.
 
 ## Community
 
-Project updates, source code, and release information are published in this repository. The linked [Discord server](https://discord.gg/RN2XAF7ZuR) is operated by the Flowsurface community and is not an official Flowdepth support channel.
+Project updates, source code, and release information are published in this repository. The linked [Discord server](https://discord.gg/RN2XAF7ZuR) is operated by the Flowsurface community and is not an official FlowDepth support channel.
 
 Please read the [contribution guide](./CONTRIBUTING.md) and [Code of Conduct](./CODE_OF_CONDUCT.md) before contributing.
 
 ## License
 
-Flowdepth is distributed under the [GNU General Public License v3.0 or later](./LICENSE), consistent with its Flowsurface foundation. Contributions are shared under the same license.
+FlowDepth is distributed under the [GNU General Public License v3.0 or later](./LICENSE), consistent with its Flowsurface foundation. Contributions are shared under the same license.
