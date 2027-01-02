@@ -6,4 +6,4 @@
 
 [`UiTokens`](../../src/style/tokens.rs) derives semantic colors from the active theme. Use [`style::brand`](../../src/style/brand.rs) and [`widget::mascot`](../../src/widget/mascot.rs) for canonical marks and Neri. [`MotionContext` and `UiTransition`](../../src/style/motion.rs) apply saved preferences and OS reduced-motion policy. Retain the settled state in every motion mode, honor invalidation boundaries, and use the existing redraw scheduling in [`src/app/tick.rs`](../../src/app/tick.rs).
 
-For model changes, test the relevant chart and data modules. For visual or GPU changes, use the existing [UI verification suite](../../src/ui_verification.rs) and keep screenshots tied to the revision tested. A GUI run requires explicit authorization. See the [brand guide](../brand/README.md) for asset ownership and theme behavior.
+For model changes, test the relevant chart and data modules. For visual or GPU changes, use the existing [UI verification suite](../../src/ui_verification.rs) or isolated desktop GUI runs and keep screenshots tied to the revision tested. See the [brand guide](../brand/README.md) for asset ownership and theme behavior.

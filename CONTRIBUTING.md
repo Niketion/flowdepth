@@ -6,7 +6,7 @@ Start with the [development setup](docs/development/setup.md), [codebase map](do
 
 Use a dedicated branch and target `develop` unless a maintainer requests a different base. `main` is the official branch. Use `type(scope): imperative message` for commits and PR titles. Follow the [PR template](.github/PULL_REQUEST_TEMPLATE.md) and describe the problem, resulting behavior, validation and compatibility impact.
 
-Run the [quality gate](docs/development/testing.md) before publishing a PR or a code update to it. For changes to layouts, cache or market data, include relevant migration, coverage or reconnect validation. Report failed and unavailable checks. Launch the desktop application only with explicit authorization when working as an agent. Record the tested build, OS and isolated data path for any manual run.
+Run the [quality gate](docs/development/testing.md) before publishing a PR or a code update to it. For changes to layouts, cache or market data, include relevant migration, coverage or reconnect validation. Report failed and unavailable checks. GUI tests and desktop application runs are permitted; record the tested build, OS and isolated `FLOWSURFACE_DATA_PATH` for any GUI run.
 
 Disclose any AI-assisted development in the PR description and describe which parts used it. Contributors remain responsible for reviewing and validating the submitted work.
 

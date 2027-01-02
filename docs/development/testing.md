@@ -20,4 +20,4 @@ cargo run --locked -p flowsurface-indicator-engine --bin flowsurface-indicator -
 
 For changes to release build metadata, exercise the standalone build-script tests with `rustc --edition 2024 --test build.rs -o target/flowdepth-build-metadata-tests.exe` and run the resulting test executable.
 
-Record the tested commit, platform and command results. Keep automated validation, visual evidence, manual desktop testing and live API checks identifiable. An authorized GUI run uses an isolated data path. [Benchmarking](benchmarking.md) covers replay and soak checks.
+Record the tested commit, platform and command results. Keep automated validation, visual evidence, GUI testing and live API checks identifiable. GUI runs should use an isolated `FLOWSURFACE_DATA_PATH`. [Benchmarking](benchmarking.md) covers replay and soak checks.

@@ -17,4 +17,4 @@ rustup show
 cargo build --locked
 ```
 
-The executable is `target/debug/flowsurface` or `target/debug/flowsurface.exe`. Run the [quality gate](testing.md) before publishing a change. For an explicitly authorized desktop run, set `FLOWSURFACE_DATA_PATH` to an isolated directory and launch the executable built from the intended revision. For optional semantic navigation, follow [agent tooling](agent-tooling.md).
+The executable is `target/debug/flowsurface` or `target/debug/flowsurface.exe`. Run the [quality gate](testing.md) before publishing a change. For GUI testing or desktop runs, set `FLOWSURFACE_DATA_PATH` to an isolated directory and launch the executable built from the intended revision. For optional semantic navigation, follow [agent tooling](agent-tooling.md).

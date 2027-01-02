@@ -19,6 +19,6 @@ Use **FlowDepth** for the product, **FlowDepth Obsidian** for the theme and **Ne
 ## Validate and publish
 
 - Run relevant locked checks during development and add regression coverage when it can demonstrate a bug or compatibility change. Run the full [quality gate](docs/development/testing.md) before publishing a PR or updating its code. Report failed, skipped and unavailable checks.
-- Launch the desktop application only when explicitly requested. Build the requested revision, isolate `FLOWSURFACE_DATA_PATH` and report GUI observations separately from automated and live-data checks.
+- GUI tests and desktop application runs are permitted when validating UI, rendering or runtime behavior. Build the intended revision, isolate `FLOWSURFACE_DATA_PATH` and report GUI observations separately from automated and live-data checks.
 - Use `type(scope): imperative message` for commits and PR titles. Use the configured Git identity and preserve authorship and attribution. Follow the [PR template](.github/PULL_REQUEST_TEMPLATE.md) and disclose AI assistance in the PR description. Keep transcripts, prompts, agent artifacts and disclosure trailers out of Git metadata and staged changes.
 - Target `develop` for integration. `main` is the official branch. Commit, push or update PRs within authorized scope. Merging and creating release tags or publishing releases require explicit authorization. Follow the [release process](docs/development/release-process.md).
