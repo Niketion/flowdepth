@@ -20,6 +20,6 @@ For the authorized RC release, the equivalent CLI dispatch is:
 gh workflow run release.yml --repo Niketion/flowdepth --ref main -f version=1.0.0-rc1
 ```
 
-The planned candidate is `1.0.0-rc1`. The branch consolidation itself does not publish it. Historical `develop-<commit>` assets remain available from the release history. The automatic integration-branch publishing job is retired.
+Version `1.0.0-rc1` is the first release candidate published from `main` as `v1.0.0-rc1`. Historical `develop-<commit>` assets remain available from the release history. The automatic integration-branch publishing job is retired.
 
 [`APP_VERSION`](../../src/version.rs) comes from Cargo. [`InstalledBuild`](../../src/update.rs) determines the installed channel from version and build metadata. Stable builds skip prereleases. Release candidates can advance to a newer versioned GitHub prerelease or a newer stable release. A stable version ranks above its own release candidates. Historical develop builds retain commit-based checks. An unlisted local develop commit is not ordered against those old artifacts. Local builds carry source metadata when available. Source-tag-only notices and releases without a compatible asset link to GitHub.
