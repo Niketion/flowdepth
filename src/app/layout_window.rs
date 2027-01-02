@@ -7,11 +7,12 @@ use std::sync::Arc;
 #[cfg(target_os = "windows")]
 use crate::app::state::DockingState;
 use crate::app::state::{WindowState, WorkspaceState};
+#[cfg(target_os = "windows")]
+use crate::widget::toast::Toast;
 use crate::{
     Message, connector, debug_terminal, modal,
     notify::Notifications,
     screen::{self, dashboard},
-    widget::toast::Toast,
     window,
 };
 use data::layout::WindowSpec;
