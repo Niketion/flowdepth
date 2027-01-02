@@ -1,5 +1,7 @@
 # Flowdepth Release Benchmark Baseline
 
+> Historical record. Results refer to the revisions named below. Use the [current documentation](../../README.md) for active architecture and procedures.
+
 Baseline recorded for Milestone 1 on branch `refactor/enterprise-reengineering`.
 Benchmark code commit: `e92bd50` (`perf(bench): add zero-dependency release microbenchmarks`).
 
@@ -678,7 +680,7 @@ Focused release benchmarks on Windows x64, `rustc 1.95.0`, 2026-12-30.
 
 ## Milestone 15: Brand, Mascot & Motion A/B/C/D Qualification (`84383de`, 2027-01-02)
 
-Baseline: M14.5 HEAD `5fc5163`. Verified code: `84383de` (8 atomic commits on branch `refactor/enterprise-reengineering`; local, not pushed). Environment: Windows x64, `rustc 1.95.0`, `RUSTFLAGS="-D warnings"`, `--locked`. Release replay figures were measured on `d6f3f88`; the isolated live desktop A/B/C/D runs compare release executables built from `5fc5163` and `84383de` with identical `1280×720` Starter/Default isolated `FLOWSURFACE_DATA_PATH`.
+Baseline: M14.5 HEAD `5fc5163`. Verified code: `84383de` (8 atomic commits on branch `refactor/enterprise-reengineering`; measured before branch publication). Environment: Windows x64, `rustc 1.95.0`, `RUSTFLAGS="-D warnings"`, `--locked`. Release replay figures were measured on `d6f3f88`; the isolated live desktop A/B/C/D runs compare release executables built from `5fc5163` and `84383de` with identical `1280×720` Starter/Default isolated `FLOWSURFACE_DATA_PATH`.
 
 ### Release replay benchmarks (`5fc5163` vs `d6f3f88`)
 

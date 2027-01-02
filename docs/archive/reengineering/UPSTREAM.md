@@ -1,5 +1,7 @@
 # Upstream Merge Simulation and Compatibility Report
 
+> Historical record. Results refer to the revisions named below. Use the [current documentation](../../README.md) for active architecture and procedures.
+
 Status: M14 upstream compatibility report (evaluated 2026-12-29). Evaluated code
 revision: `refactor/enterprise-reengineering` at `a16675f` (M14 code complete:
 16 atomic commits `c3bbcd7`..`a16675f`; M13 was at `6ca3a05`; M12 at `8932952`;

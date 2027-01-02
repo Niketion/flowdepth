@@ -1,5 +1,7 @@
 # Architecture Decision Records
 
+> Historical record. Results refer to the revisions named below. Use the [current documentation](../../README.md) for active architecture and procedures.
+
 Status: accepted decisions for branch `refactor/enterprise-reengineering`
 (baseline `931e6bd`). Related documents: [ARCHITECTURE.md](ARCHITECTURE.md),
 [ROADMAP.md](ROADMAP.md), [UPSTREAM.md](UPSTREAM.md),

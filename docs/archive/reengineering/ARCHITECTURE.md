@@ -1,10 +1,11 @@
 # Flowdepth Architecture
 
+> Historical record. Results refer to the revisions named below. Use the [current documentation](../../README.md) for active architecture and procedures.
+
 Status: Phase II M9–M15 implemented on Windows x64 (branch
 `refactor/enterprise-reengineering`, latest verified code commit `84383de`,
 M15 brand, Neri mascot, and motion design system complete: 8 atomic commits
-`5df8a22`..`84383de` on top of M14.5 baseline HEAD `5fc5163`; branch local, not
-pushed/merged/released; remote `Refactor CI` pending push). M15 is Done &
+`5df8a22`..`84383de` on top of M14.5 baseline HEAD `5fc5163`; reviewed before publication; remote CI was not run for this snapshot). M15 is Done &
 Verified (complete 14-command local quality gate 981 default / 960 all-features,
 0 failed, 6 doctests, 9/9 core + 27/27 catalog indicators; 18 real-GPU wgpu
 headless renders in `render_m15_visual_snapshots` plus live isolated Windows 11
@@ -507,7 +508,7 @@ M12 lines are at `8932952`; M13 facade lines are at `6ca3a05`.
 | Compatibility | Saved-state v1 tests, `market.redb` schema 3 / `FSCACHE1` validation, template v1 limits, GEX snapshot schema 1, indicator catalog v1 and `.ind` CLI validation; at `a16675f`, `git diff c7fa474..a16675f -- Cargo.lock` is empty (zero M14 drift) and `Cargo.lock` vs `origin/develop` (`af06eb9`) adds only the two local workspace packages with zero external dependency additions, upgrades, or removals; `indicator-engine/`, `data/indicators/sources` and `indicators/sources` are unchanged at `a16675f` with empty M14 diffs vs `c7fa474`; all persistence contracts (including backward-compatible M14 defaults) and compatibility facade import paths are preserved; at M14.3 `e3a5e85`, `git diff 689c232..e3a5e85 -- Cargo.lock indicator-engine/ data/indicators/sources indicators/sources` is empty (0 lines; zero new external dependencies vs `86f77ae`), and the six M14.3 compatibility decisions preserve saved-state v1, `market.redb` schema 3 / `FSCACHE1`, `gex_option_chain_v1.json` schema 1, template v1, and indicator catalog v1; upstream compatibility in [UPSTREAM.md](UPSTREAM.md) |
 | Maintainability | Six-package workspace with compiler-enforced boundaries; cohesive M12 modules (facades plus adjacent submodules for ws, persistent_cache, dashboard, pane, GEX coordinator, fetcher, kline and heatmap), explicit state ownership, shared render contexts and `oi_request_limit`, `KlineIndicator::ALL` catalog contract, M14 tokenized UI modules (`UiTokens`, `readable_text_on`, shell, command palette, workspace presets, GEX Exposure Heatmap); M14.3 `SmartTooltip`, fixed Candlestick drawing rail with categories/favorites, native update checker, `HeatmapIndicator::IcebergDetection` as the single heatmap toggle, and independent pane switching; ADRs 01–18, upstream seam inventory, and `tests/workspace_architecture.rs` invariants |
 | Operability | Logger levels, debug terminal, connectivity state machine, bounded cache worker (`flowsurface-cache`), event-aware WebSocket backpressure, canonical backfill watermarks, native GitHub release/tag update checks (Settings → About → Updates, dismissible banner, browser-only open/download, no automatic install), and independent pane controls |
-| CI | [develop-ci.yml](../../.github/workflows/develop-ci.yml) quality job: fmt, default-features check, all-features check, default-features and all-features clippy/tests/doctests, core and catalog indicator validation; [.github/workflows/refactor-ci.yml](../../.github/workflows/refactor-ci.yml) quality-only cross-platform workflow (Ubuntu, Windows, macOS) configured for `refactor/**`; M14 `Refactor CI` run `52429886641` on `a16675f` passed Linux `ubuntu-latest` (job `162186415149`, 12m03s), Windows `windows-latest` (job `162186415314`, 12m46s), and macOS `macos-15-intel` (job `162186415429`, 18m04s); M13 `Refactor CI` run `52382916696` on `6ca3a05` passed Linux `ubuntu-latest` (job `162037061709`, 8m12s), Windows `windows-latest` (job `162037060907`, 15m03s), and macOS `macos-15-intel` (job `162037059193`, 16m18s; rerun after initial queued job `162027771508` was cancelled before starting); final M12 run `52361919885` passed Linux, macOS, and Windows on `8932952`; M14.4 `03cbd8c` is verified by the local 14-command quality gate, AGY 20-render real-GPU wgpu headless visual verification, and isolated release desktop capture, with the branch local and remote `Refactor CI` pending push; M14.3 `e3a5e85` is verified by the local 14-command quality gate and AGY 11-render real-GPU wgpu headless visual verification only, with the branch local and remote `Refactor CI` pending push; release procedure in [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) |
+| CI | [develop-ci.yml](../../../.github/workflows/develop-ci.yml) quality job: fmt, default-features check, all-features check, default-features and all-features clippy/tests/doctests, core and catalog indicator validation; [.github/workflows/refactor-ci.yml](https://github.com/Niketion/flowdepth/blob/9b47284/.github/workflows/refactor-ci.yml) quality-only cross-platform workflow (Ubuntu, Windows, macOS) configured for `refactor/**`; M14 `Refactor CI` run `52429886641` on `a16675f` passed Linux `ubuntu-latest` (job `162186415149`, 12m03s), Windows `windows-latest` (job `162186415314`, 12m46s), and macOS `macos-15-intel` (job `162186415429`, 18m04s); M13 `Refactor CI` run `52382916696` on `6ca3a05` passed Linux `ubuntu-latest` (job `162037061709`, 8m12s), Windows `windows-latest` (job `162037060907`, 15m03s), and macOS `macos-15-intel` (job `162037059193`, 16m18s; rerun after initial queued job `162027771508` was cancelled before starting); final M12 run `52361919885` passed Linux, macOS, and Windows on `8932952`; M14.4 `03cbd8c` is verified by the local 14-command quality gate, AGY 20-render real-GPU wgpu headless visual verification, and isolated release desktop capture, with recorded before remote CI ran; M14.3 `e3a5e85` is verified by the local 14-command quality gate and AGY 11-render real-GPU wgpu headless visual verification only, with recorded before remote CI ran; release procedure in [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md) |
 
 ### 3.3 Known limitations
 
@@ -546,7 +547,7 @@ M12 lines are at `8932952`; M13 facade lines are at `6ca3a05`.
   `DROPDOWN_WIDTH = 374.0`. The release desktop executable (`cargo build
   --release --locked`) launched with isolated `FLOWSURFACE_DATA_PATH` and was
   captured cleanly at default and `1280x720` window dimensions. Remote
-  `Refactor CI` is pending push; a live interactive exchange WebSocket/REST
+  `Refactor CI` was not run for that revision; a live interactive exchange WebSocket/REST
   session remains pending. Saved-state v1 is preserved with no schema bump.
 - Phase II M9–M14.3 is implemented on Windows x64. M14.3 is Done & Verified at
   `e3a5e85` (11 atomic commits `4bcfecb`..`e3a5e85` on top of M14.2L–N
@@ -559,8 +560,7 @@ M12 lines are at `8932952`; M13 facade lines are at `6ca3a05`.
   renders in `render_m14_3_visual_snapshots` (Windows 11 Pro x64 / NVIDIA
   GeForce RTX 5070). M14.3 adds zero new external dependencies (`git diff
   689c232..e3a5e85 -- Cargo.lock indicator-engine/ data/indicators/sources
-  indicators/sources` is empty). The branch remains local (not
-  pushed/merged/released); remote `Refactor CI` is pending push. Interactive
+  indicators/sources` is empty). the results were recorded before publication; remote CI was not run for this snapshot. Interactive
   manual GUI smoke testing and live GitHub/exchange API runtime verification
   remain pending human execution (desktop GUI not launched per `AGENTS.md`).
 - M14 code is complete at

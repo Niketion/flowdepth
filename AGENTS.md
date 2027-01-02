@@ -1,93 +1,24 @@
-# Flowdepth agent instructions
+# FlowDepth engineering contract
 
-These instructions apply to this repository. Use [CONTRIBUTING.md](CONTRIBUTING.md)
-for contributor guidance and [README.md](README.md) for setup and project context.
+Use **FlowDepth** for the product, **FlowDepth Obsidian** for the theme and **Neri** for the mascot. Keep `flowsurface` package, executable and compatibility identifiers. Write code, documentation and Git metadata in English. Use concise technical language and avoid em dashes.
 
-## Language and naming
+## Work from the implementation
 
-- Use English for code, comments, documentation, commit messages, PR titles, and
-  PR descriptions.
-- Communicate in English unless the user requests another language.
-- The project is named Flowdepth. Rust packages, the executable, and existing
-  internal identifiers retain the `flowsurface` name for compatibility.
+- Start with the [codebase map](docs/development/codebase-map.md) and the relevant [architecture guide](docs/architecture/README.md). Verify ownership, callers, invariants and test coverage in the source before changing behavior.
+- Prefer indexed Rust symbols, definitions, references and types. Use [agent tooling](docs/development/agent-tooling.md) for setup and fallbacks. Use `rg` for literals, configuration, docs and assets.
+- Work on a dedicated branch and preserve unrelated edits, including work in other checkouts. Keep changes scoped. Update maintained docs when behavior or contracts change.
+- Use the pinned [Rust toolchain](rust-toolchain.toml), existing types and error handling. Keep Cargo.lock changes scoped to requested dependency or version changes. Use `cargo fmt` and address Clippy findings without weakening lints.
 
-## Working agreements
+## Respect ownership and contracts
 
-- Inspect the relevant code and existing conventions before making changes.
-- Keep changes focused on the requested task. Avoid unrelated refactoring.
-- Make routine implementation choices and run relevant checks autonomously.
-  Ask when a missing requirement materially affects the intended behavior.
-- Preserve unrelated user changes. Use a dedicated branch for new work; PRs
-  normally target `develop`.
-- Commit, push, and open or update PRs when requested or needed to complete an
-  explicitly authorized task. Do not ask again for authorization already given.
-- Merge PRs and create or publish releases only when explicitly requested.
-- Follow existing guidance on saved layouts, cache formats, data handling, and
-  secrets in the contributor documentation. Report compatibility impacts in PRs.
+- The desktop crate owns orchestration and Iced state. `WorkspaceState` owns the active workspace, `Dashboard` owns panes and routing, and `TickerStore` owns canonical in-memory market series in its scope. Keep transport in `exchange`, persistence in `cache` and `data`, options coordination in `gex`, and script execution in `indicator-engine`. See [workspace boundaries](docs/architecture/workspace.md).
+- Preserve market identity, units, ordering, coverage, deduplication and discontinuity semantics. Validate stale-result rejection and reconnect behavior when changing ingestion or subscriptions. See [market-data architecture](docs/architecture/market-data.md).
+- Preserve saved-state and template compatibility. Use existing recovery, migration and atomic-write paths. Review cache format or key changes separately and keep credentials out of fixtures and logs. See [persistence](docs/architecture/persistence.md).
+- Use theme tokens, canonical brand assets and motion preferences. Keep drawing and presentation out of shared data ownership. Preserve reduced-motion and disabled-motion behavior. See [rendering](docs/architecture/rendering.md) and the [brand guide](docs/brand/README.md).
 
-## Commit and PR conventions
+## Validate and publish
 
-- Use Conventional Commits with a required module scope:
-  `type(scope): message`.
-- Use a standard type such as `feat`, `fix`, `docs`, `refactor`, `perf`, `test`,
-  `build`, `ci`, `chore`, or `revert`.
-- Choose a short scope describing the affected module, such as `derive`, `gex`,
-  `charts`, `indicators`, or `agents`.
-- Write a concise English imperative message and keep each commit focused.
-- Examples:
-  - `fix(derive): skip trades with missing batch status`
-  - `feat(indicators): add a volume profile setting`
-  - `docs(agents): define repository working agreements`
-  - `chore(deps): update workspace dependencies`
-- Use the same title format for PRs and squash or merge commit titles authored
-  by the agent. Follow `.github/PULL_REQUEST_TEMPLATE.md` for PR descriptions.
-- Explain the problem, resulting behavior, validation, and any compatibility
-  impact. Do not claim a check passed unless it was actually run successfully.
-- AI-assisted development is welcome, but disclosure is required when any
-  submitted code was developed with AI assistance. State this explicitly in the
-  PR description and briefly describe the assisted parts. Do not omit AI
-  involvement when preparing a PR on behalf of a contributor.
-- Contributors remain responsible for understanding, reviewing, and validating
-  all submitted code, including AI-assisted code.
-
-## Validation
-
-- During implementation, run checks relevant to the change. Add regression tests
-  for bug fixes when they can meaningfully demonstrate the failure and fix.
-- Before publishing a PR, run the complete quality gate below against the final
-  changes. Run it again before publishing subsequent code changes to that PR.
-- Use the Rust toolchain pinned in `rust-toolchain.toml` and preserve the lockfile
-  unless dependency changes are part of the task.
-- Treat `.github/workflows/develop-ci.yml` as the source of truth if its quality
-  gate changes. Its current checks are:
-
-```sh
-cargo fmt --all -- --check
-cargo check --workspace --all-targets --all-features --locked
-cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-cargo test --workspace --all-targets --all-features --locked
-cargo run --locked -p flowsurface-indicator-engine --bin flowsurface-indicator -- test data/indicators/sources --namespace core
-cargo run --locked -p flowsurface-indicator-engine --bin flowsurface-indicator -- test indicators/sources --namespace catalog
-```
-
-- CI uses `RUSTFLAGS="-D warnings"`; use the equivalent environment setting for
-  the active shell when reproducing CI.
-- If a required check cannot run or fails, report the command and reason and
-  clearly identify the PR as not fully validated.
-
-## Running the application
-
-- Launch the desktop application only when the user explicitly requests it.
-  Compilation and automated tests do not imply permission to launch the GUI.
-- For a requested manual run, build the requested branch or commit and verify
-  that the launched executable corresponds to those sources.
-- Prefer an isolated runtime configuration through `FLOWSURFACE_DATA_PATH` so a
-  test run does not modify the user's usual saved layouts and settings.
-- Report what was actually verified, including relevant runtime limitations.
-
-## Reporting results
-
-- Summarize what changed, which checks passed, and any remaining failures or
-  limitations.
-- When work is pushed, provide the branch, commit, or PR link as appropriate.
-- Distinguish automated validation from manual GUI testing and live API checks.
+- Run relevant locked checks during development and add regression coverage when it can demonstrate a bug or compatibility change. Run the full [quality gate](docs/development/testing.md) before publishing a PR or updating its code. Report failed, skipped and unavailable checks.
+- Launch the desktop application only when explicitly requested. Build the requested revision, isolate `FLOWSURFACE_DATA_PATH` and report GUI observations separately from automated and live-data checks.
+- Use `type(scope): imperative message` for commits and PR titles. Use the configured Git identity and preserve authorship and attribution. Follow the [PR template](.github/PULL_REQUEST_TEMPLATE.md) and disclose AI assistance in the PR description. Keep transcripts, prompts, agent artifacts and disclosure trailers out of Git metadata and staged changes.
+- Target `develop` for integration. `main` is the official branch. Commit, push or update PRs within authorized scope. Merging and creating release tags or publishing releases require explicit authorization. Follow the [release process](docs/development/release-process.md).

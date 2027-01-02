@@ -1,5 +1,7 @@
 # News Tracker UI and UX review
 
+> Historical record. Results refer to the revisions named below. Use the [current documentation](../../README.md) for active architecture and procedures.
+
 Review of the `feature/news-tracker` implementation, updated October 11, 2026.
 
 ## Implemented improvements

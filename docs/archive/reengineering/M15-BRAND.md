@@ -1,5 +1,7 @@
 # FlowDepth Brand Identity, Neri Mascot, and Motion Design
 
+> Historical record. Results refer to the revisions named below. Use the [current documentation](../../README.md) for active architecture and procedures.
+
 Status: implementation-synchronized guide for the public FlowDepth identity,
 Neri mascot system, and motion design system. It reflects the verified M15 code
 commit `84383de` (8 atomic commits on top of M14.5 baseline `5fc5163`),
@@ -16,7 +18,7 @@ software; this document does not announce a stable release.
 - **Product scope:** an independent open-source native desktop terminal for
   crypto order flow and options analytics, built with Rust, Iced, and wgpu.
 - **Palette foundation:** `FlowDepth Obsidian` is the default dark theme. Its
-  tokens in [`data/src/config/theme.rs`](../data/src/config/theme.rs) are the
+  tokens in [`data/src/config/theme.rs`](../../../data/src/config/theme.rs) are the
   single color source of truth:
 
   | Token | Hex | Role |
@@ -32,15 +34,15 @@ software; this document does not announce a stable release.
 
 - **Typography:** `Inter` for interface text (`UI_FONT`, `UI_FONT_MEDIUM`,
   `UI_FONT_SEMIBOLD`) and `Azeret Mono` for financial figures
-  (`AZERET_MONO`). Both fonts are bundled in [`assets/fonts/`](../assets/fonts/)
-  with their license text in [`assets/fonts/LICENSE.txt`](../assets/fonts/LICENSE.txt).
+  (`AZERET_MONO`). Both fonts are bundled in [`assets/fonts/`](../../../assets/fonts)
+  with their license text in [`assets/fonts/LICENSE.txt`](../../../assets/fonts/LICENSE.txt).
   Icon glyphs use the bundled icon font.
 - **Zero parallel token system:** runtime brand and UI colors derive from
-  `UiTokens::from_theme` in [`src/style/tokens.rs`](../src/style/tokens.rs),
-  re-exported by [`src/style.rs`](../src/style.rs). The concept kit's
+  `UiTokens::from_theme` in [`src/style/tokens.rs`](../../../src/style/tokens.rs),
+  re-exported by [`src/style.rs`](../../../src/style.rs). The concept kit's
   `brand-tokens.reference.json` is a design reference only and is not a second
   runtime token source. Brand constants live in
-  [`src/style/brand.rs`](../src/style/brand.rs): `BRAND_NAME`,
+  [`src/style/brand.rs`](../../../src/style/brand.rs): `BRAND_NAME`,
   `BRAND_WORDMARK_UPPER`, `BRAND_TAGLINE`, `LOGO_MIN_SIZE_PX`, and
   `MARK_ASPECT_RATIO`.
 - **Theme-aware brand mark:** `mark_variant_for_theme` selects the primary
@@ -64,19 +66,19 @@ PNGs. `.gitignore` also ignores `*.zip`.
 These files are compiled or packaged with the application and live under
 `assets/`:
 
-- [`assets/brand/mark-primary.svg`](../assets/brand/mark-primary.svg),
-  [`mark-light.svg`](../assets/brand/mark-light.svg), and
-  [`mark-dark.svg`](../assets/brand/mark-dark.svg): canonical brand symbols,
+- [`assets/brand/mark-primary.svg`](../../../assets/brand/mark-primary.svg),
+  [`mark-light.svg`](../../../assets/brand/mark-light.svg), and
+  [`mark-dark.svg`](../../../assets/brand/mark-dark.svg): canonical brand symbols,
   loaded with `include_bytes!` in `src/style/brand.rs`.
-- [`assets/brand/app-icon.svg`](../assets/brand/app-icon.svg) and
-  [`assets/brand/app-icon-256.png`](../assets/brand/app-icon-256.png): square
+- [`assets/brand/app-icon.svg`](../../../assets/brand/app-icon.svg) and
+  [`assets/brand/app-icon-256.png`](../../../assets/brand/app-icon-256.png): square
   application icon in vector and 256×256 raster forms. The SVG is embedded for
   the in-app icon and startup reveal; both files feed desktop packaging.
-- [`assets/brand/neri/`](../assets/brand/neri/): eight canonical Neri SVG
+- [`assets/brand/neri/`](../../../assets/brand/neri): eight canonical Neri SVG
   states, embedded by `src/widget/mascot.rs`.
-- [`assets/icon.ico`](../assets/icon.ico): Windows executable icon embedded by
+- [`assets/icon.ico`](../../../assets/icon.ico): Windows executable icon embedded by
   `build.rs`.
-- [`assets/fonts/`](../assets/fonts/): bundled Inter and Azeret Mono fonts,
+- [`assets/fonts/`](../../../assets/fonts): bundled Inter and Azeret Mono fonts,
   the icon font, and `LICENSE.txt`.
 - `assets/ui/`, `assets/gex/`, and `assets/sounds/`: interface icons, GEX
   assets, and notification sounds.
@@ -87,19 +89,19 @@ binary.
 
 ### Public and marketing assets (`docs/brand/`)
 
-- [`docs/brand/social-banner.svg`](./brand/social-banner.svg): editable
+- [`docs/brand/social-banner.svg`](../../brand/social-banner.svg): editable
   1200×630 social banner composition.
-- [`docs/brand/social-banner.png`](./brand/social-banner.png): 1200×630 raster
+- [`docs/brand/social-banner.png`](../../brand/social-banner.png): 1200×630 raster
   export for the GitHub social preview.
-- [`docs/brand/wordmark-dark-bg.svg`](./brand/wordmark-dark-bg.svg): horizontal
+- [`docs/brand/wordmark-dark-bg.svg`](../../brand/wordmark-dark-bg.svg): horizontal
   wordmark for dark backgrounds (used by the README in dark mode).
-- [`docs/brand/wordmark-light-bg.svg`](./brand/wordmark-light-bg.svg):
+- [`docs/brand/wordmark-light-bg.svg`](../../brand/wordmark-light-bg.svg):
   horizontal wordmark for light backgrounds (used by the README in light mode).
-- [`docs/brand/screenshots/full-workspace-obsidian.png`](./brand/screenshots/full-workspace-obsidian.png):
+- [`docs/brand/screenshots/full-workspace-obsidian.png`](../../brand/screenshots/full-workspace-obsidian.png):
   FlowDepth Obsidian full workspace at 1920×1080.
-- [`docs/brand/screenshots/appearance-motion.png`](./brand/screenshots/appearance-motion.png):
+- [`docs/brand/screenshots/appearance-motion.png`](../../brand/screenshots/appearance-motion.png):
   Settings → Appearance with the Motion & Animations section at 1920×1080.
-- [`docs/brand/screenshots/starter-welcome.png`](./brand/screenshots/starter-welcome.png):
+- [`docs/brand/screenshots/starter-welcome.png`](../../brand/screenshots/starter-welcome.png):
   starter workspace with Neri Welcome at 1920×1080.
 
 The three screenshots are real M15 GPU verification snapshots produced by the
@@ -110,8 +112,8 @@ and are not committed from `target/`.
 ## 3. Neri mascot system
 
 Neri is the FlowDepth mascot. The implementation is in
-[`src/widget/mascot.rs`](../src/widget/mascot.rs), and the eight canonical SVG
-variants are in [`assets/brand/neri/`](../assets/brand/neri/).
+[`src/widget/mascot.rs`](../../../src/widget/mascot.rs), and the eight canonical SVG
+variants are in [`assets/brand/neri/`](../../../assets/brand/neri).
 
 | State | Asset | Role and typical surface |
 | --- | --- | --- |
@@ -157,7 +159,7 @@ Key implementation rules:
 
 ### Preference model
 
-[`data/src/config/motion.rs`](../data/src/config/motion.rs) defines
+[`data/src/config/motion.rs`](../../../data/src/config/motion.rs) defines
 `MotionPreference` with three values, serialized in `snake_case`:
 
 | Option | Behavior |
@@ -173,13 +175,13 @@ state. Older saved state without the field loads as `None` and follows the
 operating system reduced-motion setting.
 
 Settings → Appearance → Motion & Animations in
-[`src/screen/settings_page/appearance.rs`](../src/screen/settings_page/appearance.rs)
+[`src/screen/settings_page/appearance.rs`](../../../src/screen/settings_page/appearance.rs)
 presents the three options as cards with a note that explains the current
 operating-system detection state.
 
 ### Context, transitions, and lifecycle
 
-[`src/style/motion.rs`](../src/style/motion.rs) implements:
+[`src/style/motion.rs`](../../../src/style/motion.rs) implements:
 
 - `os_prefers_reduced_motion()`: on Windows, reads
   `SPI_GETCLIENTAREAANIMATION` through `SystemParametersInfoW` from the
@@ -218,7 +220,7 @@ Lifecycle handling is explicit:
   surface is active (startup, settings, command palette, market switcher,
   sidebar menu, toasts, reconnecting overlay, or a starter/uninitialized mascot
   pane). Live trading panes do not advance decorative motion.
-- [`src/widget/motion_reveal.rs`](../src/widget/motion_reveal.rs) provides
+- [`src/widget/motion_reveal.rs`](../../../src/widget/motion_reveal.rs) provides
   `reveal(content, key, duration, essential, ctx)`, a 6 px entry translation
   wrapper that keeps layout and hitboxes unchanged, requests redraws only while
   a transition is animating, and snaps when motion is reduced, disabled, or
@@ -272,11 +274,11 @@ places:
 ## 6. Brand asset usage and licensing
 
 - **Software code:** FlowDepth source code is licensed under
-  `GPL-3.0-or-later`; see [`LICENSE`](../LICENSE). Flowsurface lineage,
+  `GPL-3.0-or-later`; see [`LICENSE`](../../../LICENSE). Flowsurface lineage,
   history, and contributor attribution are preserved.
 - **Fonts:** Inter and Azeret Mono are licensed under the SIL Open Font
   License 1.1. Their notices, together with the icon font notices, are kept in
-  [`assets/fonts/LICENSE.txt`](../assets/fonts/LICENSE.txt).
+  [`assets/fonts/LICENSE.txt`](../../../assets/fonts/LICENSE.txt).
 - **Brand and mascot assets:** the FlowDepth name, logo, wordmark, application
   icon, social banner, Neri mascot, and documentation screenshots are separate
   project identity assets. They are not automatically covered by the source
@@ -351,7 +353,7 @@ places:
   workspace suite. On Windows, reduced-motion detection uses
   `SPI_GETCLIENTAREAANIMATION`; the non-Windows fallback returns `false`.
 - **Not yet verified:** remote cross-platform `Refactor CI` (branch remains
-  local, not pushed); Linux and macOS runtime motion and mascot rendering;
+  measured before branch publication); Linux and macOS runtime motion and mascot rendering;
   non-Windows OS reduced-motion API detection; an installed Linux desktop
   package using the new icons and `flowdepth.desktop` entry (packaging changes
   are checked for shell syntax only); and a live interactive exchange
