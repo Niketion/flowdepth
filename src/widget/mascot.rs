@@ -11,13 +11,14 @@ use std::sync::OnceLock;
 
 use crate::style::{self, UiTokens};
 use iced::advanced::layout::{self, Layout};
-use iced::advanced::renderer;
+use iced::advanced::renderer::{self, Quad};
 use iced::advanced::svg as core_svg;
 use iced::advanced::widget::{Tree, Widget};
 use iced::mouse;
-use iced::widget::{canvas, column, container, row, svg, text};
+use iced::widget::{column, container, row, svg, text};
 use iced::{
-    Alignment, ContentFit, Element, Length, Point, Radians, Rectangle, Size, Theme, Vector,
+    Alignment, Background, Border, Color, ContentFit, Element, Length, Point, Radians, Rectangle,
+    Shadow, Size, Theme,
 };
 
 /// Canonical Neri master aspect ratio (`420 × 265`).
@@ -169,6 +170,7 @@ struct NeriWidget {
     state: NeriState,
     width: f32,
     height: f32,
+    phase: Option<f32>,
 }
 
 fn sanitize_extent(value: f32) -> f32 {
@@ -186,8 +188,47 @@ impl NeriWidget {
             state,
             width,
             height: width / ASPECT_RATIO,
+            phase: None,
         }
     }
+
+    fn animated(state: NeriState, width: f32, phase: f32) -> Self {
+        Self {
+            phase: Some(phase),
+            ..Self::new(state, width)
+        }
+    }
+}
+
+fn draw_ring<Renderer: renderer::Renderer>(
+    renderer: &mut Renderer,
+    bounds: Rectangle,
+    color: Color,
+    width: f32,
+) {
+    if bounds.width <= 0.0 || bounds.height <= 0.0 {
+        return;
+    }
+    renderer.fill_quad(
+        Quad {
+            bounds,
+            border: Border {
+                color,
+                width,
+                radius: (bounds.height / 2.0).into(),
+            },
+            shadow: Shadow::default(),
+            snap: false,
+        },
+        Background::Color(Color::TRANSPARENT),
+    );
+}
+
+fn ring_bounds(center: Point, radius_x: f32, radius_y: f32) -> Rectangle {
+    Rectangle::new(
+        Point::new(center.x - radius_x, center.y - radius_y),
+        Size::new(radius_x * 2.0, radius_y * 2.0),
+    )
 }
 
 impl<Message, Renderer> Widget<Message, Theme, Renderer> for NeriWidget
@@ -237,31 +278,140 @@ where
         }
 
         let source = Size::new(measured.width as f32, measured.height as f32);
-        let fitted = ContentFit::Contain.fit(source, bounds.size());
+
+        let Some(phase) = self.phase else {
+            let fitted = ContentFit::Contain.fit(source, bounds.size());
+            if fitted.width <= 0.0 || fitted.height <= 0.0 {
+                return;
+            }
+            let drawing_bounds = Rectangle::new(
+                Point::new(
+                    bounds.center_x() - fitted.width / 2.0,
+                    bounds.center_y() - fitted.height / 2.0,
+                ),
+                fitted,
+            );
+            draw_svg(renderer, handle, drawing_bounds, bounds);
+            return;
+        };
+
+        // The inset box and fitted SVG size are independent of `phase`, so the
+        // raster cache key stays constant across frames.
+        let amplitude = (bounds.height * 0.025).clamp(1.0, 3.0);
+        let inner_size = Size::new(bounds.width, (bounds.height - 2.0 * amplitude).max(1.0));
+        let fitted = ContentFit::Contain.fit(source, inner_size);
         if fitted.width <= 0.0 || fitted.height <= 0.0 {
             return;
         }
-
+        let offset_y = match self.state {
+            NeriState::Welcome | NeriState::Connecting => {
+                (phase * std::f32::consts::TAU).sin() * amplitude
+            }
+            NeriState::Updating | NeriState::Celebrate => {
+                -(phase * std::f32::consts::PI).sin() * amplitude
+            }
+            _ => 0.0,
+        };
         let drawing_bounds = Rectangle::new(
-            iced::Point::new(
-                bounds.center_x() - fitted.width / 2.0,
-                bounds.center_y() - fitted.height / 2.0,
+            Point::new(
+                bounds.x + (bounds.width - fitted.width) / 2.0,
+                bounds.y + amplitude + offset_y + (inner_size.height - fitted.height) / 2.0,
             ),
             fitted,
         );
 
-        core_svg::Renderer::draw_svg(
-            renderer,
-            core_svg::Svg {
-                handle,
-                color: None,
-                rotation: Radians(0.0),
-                opacity: 1.0,
-            },
-            drawing_bounds,
-            bounds,
-        );
+        let accent = neri_accent_color(theme);
+        let origin = drawing_bounds.position();
+        let scale_x = drawing_bounds.width / 420.0;
+        let scale_y = drawing_bounds.height / 265.0;
+
+        match self.state {
+            NeriState::Welcome => {
+                let center = Point::new(origin.x + 224.0 * scale_x, origin.y + 242.0 * scale_y);
+                for index in 0..2 {
+                    let ripple = (phase + index as f32 * 0.5).fract();
+                    let radius_x = 420.0 * scale_x * (0.065 + 0.055 * ripple);
+                    let radius_y = 265.0 * scale_y * (0.018 + 0.016 * ripple);
+                    draw_ring(
+                        renderer,
+                        ring_bounds(center, radius_x, radius_y),
+                        accent.scale_alpha((1.0 - ripple) * 0.32),
+                        (2.0 * scale_x).max(1.0),
+                    );
+                }
+            }
+            NeriState::Connecting => {
+                let center = Point::new(origin.x + 340.0 * scale_x, origin.y + 46.0 * scale_y);
+                for index in 0..2 {
+                    let pulse = (phase + index as f32 * 0.5).fract();
+                    let radius = drawing_bounds.width * (0.028 + 0.085 * pulse);
+                    draw_ring(
+                        renderer,
+                        ring_bounds(center, radius, radius),
+                        accent.scale_alpha((1.0 - pulse) * 0.45),
+                        (2.4 * scale_x).max(1.0),
+                    );
+                }
+            }
+            NeriState::Updating | NeriState::Celebrate => {
+                let center = Point::new(
+                    origin.x + 0.5 * drawing_bounds.width,
+                    origin.y + 0.46 * drawing_bounds.height,
+                );
+                let radius = drawing_bounds.width * (0.17 + 0.09 * phase);
+                draw_ring(
+                    renderer,
+                    ring_bounds(center, radius, radius),
+                    accent.scale_alpha((1.0 - phase) * 0.32),
+                    (2.2 * scale_x).max(1.0),
+                );
+            }
+            NeriState::Searching
+            | NeriState::Sleeping
+            | NeriState::Offline
+            | NeriState::Repairing => {}
+        }
+
+        draw_svg(renderer, handle, drawing_bounds, bounds);
+
+        if self.state == NeriState::Welcome {
+            let bubbles = [(61.0, 202.0, 7.0), (349.0, 51.0, 5.0), (366.0, 206.0, 12.0)];
+            for (index, (x, y, radius)) in bubbles.into_iter().enumerate() {
+                let pulse = 0.5
+                    + 0.5
+                        * (phase * std::f32::consts::TAU
+                            + index as f32 * std::f32::consts::TAU / 3.0)
+                            .sin();
+                let radius = radius * scale_x;
+                let center = Point::new(origin.x + x * scale_x, origin.y + y * scale_y);
+                draw_ring(
+                    renderer,
+                    ring_bounds(center, radius, radius),
+                    accent.scale_alpha(0.90 * pulse),
+                    (2.0 * scale_x).max(1.0),
+                );
+            }
+        }
     }
+}
+
+fn draw_svg<Renderer: core_svg::Renderer>(
+    renderer: &mut Renderer,
+    handle: svg::Handle,
+    drawing_bounds: Rectangle,
+    clip_bounds: Rectangle,
+) {
+    core_svg::Renderer::draw_svg(
+        renderer,
+        core_svg::Svg {
+            handle,
+            color: None,
+            rotation: Radians(0.0),
+            opacity: 1.0,
+        },
+        drawing_bounds,
+        clip_bounds,
+    );
 }
 
 impl<'a, Message: 'a> From<NeriWidget> for Element<'a, Message> {
@@ -278,196 +428,32 @@ pub fn neri<'a, M: 'a>(state: NeriState, width: f32) -> Element<'a, M> {
     Element::new(NeriWidget::new(state, width))
 }
 
-/// Renders Neri with native vector ambient motion for a looping or one-shot
-/// phase in `0.0..=1.0`.
+/// Renders Neri with ambient vector motion for a looping or one-shot phase in
+/// `0.0..=1.0`.
 ///
 /// `None` delegates directly to the static [`neri`] widget with zero animation
-/// cost. Animation uses the cached theme-safe SVG handle plus lightweight
-/// vector accents on a transparent canvas, so there is no background box and
-/// the fixed `420:265` bounding box never shifts layout.
+/// cost. Animation uses the cached theme-safe SVG handle with a constant raster
+/// size plus lightweight GPU quad rings, so there is no canvas, no MSAA target,
+/// and the fixed `420:265` bounding box never shifts layout.
 pub fn neri_animated<'a, M: 'a>(
     state: NeriState,
     width: f32,
     phase: Option<f32>,
 ) -> Element<'a, M> {
     let width = sanitize_extent(width);
-    let height = width / ASPECT_RATIO;
     match phase {
-        Some(phase) if phase.is_finite() => Element::new(
-            canvas(AnimatedNeriCanvas {
-                state,
-                width,
-                height,
-                phase: phase.clamp(0.0, 1.0),
-            })
-            .width(Length::Fixed(width))
-            .height(Length::Fixed(height)),
-        ),
+        Some(phase) if phase.is_finite() => {
+            Element::new(NeriWidget::animated(state, width, phase.clamp(0.0, 1.0)))
+        }
         _ => neri(state, width),
     }
 }
 
-struct AnimatedNeriCanvas {
-    state: NeriState,
-    width: f32,
-    height: f32,
-    phase: f32,
-}
-
-fn neri_accent_color(theme: &Theme) -> iced::Color {
+fn neri_accent_color(theme: &Theme) -> Color {
     if UiTokens::from_theme(theme).is_dark {
-        iced::Color::from_rgb8(0x51, 0xD8, 0xD2)
+        Color::from_rgb8(0x51, 0xD8, 0xD2)
     } else {
-        iced::Color::from_rgb8(0x14, 0x7C, 0x83)
-    }
-}
-
-impl<Message> canvas::Program<Message> for AnimatedNeriCanvas {
-    type State = ();
-
-    fn draw(
-        &self,
-        _state: &Self::State,
-        renderer: &iced::Renderer,
-        theme: &Theme,
-        bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let width = self.width.min(bounds.width).max(0.0);
-        let height = self.height.min(bounds.height).max(0.0);
-        if width <= 0.0 || height <= 0.0 {
-            return vec![frame.into_geometry()];
-        }
-
-        let phase = self.phase;
-        let amplitude = (height * 0.025).clamp(1.0, 3.0);
-        let offset_y = match self.state {
-            NeriState::Welcome | NeriState::Connecting => {
-                (phase * std::f32::consts::TAU).sin() * amplitude
-            }
-            NeriState::Updating | NeriState::Celebrate => {
-                -(phase * std::f32::consts::PI).sin() * amplitude
-            }
-            _ => 0.0,
-        };
-
-        let inner_size = Size::new(width, (height - 2.0 * amplitude).max(1.0));
-        let fitted = ContentFit::Contain.fit(Size::new(420.0, 265.0), inner_size);
-        let svg_rect = Rectangle::new(
-            Point::new(
-                (width - fitted.width) / 2.0,
-                amplitude + offset_y + (inner_size.height - fitted.height) / 2.0,
-            ),
-            fitted,
-        );
-
-        let handle = handle(self.state, tone_for_theme(theme));
-        frame.draw_svg(
-            svg_rect,
-            core_svg::Svg {
-                handle,
-                color: None,
-                rotation: Radians(0.0),
-                opacity: 1.0,
-            },
-        );
-
-        let accent = neri_accent_color(theme);
-        let origin = svg_rect.position();
-        let scale_x = svg_rect.width / 420.0;
-        let scale_y = svg_rect.height / 265.0;
-
-        match self.state {
-            NeriState::Welcome => {
-                let ripple_center =
-                    Point::new(origin.x + 224.0 * scale_x, origin.y + 242.0 * scale_y);
-                for index in 0..2 {
-                    let ripple = (phase + index as f32 * 0.5).fract();
-                    let radii = Vector::new(
-                        420.0 * scale_x * (0.065 + 0.055 * ripple),
-                        265.0 * scale_y * (0.018 + 0.016 * ripple),
-                    );
-                    let path = canvas::Path::new(|builder| {
-                        builder.ellipse(canvas::path::arc::Elliptical {
-                            center: ripple_center,
-                            radii,
-                            rotation: Radians(0.0),
-                            start_angle: Radians(0.0),
-                            end_angle: Radians(std::f32::consts::TAU),
-                        });
-                        builder.close();
-                    });
-                    frame.stroke(
-                        &path,
-                        canvas::Stroke::default()
-                            .with_color(accent.scale_alpha((1.0 - ripple) * 0.32))
-                            .with_width((2.0 * scale_x).max(1.0)),
-                    );
-                }
-
-                let bubbles = [(61.0, 202.0, 7.0), (349.0, 51.0, 5.0), (366.0, 206.0, 12.0)];
-                for (index, (x, y, radius)) in bubbles.into_iter().enumerate() {
-                    let pulse = 0.5
-                        + 0.5
-                            * (phase * std::f32::consts::TAU
-                                + index as f32 * std::f32::consts::TAU / 3.0)
-                                .sin();
-                    let path = canvas::Path::circle(
-                        Point::new(origin.x + x * scale_x, origin.y + y * scale_y),
-                        radius * scale_x,
-                    );
-                    frame.stroke(
-                        &path,
-                        canvas::Stroke::default()
-                            .with_color(accent.scale_alpha(0.90 * pulse))
-                            .with_width((2.0 * scale_x).max(1.0)),
-                    );
-                }
-            }
-            NeriState::Connecting => {
-                let center = Point::new(origin.x + 340.0 * scale_x, origin.y + 46.0 * scale_y);
-                for index in 0..2 {
-                    let pulse = (phase + index as f32 * 0.5).fract();
-                    let radius = svg_rect.width * (0.028 + 0.085 * pulse);
-                    let path = canvas::Path::new(|builder| {
-                        builder.arc(canvas::path::Arc {
-                            center,
-                            radius,
-                            start_angle: Radians(-2.45),
-                            end_angle: Radians(-0.55),
-                        });
-                    });
-                    frame.stroke(
-                        &path,
-                        canvas::Stroke::default()
-                            .with_color(accent.scale_alpha((1.0 - pulse) * 0.45))
-                            .with_width((2.4 * scale_x).max(1.0))
-                            .with_line_cap(canvas::LineCap::Round),
-                    );
-                }
-            }
-            NeriState::Updating | NeriState::Celebrate => {
-                let center = Point::new(
-                    origin.x + 0.5 * svg_rect.width,
-                    origin.y + 0.46 * svg_rect.height,
-                );
-                let radius = svg_rect.width * (0.17 + 0.09 * phase);
-                let path = canvas::Path::circle(center, radius);
-                frame.stroke(
-                    &path,
-                    canvas::Stroke::default()
-                        .with_color(accent.scale_alpha((1.0 - phase) * 0.32))
-                        .with_width((2.2 * scale_x).max(1.0)),
-                );
-            }
-            NeriState::Searching
-            | NeriState::Sleeping
-            | NeriState::Offline
-            | NeriState::Repairing => {}
-        }
-
-        vec![frame.into_geometry()]
+        Color::from_rgb8(0x14, 0x7C, 0x83)
     }
 }
 

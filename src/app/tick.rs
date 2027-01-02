@@ -106,6 +106,9 @@ pub(crate) fn handle(
     )
 }
 
+/// Ambient-only mascot surfaces advance the clock at 12.5 FPS (80 ms).
+const AMBIENT_MASCOT_CADENCE: Duration = Duration::from_millis(80);
+
 fn update_motion_clock(
     window_state: &mut WindowState,
     workspace: &WorkspaceState,
@@ -114,18 +117,24 @@ fn update_motion_clock(
     connectivity: &market_service::MarketConnectivity,
     now: Instant,
 ) {
-    let active = !workspace.effective_motion_preference().is_disabled()
-        && window_state.is_main_window_visible()
-        && decorative_surface_active(window_state, workspace, modals, notifications, connectivity);
-    window_state.advance_motion_clock(now, active);
+    if workspace.effective_motion_preference().is_disabled()
+        || !window_state.is_main_window_visible()
+    {
+        return;
+    }
+    let fast = fast_decorative_surface_active(window_state, workspace, modals, notifications);
+    let ambient_due = ambient_mascot_surface_active(workspace, connectivity)
+        && now.saturating_duration_since(window_state.motion_clock) >= AMBIENT_MASCOT_CADENCE;
+    if fast || ambient_due {
+        window_state.advance_motion_clock(now, true);
+    }
 }
 
-fn decorative_surface_active(
+fn fast_decorative_surface_active(
     window_state: &WindowState,
     workspace: &WorkspaceState,
     modals: &ModalState,
     notifications: &Notifications,
-    connectivity: &market_service::MarketConnectivity,
 ) -> bool {
     let dashboard = workspace.active_dashboard();
     let has_pane_toasts = dashboard
@@ -136,9 +145,6 @@ fn decorative_surface_active(
             .popout
             .values()
             .any(|(panes, _)| panes.iter().any(|(_, pane)| !pane.notifications.is_empty()));
-    let reconnecting_overlay = connectivity.overlay_visible()
-        && connectivity.connected_count() > 0
-        && connectivity.connected_count() < connectivity.expected_count();
     window_state.startup_loading.is_active()
         || modals.settings_page.open
         || modals.command_palette.is_open()
@@ -146,8 +152,29 @@ fn decorative_surface_active(
         || workspace.sidebar.active_menu().is_some()
         || !notifications.toasts().is_empty()
         || has_pane_toasts
-        || reconnecting_overlay
-        || dashboard.has_decorative_mascot_surface()
+}
+
+fn ambient_mascot_surface_active(
+    workspace: &WorkspaceState,
+    connectivity: &market_service::MarketConnectivity,
+) -> bool {
+    let dashboard = workspace.active_dashboard();
+    let reconnecting_overlay = connectivity.overlay_visible()
+        && connectivity.connected_count() > 0
+        && connectivity.connected_count() < connectivity.expected_count();
+    reconnecting_overlay || dashboard.has_decorative_mascot_surface()
+}
+
+#[cfg(test)]
+fn decorative_surface_active(
+    window_state: &WindowState,
+    workspace: &WorkspaceState,
+    modals: &ModalState,
+    notifications: &Notifications,
+    connectivity: &market_service::MarketConnectivity,
+) -> bool {
+    fast_decorative_surface_active(window_state, workspace, modals, notifications)
+        || ambient_mascot_surface_active(workspace, connectivity)
 }
 
 fn run_maintenance(
@@ -707,5 +734,96 @@ mod tests {
             &notifications,
             &offline,
         ));
+    }
+
+    #[test]
+    fn ambient_mascot_surfaces_throttle_motion_clock_while_live_workspaces_do_not_advance() {
+        let start = Instant::now();
+        let mut window = test_window_state(start);
+        let modals = test_modals();
+        let notifications = Notifications::new();
+        let idle_connectivity = market_service::MarketConnectivity::new();
+        let starter = test_workspace(false);
+
+        for elapsed_ms in [16u64, 32, 64, 79] {
+            let now = start + Duration::from_millis(elapsed_ms);
+            update_motion_clock(
+                &mut window,
+                &starter,
+                &modals,
+                &notifications,
+                &idle_connectivity,
+                now,
+            );
+            assert_eq!(
+                window.motion_clock, start,
+                "ambient mascot must not advance before 80 ms ({elapsed_ms} ms)"
+            );
+        }
+
+        let first_tick = start + Duration::from_millis(80);
+        update_motion_clock(
+            &mut window,
+            &starter,
+            &modals,
+            &notifications,
+            &idle_connectivity,
+            first_tick,
+        );
+        assert_eq!(window.motion_clock, first_tick);
+
+        let before_next = first_tick + Duration::from_millis(79);
+        update_motion_clock(
+            &mut window,
+            &starter,
+            &modals,
+            &notifications,
+            &idle_connectivity,
+            before_next,
+        );
+        assert_eq!(window.motion_clock, first_tick);
+
+        let next_tick = first_tick + Duration::from_millis(80);
+        update_motion_clock(
+            &mut window,
+            &starter,
+            &modals,
+            &notifications,
+            &idle_connectivity,
+            next_tick,
+        );
+        assert_eq!(window.motion_clock, next_tick);
+
+        let live = live_workspace();
+        let live_clock = next_tick;
+        let live_now = live_clock + Duration::from_millis(500);
+        update_motion_clock(
+            &mut window,
+            &live,
+            &modals,
+            &notifications,
+            &idle_connectivity,
+            live_now,
+        );
+        assert_eq!(
+            window.motion_clock, live_clock,
+            "active trading workspaces must never advance the motion clock"
+        );
+
+        let mut fast_modals = test_modals();
+        fast_modals.settings_page.open = true;
+        let fast_now = live_now + Duration::from_millis(16);
+        update_motion_clock(
+            &mut window,
+            &live,
+            &fast_modals,
+            &notifications,
+            &idle_connectivity,
+            fast_now,
+        );
+        assert_eq!(
+            window.motion_clock, fast_now,
+            "fast decorative surfaces must keep the normal tick cadence"
+        );
     }
 }
